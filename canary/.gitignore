@@ -1,0 +1,5 @@
+# 探针产物：可随时重跑生成，不进版本库
+*.html
+*-result.json
+*.log
+__pycache__/
