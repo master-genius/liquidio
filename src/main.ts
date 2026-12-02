@@ -9,6 +9,7 @@ import { availableMonitors, getCurrentWindow } from "@tauri-apps/api/window";
 import { api, events, b64encode } from "./ipc";
 import { loadSettings, getSettings, onSettingsChange, activeTheme, fontStack, computeMcr, sanitizeScrollback } from "./settings";
 import { TabManager, type Tab } from "./tabs";
+import { TabDock } from "./dock";
 import { Pane, type LiosshSpec, type HfileSpec, type HctlSpec } from "./pane";
 import {
   DND_MIME,
@@ -53,6 +54,11 @@ async function bootstrap() {
   const tabBar = document.getElementById("tab-bar")!;
   const content = document.getElementById("content")!;
   const tabs = new TabManager(tabBar, content);
+
+  // 标签页卡片矩阵浮层：tab 数据结构与 TabManager 完全不变，只增加一种呈现方式。
+  // 关闭走 requestCloseTab（它内含 busy 确认），故这里只做转接。
+  const dock = new TabDock(tabs);
+  dock.onRequestCloseTab = (tab) => void requestCloseTab(tab);
 
   // ---------- 连接与标签页 ----------
 
@@ -1617,6 +1623,8 @@ async function bootstrap() {
   document.getElementById("btn-close")!.addEventListener("click", () => void win.close());
 
   document.getElementById("btn-newtab")!.addEventListener("click", () => tabs.onNewTabRequest?.());
+  // 顶栏网格图标 → 卡片矩阵浮层（与快捷键 Ctrl+Shift+Space 等价）
+  document.getElementById("btn-dock")!.addEventListener("click", () => dock.toggle());
 
   // 顶部连接图标：默认针对当前聚焦的终端（就地打开/切换连接）；无终端时才新建标签页
   document.getElementById("btn-connect")!.addEventListener("click", () => {
@@ -2169,6 +2177,7 @@ async function bootstrap() {
         break;
       }
       case "paste": void p?.pasteFromClipboard(); break;
+      case "showDock": dock.toggle(); break;
       case "rebuildRenderer": p?.rebuildRenderer(); break;
     }
   };

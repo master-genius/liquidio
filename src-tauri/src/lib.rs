@@ -1492,6 +1492,36 @@ fn local_list(dir: String) -> Result<Vec<local::LocalEntry>> {
     local::list_dir(&dir)
 }
 
+/// 壁纸轮播：列出目录内的图片（按文件名排序，只返回图片扩展名）。
+///
+/// 与 local_list 分开而不复用：壁纸要的是「排序稳定 + 只含图片」，
+/// 且必须容忍目录不存在（用户配了个无效路径时应静默退回纯色底，而不是报错弹窗）。
+#[tauri::command]
+fn wallpaper_list(dir: String) -> Result<Vec<String>> {
+    if dir.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = std::path::Path::new(&dir);
+    if !path.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let Ok(entry) = entry else { continue };
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(ext) = p.extension().and_then(|e| e.to_str()) else { continue };
+        let ext = ext.to_ascii_lowercase();
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp") {
+            out.push(p.to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 #[tauri::command]
 fn local_home() -> String {
     local::home_dir()
@@ -2000,6 +2030,20 @@ pub fn run() {
         })
         .setup(|app| {
             let window = app.get_webview_window("main").expect("main window");
+
+            // 壁纸素材播种：包内 wallpapers/ → ~/.config/liquidio/wallpapers/（幂等，不覆盖用户已有图）。
+            // 必须在 load() 之前完成 —— default_wallpaper_dir() 指向该目录，
+            // 若此时目录还空着，设置里的默认路径就等于一个空目录，壁纸不会显示。
+            {
+                use tauri::Manager;
+                if let Ok(res) = app.path().resource_dir() {
+                    let bundled = res.join("wallpapers");
+                    let n = crate::settings::seed_bundled_wallpapers(&bundled);
+                    if n > 0 {
+                        eprintln!("[wallpaper] 已播种 {n} 张内置壁纸");
+                    }
+                }
+            }
             // 原生毛玻璃：macOS vibrancy / Windows acrylic；Linux 依赖合成器(KDE 等)对
             // 透明窗口的模糊规则，应用内另有 CSS backdrop 层保证可读性。
             #[cfg(target_os = "macos")]
@@ -2116,6 +2160,7 @@ pub fn run() {
             default_download_dir,
             list_fonts,
             local_list,
+            wallpaper_list,
             local_home,
             local_cwd,
             local_tab_info,

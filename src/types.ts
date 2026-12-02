@@ -91,6 +91,14 @@ export interface Settings {
   mcrMax: number;
   /** 本地终端 shell：空/"default"/"默认" 表示自动推断 */
   shell: string;
+  /** 壁纸轮播目录（空 = 关闭壁纸，退回纯色底）。目录内图片按文件名排序循环播放 */
+  wallpaperDir: string;
+  /** 壁纸轮播间隔（秒，5–600，默认 10） */
+  wallpaperInterval: number;
+  /** 壁纸压暗 0.0–1.0（叠在图片上的暗层强度，保证终端文字可读） */
+  wallpaperDim: number;
+  /** 顶栏不透明度 0.0–1.0（默认 0.05）。顶栏是导航层，需比内容层更透 */
+  titlebarAlpha: number;
 }
 
 /** 分屏布局快照：结构 + 比例 + 每个 leaf 的连接来源，随会话持久化。

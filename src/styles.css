@@ -74,11 +74,102 @@ body {
   position: relative;
   isolation: isolate;
   /* 终端底色：只由主题背景色 + 「背景不透明度」决定。
-     终端背后是窗口外的桌面，backdrop-filter 采样不到，故此处不做任何背景模糊。 */
+     壁纸层是 #app 的兄弟节点（z-index 更低），本层半透明即可让壁纸透上来；
+     此处不做 backdrop-filter —— 玻璃只做在导航层（见下方「液态玻璃」段）。 */
   background: var(--bg-rgba);
   /* 整窗圆角随圆角级别变化（直角时为 0）；透明窗口下四角露出桌面，形成圆角窗口观感 */
   border-radius: var(--radius-modal);
   overflow: hidden;
+}
+
+/* ---------- 壁纸层：整窗背景，按比例铺满并居中裁切 ---------- */
+
+/* 壁纸在最底层。#app 是其后的兄弟节点，半透明背景叠在壁纸上。
+   两层 img 做交叉淡入：切换时不会出现空白帧。 */
+#wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  /* 未启用（目录为空/无效）时不占位、不显示 */
+  display: none;
+  border-radius: var(--radius-modal);
+  overflow: hidden;
+}
+
+#wallpaper.enabled {
+  display: block;
+}
+
+/* 按比例铺满：等比缩放至覆盖整窗，超出部分裁掉（object-fit: cover 的语义）。
+   缩放锚点必须是中心 —— 视觉重心在画面中部，裁边比裁心更可接受。 */
+.wallpaper-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center center;
+  opacity: 0;
+  transition: opacity 1200ms ease-in-out;
+  /* 提示合成器单独成层，避免与终端重绘互相触发重新栅格化 */
+  will-change: opacity;
+}
+
+.wallpaper-img.active {
+  opacity: 1;
+}
+
+/* 压暗层：保证终端文字在任意图片上都可读。
+   强度由 --wallpaper-dim-amount 控制（设置项 wallpaperDim，默认 0.35）。 */
+#wallpaper-dim {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  display: none;
+  background: #000;
+  opacity: calc(var(--wallpaper-dim-amount, 0.35));
+  border-radius: var(--radius-modal);
+}
+
+#wallpaper-dim.enabled {
+  display: block;
+}
+
+/* ========== 壁纸模式：终端窗口也做成液态玻璃 ==========
+   诉求：终端用壁纸当背景，是为了得到**液态玻璃**效果，且要与面板同一套材质。
+
+   三段协同：
+   ① 背景：0.92 的不透明底色会把图盖死（只剩 8%），故按「背景不透明度」
+      设置折算一个更透的底色，让壁纸真正透上来。
+   ② 材质：直接复用面板那套 --mat-* 变量与同一段 inset 阴影（光源同在左上、
+      同样四层递进衰减），使终端与面板属同一材料体系，而不是两种观感。
+   ③ backdrop-filter：这才是「液态玻璃」相对「普通半透明」的关键 ——
+      壁纸被模糊+提饱和后透出，文字仍清晰，形成「玻璃」而非「蒙一层色」。
+
+   为什么做在 #app 而不是每个 .pane 上：分屏时每格各画一道边会互相打架，
+   整窗一层才是「一块玻璃里分格」的正确层次（也符合 Apple「避免玻璃叠玻璃」）。
+   注意 #app 的 isolation:isolate 不移除 —— 它保证 ::before 磨砂层不溢出，
+   而 backdrop-filter 采样的是**元素背后已绘制的像素**，不受 isolation 影响。 */
+#wallpaper.enabled ~ #app {
+  background: color-mix(
+    in srgb,
+    var(--term-bg) calc(var(--bg-alpha, 0.92) * 55%),
+    transparent
+  );
+  backdrop-filter: blur(30px) saturate(1.9);
+  -webkit-backdrop-filter: blur(30px) saturate(1.9);
+  box-shadow:
+    /* 受光侧（上 + 左）—— 与面板同参数，不另立一套 */
+    inset 1px 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.55)),
+    inset 2px 2px 3px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 0.62)),
+    inset 4px 4px 6px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.5)),
+    inset 9px 9px 12px -8px rgba(255, 255, 255, calc(var(--mat-hi) * 0.34)),
+    /* 背光侧（下 + 右）积暗 */
+    inset -1px -1px 0 rgba(0, 0, 0, 0.26),
+    inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
+    inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18);
 }
 
 /* 最大化时圆角变直角，填满整个窗口区域（避免四角露出桌面小孔） */
@@ -91,9 +182,17 @@ body {
 #titlebar {
   display: flex;
   align-items: stretch;
-  background: var(--titlebar-rgba, var(--chrome-rgba));
-  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 16%, transparent);
+  /* 顶栏是导航层：真玻璃（背后是壁纸与终端内容，可被采样）。
+     不透明度由「顶栏不透明度」设置控制，默认 0.05 —— 比内容层更透，
+     靠 backdrop-filter 的模糊与饱和保证其上图标可读，而不是靠实色压住。 */
+  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100%), transparent);
+  backdrop-filter: blur(28px) saturate(1.9);
+  -webkit-backdrop-filter: blur(28px) saturate(1.9);
+  /* 底边一道极细亮线：材料厚度，而非描边（详见液态玻璃段说明） */
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
   height: 36px;
+  position: relative;
+  z-index: 10;
 }
 
 #drag-space {
@@ -131,14 +230,19 @@ body {
 
 #tab-bar {
   display: flex;
-  align-items: stretch;
-  gap: 3px;
-  padding: 3px 4px 0;
-  background: var(--chrome-rgba);
-  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 12%, transparent);
-  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  /* 标签栏也是导航层：与顶栏同材质的玻璃，但略实一点以便承托卡片 */
+  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100% + 6%), transparent);
+  backdrop-filter: blur(24px) saturate(1.7);
+  -webkit-backdrop-filter: blur(24px) saturate(1.7);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  min-height: 42px;
   overflow-x: auto;
   scrollbar-width: none;
+  position: relative;
+  z-index: 9;
 }
 
 /*
@@ -1733,6 +1837,45 @@ input[type="checkbox"] {
   opacity: 1;
 }
 
+/* 壁纸目录行：输入框 + 两个按钮 */
+.wallpaper-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.wallpaper-row input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--term-fg);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+}
+
+.wallpaper-row input[type="text"]::placeholder {
+  color: color-mix(in srgb, var(--term-fg) 45%, transparent);
+}
+
+.wallpaper-row button {
+  flex: none;
+  padding: 5px 12px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--term-fg);
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.wallpaper-row button:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
 /* 圆角级别选择器：一排小图标，无文字 */
 .radius-picker {
   display: flex;
@@ -2589,4 +2732,123 @@ input[type="checkbox"] {
 
 .hidden {
   display: none !important;
+}
+
+/* ---------- Tab 卡片矩阵浮层（Dock） ----------
+   设计依据 liquid-design.md §3.2 / §4.4（L1：Tab 选择器）：
+   点顶栏网格图标或按快捷键唤出，卡片 = 一个 tab，单击/Enter 切过去。
+   浮层本身是「导航层」，因此用真玻璃（backdrop-filter）—— 背后是终端内容，可被采样。 */
+.dock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  /* 遮罩压暗：让卡片从背景中浮出，同时不完全遮死（保留空间感） */
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  outline: none;
+  animation: dock-in 140ms ease-out;
+}
+
+.dock-overlay.open {
+  display: flex;
+}
+
+@keyframes dock-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* 卡片矩阵：自适应列数，卡片有最大宽度避免超宽屏拉成长条 */
+.dock-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 240px));
+  gap: 14px;
+  max-width: min(1100px, 88vw);
+  max-height: 78vh;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.dock-card {
+  position: relative;
+  min-height: 108px;
+  padding: 14px 14px 12px;
+  border-radius: 14px;
+  cursor: pointer;
+  /* 卡片也是玻璃：底色极淡，靠边框与阴影成形 */
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 4px 14px rgba(0, 0, 0, 0.28);
+  transition: background 0.15s, box-shadow 0.15s, transform 0.12s;
+  overflow: hidden;
+}
+
+.dock-card:hover {
+  background: rgba(255, 255, 255, 0.12);
+  transform: translateY(-1px);
+}
+
+/* 键盘焦点：一圈清晰的强调色环（壁纸明暗不可控，只靠底色变化会看不见） */
+.dock-card.focus {
+  box-shadow:
+    inset 0 0 0 2px var(--accent),
+    0 6px 18px rgba(0, 0, 0, 0.34);
+}
+
+/* 当前活动 tab：用强调色描边 + 更亮底色，与「焦点」区分开 ——
+   焦点是键盘落点（会移动），活动是「当前正在用的 tab」（不会因移动而变）。 */
+.dock-card.active {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.dock-card.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--accent);
+}
+
+/* 序号徽标 */
+.dock-badge {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  color: color-mix(in srgb, var(--term-fg) 78%, transparent);
+  background: rgba(255, 255, 255, 0.10);
+  border-radius: 9px;
+}
+
+.dock-title {
+  font-family: var(--tab-font);
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--term-fg);
+  /* 最多两行，超出省略 —— 标题可能很长（目录:进程） */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+  /* 给徽标留位 */
+  padding-right: 22px;
+}
+
+.dock-meta {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--term-fg) 62%, transparent);
 }

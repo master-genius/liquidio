@@ -2,6 +2,7 @@
 
 import { api } from "./ipc";
 import { applyThemeToUI, frostNoiseUrl, resolveTheme } from "./themes";
+import { applyWallpaper } from "./wallpaper";
 import type { Settings, ThemeDef } from "./types";
 
 let current: Settings | null = null;
@@ -68,6 +69,14 @@ function applySettings() {
     root.style.setProperty("--frost-noise", frostNoiseUrl(bg, alpha));
   }
   for (const fn of listeners) fn(s);
+  // 壁纸：目录/间隔变化才重载图片，压暗与顶栏透明度是纯 CSS 每次同步。
+  // 放在 listeners 之后 —— 它内部是异步的（要等 IPC 列目录），不阻塞其它设置生效。
+  void applyWallpaper({
+    dir: s.wallpaperDir ?? "",
+    interval: s.wallpaperInterval ?? 10,
+    dim: s.wallpaperDim ?? 0.35,
+    titlebarAlpha: s.titlebarAlpha ?? 0.05,
+  });
 }
 
 /** 计算当前 MCR 值。

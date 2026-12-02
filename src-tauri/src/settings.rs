@@ -154,6 +154,19 @@ pub struct Settings {
     /// 本地终端 shell：空/"default"/"默认" 表示自动推断；否则为命令名或路径
     #[serde(default)]
     pub shell: String,
+    /// 壁纸轮播：目录路径（空 = 关闭壁纸，退回纯色底）。
+    /// 目录内的图片按文件名排序后循环播放；不打包进二进制，运行时从磁盘读。
+    #[serde(default)]
+    pub wallpaper_dir: String,
+    /// 壁纸轮播间隔（秒，5–600，默认 10）
+    #[serde(default = "default_wallpaper_interval")]
+    pub wallpaper_interval: u16,
+    /// 壁纸压暗 0.0–1.0：叠在图片上的暗层强度，保证终端文字可读
+    #[serde(default = "default_wallpaper_dim")]
+    pub wallpaper_dim: f64,
+    /// 顶栏不透明度 0.0–1.0（默认 0.05）。顶栏是导航层，需比内容层更透
+    #[serde(default = "default_titlebar_alpha")]
+    pub titlebar_alpha: f64,
 }
 
 fn default_mcr_enabled() -> bool {
@@ -255,8 +268,39 @@ impl Default for Settings {
             mcr_enabled: true,
             mcr_max: 1.6,
             shell: String::new(),
+            // 壁纸默认指向项目自带的 images/（仓库内路径）。
+            // 用编译期 CARGO_MANIFEST_DIR 定位仓库根，避免写死绝对路径 ——
+            // 换机器、换检出目录都不用改配置；找不到就静默退回纯色底。
+            wallpaper_dir: default_wallpaper_dir(),
+            wallpaper_interval: default_wallpaper_interval(),
+            wallpaper_dim: default_wallpaper_dim(),
+            titlebar_alpha: default_titlebar_alpha(),
         }
     }
+}
+
+fn default_wallpaper_interval() -> u16 {
+    10
+}
+
+fn default_wallpaper_dim() -> f64 {
+    0.35
+}
+
+fn default_titlebar_alpha() -> f64 {
+    0.05
+}
+
+/// 默认壁纸目录：~/.config/liquidio/wallpapers/（由包内素材首次启动播种而来）。
+///
+/// 为什么不再用编译期仓库路径：那样只在开发机有效 —— 装成 deb 到别的机器时
+/// 该路径不存在，壁纸会静默消失。改为配置域后，包内素材在 setup 阶段被播种到这里，
+/// 用户也可以直接往该目录增删图片。
+fn default_wallpaper_dir() -> String {
+    // 这里不能返回 Result（Default 实现里不好处理）；失败就给空串 = 关闭壁纸
+    wallpapers_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// 会话中一个标签页的可持久化描述（不含任何机密）。
@@ -295,6 +339,69 @@ pub(crate) fn config_dir() -> Result<PathBuf> {
 
 pub(crate) fn settings_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("settings.json"))
+}
+
+/// 壁纸目录：~/.config/liquidio/wallpapers/
+///
+/// 为什么用配置域而不是包里直接读：装到只读位置（/usr/lib/...）时无法写，
+/// 且用户要能自行增删图片。故包内只作为**素材来源**，首次启动播种到这里，
+/// 之后一切以本目录为准 —— 用户换图、加图都只需动这一个目录。
+pub fn wallpapers_dir() -> Result<PathBuf> {
+    let dir = config_dir()?.join("wallpapers");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// 把包内自带的壁纸播种到 wallpapers_dir（幂等）。
+///
+/// 规则：
+///   · 目录里**已存在同名文件就跳过** —— 绝不覆盖用户改过/替换过的图。
+///   · 目录里已有任意图片就整体跳过 —— 用户若已自行放图，不去掺沙子。
+///   · 任何失败都静默（壁纸是装饰，不能因此让应用起不来）。
+///
+/// `bundled` 是包内 wallpapers/ 的实际路径（由调用方用 resource_dir 定位）。
+pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
+    if !bundled.is_dir() {
+        return 0;
+    }
+    let Ok(dst) = wallpapers_dir() else { return 0 };
+
+    // 目标目录已有图片 → 认为用户已自备，直接跳过
+    if let Ok(entries) = std::fs::read_dir(&dst) {
+        let has_image = entries.flatten().any(|e| {
+            e.path()
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| {
+                    matches!(
+                        x.to_ascii_lowercase().as_str(),
+                        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp"
+                    )
+                })
+                .unwrap_or(false)
+        });
+        if has_image {
+            return 0;
+        }
+    }
+
+    let mut n = 0usize;
+    let Ok(entries) = std::fs::read_dir(bundled) else { return 0 };
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if !src.is_file() {
+            continue;
+        }
+        let Some(name) = src.file_name() else { continue };
+        let out = dst.join(name);
+        if out.exists() {
+            continue; // 绝不覆盖
+        }
+        if std::fs::copy(&src, &out).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 pub(crate) fn profiles_path() -> Result<PathBuf> {

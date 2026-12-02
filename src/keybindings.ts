@@ -21,6 +21,7 @@ export type Action =
   | "resizeDown"
   | "copy"
   | "paste"
+  | "showDock"
   | "rebuildRenderer";
 
 /** 动作的展示名（设置界面用），顺序即展示顺序 */
@@ -42,6 +43,7 @@ export const ACTIONS: Array<{ action: Action; label: string }> = [
   { action: "resizeDown", label: "调整下方分割线（下移）" },
   { action: "copy", label: "复制" },
   { action: "paste", label: "粘贴" },
+  { action: "showDock", label: "标签页卡片矩阵" },
   { action: "rebuildRenderer", label: "重建渲染缓存" },
 ];
 
@@ -63,6 +65,7 @@ export const DEFAULT_KEYBINDINGS: Record<Action, string> = {
   resizeDown: "Ctrl+Shift+ArrowDown",
   copy: "Ctrl+Shift+KeyC",
   paste: "Ctrl+Shift+KeyV",
+  showDock: "Ctrl+Shift+Space",
   rebuildRenderer: "Ctrl+Shift+KeyR",
 };
 

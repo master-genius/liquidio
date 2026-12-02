@@ -555,6 +555,22 @@ export function showSettingsDialog() {
           <label>图片预览上限 <span class="max-image-mb-val"></span>
             <input name="maxImageMb" type="range" min="32" max="512" step="1"></label>
           <div class="settings-field">
+            <span>壁纸目录（整窗背景）</span>
+            <div class="wallpaper-row">
+              <input name="wallpaperDir" type="text" spellcheck="false"
+                     placeholder="留空则关闭壁纸，使用纯色背景">
+              <button type="button" class="wp-pick">选择…</button>
+              <button type="button" class="wp-clear">清除</button>
+            </div>
+            <p class="section-desc"></p>
+          </div>
+          <label>轮播间隔 <span class="wp-interval-val"></span>
+            <input name="wallpaperInterval" type="range" min="5" max="120" step="5"></label>
+          <label>壁纸压暗 <span class="wp-dim-val"></span>
+            <input name="wallpaperDim" type="range" min="0" max="1" step="0.05"></label>
+          <label>顶栏不透明度 <span class="wp-titlebar-val"></span>
+            <input name="titlebarAlpha" type="range" min="0" max="1" step="0.01"></label>
+          <div class="settings-field">
             <span>界面圆角</span>
             <div class="radius-picker"></div>
           </div>
@@ -637,6 +653,17 @@ export function showSettingsDialog() {
   q<HTMLElement>(".restore-size-val").textContent = `${s.restoreSize}%`;
   input("maxImageMb").value = String(s.maxImageMb ?? 128);
   q<HTMLElement>(".max-image-mb-val").textContent = `${s.maxImageMb ?? 128} MB`;
+
+  // ---------- 壁纸 ----------
+  input("wallpaperDir").value = s.wallpaperDir ?? "";
+  input("wallpaperInterval").value = String(s.wallpaperInterval ?? 10);
+  q<HTMLElement>(".wp-interval-val").textContent = `${s.wallpaperInterval ?? 10} 秒`;
+  input("wallpaperDim").value = String(s.wallpaperDim ?? 0.35);
+  q<HTMLElement>(".wp-dim-val").textContent =
+    `${Math.round((s.wallpaperDim ?? 0.35) * 100)}%`;
+  input("titlebarAlpha").value = String(s.titlebarAlpha ?? 0.05);
+  q<HTMLElement>(".wp-titlebar-val").textContent =
+    `${Math.round((s.titlebarAlpha ?? 0.05) * 100)}%`;
   input("autoReconnect").checked = s.autoReconnect;
   input("showScrollbar").checked = s.showScrollbar;
   input("scrollback").value = String(sanitizeScrollback(s.scrollback));
@@ -997,6 +1024,10 @@ export function showSettingsDialog() {
       overlayBlur: Math.max(0, Math.min(60, parseFloat(input("overlayBlur").value) || 0)),
       restoreSize: parseInt(input("restoreSize").value, 10) || 78,
       maxImageMb: Math.max(32, Math.min(512, parseInt(input("maxImageMb").value, 10) || 128)),
+      wallpaperDir: input("wallpaperDir").value.trim(),
+      wallpaperInterval: Math.max(5, Math.min(120, parseInt(input("wallpaperInterval").value, 10) || 10)),
+      wallpaperDim: Math.max(0, Math.min(1, parseFloat(input("wallpaperDim").value) || 0)),
+      titlebarAlpha: Math.max(0, Math.min(1, parseFloat(input("titlebarAlpha").value) || 0)),
       cursorStyle,
       cursorColor,
       newTabMode: newTabModeSel.getValue() as "local" | "dialog",
@@ -1049,6 +1080,39 @@ export function showSettingsDialog() {
   input("maxImageMb").addEventListener("input", () => {
     q<HTMLElement>(".max-image-mb-val").textContent = `${input("maxImageMb").value} MB`;
     debouncedCommit();
+  });
+
+  // ---------- 壁纸交互 ----------
+  input("wallpaperInterval").addEventListener("input", () => {
+    q<HTMLElement>(".wp-interval-val").textContent = `${input("wallpaperInterval").value} 秒`;
+    debouncedCommit();
+  });
+  input("wallpaperDim").addEventListener("input", () => {
+    q<HTMLElement>(".wp-dim-val").textContent =
+      `${Math.round(parseFloat(input("wallpaperDim").value) * 100)}%`;
+    debouncedCommit();
+  });
+  input("titlebarAlpha").addEventListener("input", () => {
+    q<HTMLElement>(".wp-titlebar-val").textContent =
+      `${Math.round(parseFloat(input("titlebarAlpha").value) * 100)}%`;
+    debouncedCommit();
+  });
+  // 选目录：系统目录选择器；选完立刻提交，让用户马上看到效果
+  q<HTMLButtonElement>(".wp-pick").addEventListener("click", async () => {
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ directory: true, multiple: false, title: "选择壁纸目录" });
+      if (typeof picked === "string" && picked) {
+        input("wallpaperDir").value = picked;
+        commit();
+      }
+    } catch {
+      // 用户取消或对话框不可用：什么都不做
+    }
+  });
+  q<HTMLButtonElement>(".wp-clear").addEventListener("click", () => {
+    input("wallpaperDir").value = "";
+    commit();
   });
 
   // 基于当前主题新建自定义主题
