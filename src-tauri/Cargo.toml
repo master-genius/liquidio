@@ -1,0 +1,52 @@
+[package]
+name = "hetushell"
+version = "3.5.2"
+description = "河图终端 HetuShell：终端 + AI/工具链的融合体验，原生支持自实现 SSH"
+authors = ["BraveWang"]
+license = "MulanPSL-2.0"
+repository = "https://github.com/master-genius/hetu"
+edition = "2021"
+default-run = "hetushell"
+
+[lib]
+name = "hetushell_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+russh = "0.62"
+russh-sftp = "2"
+portable-pty = "0.9"
+libc = "0.2"
+base64 = "0.22"
+dirs = "7"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+glob = "0.3"
+window-vibrancy = "0.8"
+fs2 = "0.4"
+
+# Linux 专用：WebProcess 崩溃检测（web-process-terminated 信号）与 reload。
+# 版本必须与 tauri 2.13 内部一致（gtk 0.19 / webkit2gtk 3 / glib 0.22）：
+# webkit2gtk-sys 的 links="web_kit2" 与 gtk-sys 的 links="gtk-3" 全图各只允许
+# 一份，任一处落后就会在依赖解析阶段失败。
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"
+glib = "0.22"
+
+[[bin]]
+name = "hsshx"
+path = "src/bin/hsshx.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

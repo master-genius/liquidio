@@ -1,0 +1,2592 @@
+/* HetuShell 全局样式：透明窗口 + 主题变量驱动
+ * 背景效果分两层，能力不同，不可混用（详见「覆盖层材质」段）：
+ *   终端主体 —— 只有底色不透明度 + 磨砂颗粒（背后是窗口外桌面，采样不到）
+ *   覆盖层   —— 可做真实模糊/玻璃（背后是应用自己绘制的终端内容）
+ */
+
+:root {
+  --term-bg: #10151c;
+  --term-fg: #d8dee9;
+  --accent: #88c0d0;
+  --bg-alpha: 0.92;
+  --bg-rgba: rgba(16, 21, 28, 0.92);
+  --chrome-rgba: rgba(16, 21, 28, 0.97);
+  --ui-font: "JetBrains Mono NL", "Noto Sans SC", monospace;
+  --tab-font: var(--ui-font);
+  --tab-font-size: 12px;
+  /* 文件面板列表字号：由 settings.ts 按「终端字号 - 1」钳制 [11,19] 后写入 */
+  --ex-font-size: 13px;
+  --titlebar-rgba: var(--chrome-rgba);
+  /* 圆角级别（默认中等，applySettings 通过 data-radius 覆盖） */
+  --radius: 10px;
+  --radius-modal: 14px;
+  --radius-tab: 6px;
+  color-scheme: dark; /* 原生控件默认暗色，applyThemeToUI 会按主题覆盖 */
+}
+
+:root[data-radius="square"] { --radius: 0px; --radius-modal: 0px; --radius-tab: 0px; }
+:root[data-radius="xs"] { --radius: 3px; --radius-modal: 4px; --radius-tab: 3px; }
+:root[data-radius="sm"] { --radius: 6px; --radius-modal: 8px; --radius-tab: 6px; }
+:root[data-radius="md"] { --radius: 10px; --radius-modal: 14px; --radius-tab: 6px; }
+:root[data-radius="lg"] { --radius: 16px; --radius-modal: 20px; --radius-tab: 6px; }
+
+/* ---------- 通用过渡动画 ---------- */
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  background: transparent;
+  font-family: var(--ui-font);
+  font-weight: 300;
+  color: var(--term-fg);
+  overflow: hidden;
+  user-select: none;
+}
+
+#app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  /* 底部内填充已由 .layout-root(4px) + .xterm(2px) 提供，不再额外加 */
+  /* 磨砂质感层（::before, z-index:-1）的定位与层叠基准 */
+  position: relative;
+  isolation: isolate;
+  /* 终端底色：只由主题背景色 + 「背景不透明度」决定。
+     终端背后是窗口外的桌面，backdrop-filter 采样不到，故此处不做任何背景模糊。 */
+  background: var(--bg-rgba);
+  /* 整窗圆角随圆角级别变化（直角时为 0）；透明窗口下四角露出桌面，形成圆角窗口观感 */
+  border-radius: var(--radius-modal);
+  overflow: hidden;
+}
+
+/* 最大化时圆角变直角，填满整个窗口区域（避免四角露出桌面小孔） */
+:root[data-maximized="1"] #app {
+  border-radius: 0;
+}
+
+/* ---------- 标题栏：左侧操作图标 + 拖拽区 + 右侧窗口控制 ---------- */
+
+#titlebar {
+  display: flex;
+  align-items: stretch;
+  background: var(--titlebar-rgba, var(--chrome-rgba));
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 16%, transparent);
+  height: 36px;
+}
+
+#drag-space {
+  flex: 1;
+}
+
+#win-controls {
+  display: flex;
+  align-items: stretch;
+}
+
+.win-btn {
+  border: none;
+  background: none;
+  color: var(--term-fg);
+  opacity: 0.82;
+  cursor: pointer;
+  width: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.win-btn:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--term-fg) 10%, transparent);
+}
+
+.win-btn.close:hover {
+  background: #e81123;
+  color: #fff;
+}
+
+/* ---------- 标签栏（标题栏下方独立一行） ---------- */
+
+#tab-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  padding: 3px 4px 0;
+  background: var(--chrome-rgba);
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 12%, transparent);
+  min-height: 30px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/*
+ * 磨砂质感层：独立设置项（开关 + 程度），与毛玻璃模糊解耦。
+ * 均匀白噪声细颗粒（themes.ts 运行时 Canvas 生成，写入 --frost-noise），
+ * 颗粒围绕主题背景色取同色系抖动——暗色主题跟随暗色，不会发亮。
+ * 无低频结构 → 平铺无缝、整窗质感均匀；关闭则整层不渲染。
+ */
+:root[data-frost="1"] #app::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1; /* 压在 #app 自身背景之上、所有内容之下（#app 有 isolation:isolate） */
+  pointer-events: none;
+  border-radius: inherit;
+  background-image: var(--frost-noise, none);
+  background-size: 128px 128px;
+}
+
+/*
+ * 终端背景是窗口外桌面，不在本窗口的合成上下文内 —— backdrop-filter 永远采样
+ * 不到它（三个平台同理）。因此终端侧不做任何背景模糊：可用的只有「底色不透明度」
+ * 与下面的磨砂颗粒层。覆盖层的真实模糊见文件末尾 overlays 材质段。
+ */
+
+/* ---------- 覆盖层材质（面板 / 菜单 / 弹窗 / 弹出层） ----------
+ *
+ * 为什么只有覆盖层能做玻璃：它们的背后是**应用自己绘制的终端内容**，属于同一
+ * 合成上下文，backdrop-filter 能真实采样；而终端主体背后是窗口外的桌面，
+ * 永远采样不到（三个平台同理，与滤镜写法无关）。
+ *
+ * 材质三选一由 settings 下发（:root[data-overlay-mat]）：
+ *   none   无      —— 不模糊，底色 = panelAlpha + 0.15，可读性最高
+ *   blur   毛玻璃  —— 真模糊；半径取「模糊程度」滑杆，底色 = panelAlpha
+ *   liquid 液态    —— 真模糊（半径固定 28px，不吃滑杆）；
+ *                      底色 = clamp(panelAlpha − 0.09, 下限 0.44)；
+ *                      + 边缘镜面光路（光全部落在边上，见下方液态玻璃段）
+ *   三档底色都受实测的对比度地板约束（见 themes.ts::applyOverlayMaterial 的
+ *   常量与注释），不是审美取值；改动前请先复跑 WCAG 判据。
+ *
+ * 全部尺寸/透明度都走 --mat-* 令牌，:root 里给的是兜底默认值：
+ * backdrop-filter 引用未定义变量会导致整条声明被静默丢弃（WebKitGTK 实测），
+ * 所以令牌必须两处都有值。兜底档位的选择理由见下面 :root 的注释。
+ *
+ * 已知引擎边界（WebKitGTK 2.54 实测）：backdrop-filter: url(#svgFilter) 会被
+ * 静默丢弃，无法做真实折射位移。注意它比「不支持」更隐蔽 ——
+ * CSS.supports("backdrop-filter","url(#f)") 返回 true，但渲染时毫无位移；
+ * 同一条滤镜用于元素自身的 filter 则正常。判定只能用渲染像素，不能用 supports。
+ * 液态玻璃的「透镜感」由边缘光路表达，不依赖 SVG 滤镜。
+ */
+
+:root {
+  /* 兜底 = none 档（不模糊 + 高不透明底色），这是唯一在 data-overlay-mat
+     尚未设置时也能完整自洽的一档：liquid/none 的厚度、高光、覆盖规则都以
+     [data-overlay-mat=...] 为前提，dataset 缺失时不会生效。
+     若把兜底写成 liquid 的 backdrop/tint（曾犯过的错），加载前构造出的浮层会拿到
+     「模糊 + 低底色但无厚度高光」这个三档都不存在的半成品；写成 blur 档的 0.72
+     更糟：不模糊却透出 28% 背景，正是本次要消灭的鬼影。
+     正常情况下 applyThemeToUI 会在 settings 加载后立刻覆写这五个令牌。 */
+  --mat-backdrop: none;
+  --mat-tint: rgba(16, 21, 28, 0.94);
+  /* 液态玻璃整条边缘光路的强度基准（液态玻璃段里 4 条正向 inset 阴影
+     的 alpha 都写成 calc(var(--mat-hi) * 系数)，最大系数 0.62）。兜底 0 = 无光，
+     与上面「兜底自洽为 none 档」的原则一致：dataset 缺失时 liquid 规则不生效，
+     这个 0 只在主题尚未下发时短暂存在。 */
+  --mat-hi: 0;
+  --mat-rim: color-mix(in srgb, var(--term-fg) 16%, transparent);
+  --mat-shadow: 0 14px 42px rgba(0, 0, 0, 0.42);
+}
+
+/* 覆盖层材质作用面：面板 / 菜单 / 弹窗 / 弹出层。
+   用 :is() 分组而非给元素添加类名 —— 这 8 处分散在 HTML 与 4 个 TS 创建点，
+   集中在此一处收敛，避免改动 DOM 结构。:is() 取最高特异性，
+   #explorer-panel / #remote-panel 的 ID 特异性足以压过各组件自有规则。
+
+   ⚠ 本选择器的特异性是 (1,0,0)（取了参数里 ID 选择器的最高值），
+   高于 .modal(0,1,0) 与 .modal.settings(0,2,0)。**绝对不要在这里加 overflow**：
+   实测（WebKitGTK 2.54.3）inset 阴影随背景层一起画在 border-radius 边框内，
+   overflow 取 visible/hidden 时圆角区逐像素差为 0（加它防不了"毛边"），
+   而一旦写 overflow 就会盖掉 .modal{overflow:auto} —— 那是设置弹窗唯一的滚动机制。
+   各浮层是否需要裁剪，由自己的规则决定。 */
+:is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .hfile-overlay) {
+  background-color: var(--mat-tint);
+  backdrop-filter: var(--mat-backdrop);
+  -webkit-backdrop-filter: var(--mat-backdrop);
+  box-shadow: var(--mat-shadow);
+  /* 此处刻意【不】设置 overflow：
+     1) 实测（WebKitGTK 2.54.3）inset 阴影随背景层一起画在 border-radius 边框内，
+        overflow 取 visible/hidden 时圆角区逐像素差为 0，加它并不能防"毛边"；
+     2) 本选择器含 ID 选择器 #explorer-panel，:is() 取最高特异性(1,0,0)，
+        会盖过 .modal{overflow:auto}(0,1,0) —— 一旦写成 clip，设置弹窗
+        （max-height:86vh + overflow:auto 是其唯一滚动机制）将彻底无法滚动。
+     各浮层是否需要裁剪，仍由自己的规则决定。 */
+}
+
+/* 液态玻璃：边缘光路 + 材料厚度（3.5.2 按 Apple 原始定义重做）。
+ *
+ * ⚠ 3.5.2 之前的实现有一处**模型性错误**，本次修正，改动理由记录在此以免回退：
+ *
+ * 上一版把高光写成「1px 硬线 + 三档柔带」，暗色下 alpha 达 0.494，实测 1px
+ * 亮度 173 而底色 19（9.1 倍，相邻 1 像素掉 110）。那不是玻璃，是**白色描边**
+ * （Mach band 还会强化）—— 物理对应物是抛光金属倒角或塑料分模线。
+ *
+ * 依据 Apple WWDC25「Meet Liquid Glass」原文（developer.apple.com/videos/play/
+ * wwdc2025/219/）：
+ *   · highlights 必须 **respond to geometry**；光是沿着材料轮廓**travel** 的。
+ *     圆角处法线连续旋转 ⇒ 那里最亮；直边法线恒定 ⇒ 那里较弱。
+ *     上一版恰好做反：四条直边各给一个恒定强度，圆角只被 border-radius 裁掉。
+ *   · **the resting state stay visually quiet**；「从内部发光」是 on interaction、
+ *     starting right under your fingertips。静息态不该常驻一条亮线。
+ *   · Liquid Glass 的本质是 **Lensing**（bend / shape / concentrate light），
+ *     而不是之前材料的 scattered light。高光被用来补偿缺失的折射，就会越调越亮
+ *     —— 这正是「光线总是过强」的机制性根因。
+ *
+ * 本次改法：不再用「1px 硬线 + 递减柔带」，改用**斜向偏移的 inset 阴影**。
+ * 斜向偏移的含义是：同一条阴影在上沿与左沿各画一道，并在左上圆角处自然叠加
+ * ⇒ 圆角比直边亮，正是「响应几何」；且偏移量递增 + 负 spread 使衰减走平滑
+ * 曲线（≥6px），不存在阶跃。
+ *
+ * 静息态目标（暗色，底色 L=19）：直边 ≈34、圆角 ≈42，即 ≤ 底色×2.2；
+ * 旧版 173 作废。数值由 --mat-hi 单点驱动（themes.ts），改一档即整体调亮暗。
+ *
+ * 本引擎做不到的部分仍要说清：真正的 lensing（边缘折射位移）需要
+ * backdrop-filter: url(#svgFilter)，WebKitGTK 2.54 会静默丢弃该声明（实测：
+ * 同滤镜用于元素自身 filter 时正常，用于 backdrop 时无效）。所以这里用
+ * 「边缘明暗 + 内阴影厚度」表达材料感，不假装有折射。另注：backdrop-filter
+ * 元素会成为 backdrop root，做不出「玻璃里嵌玻璃」，这也与 Apple「避免
+ * 玻璃叠玻璃」的分层原则一致。
+ */
+:root[data-overlay-mat="liquid"]
+  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .hfile-overlay) {
+  /* 刻意不设 background-image：光由下面的 inset 阴影画在边缘，不铺面。
+     （曾在此写过 linear-gradient 面纱，已移除，理由见段首实测剖面。） */
+
+  /* 光路：光源在左上。
+     inset 阴影的偏移方向约定（与上方多条既有规则一致，勿改）：
+       正 y 偏移 ⇒ 画在**上**边；正 x 偏移 ⇒ 画在**左**边；
+       负偏移相反 ⇒ 画在**下/右**边。
+     所以「受光侧 = 左上」用正值，「背光侧 = 右下」用负值。
+     （⚠ 此处曾误写成负值表示左上，那会把光路整个翻到右下。）
+     四层递进：偏移递增 + 负 spread 递增 ⇒ 衰减走平滑曲线，无 1px 阶跃。 */
+  box-shadow:
+    /* 受光侧（上 + 左） */
+    inset 1px 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.55)),
+    inset 2px 2px 3px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 0.62)),
+    inset 4px 4px 6px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.5)),
+    inset 9px 9px 12px -8px rgba(255, 255, 255, calc(var(--mat-hi) * 0.34)),
+    /* 背光侧（下 + 右）积暗，给材料厚度（同样偏移衰减而非 1px 硬线） */
+    inset -1px -1px 0 rgba(0, 0, 0, 0.26),
+    inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
+    inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18),
+    /* 近影：贴边 1px 的实影，让材料「坐」在表面上而不是飘着 */
+    0 1px 2px rgba(0, 0, 0, 0.34),
+    /* 远影：由 --mat-shadow 按明暗基调给出，保持原有单层大投影的观感 */
+    var(--mat-shadow);
+  /* 此处不再单独设 border-color：8 个浮层的 border 都已直接引用 --mat-rim
+     （该变量本身按材质分档取值），若在此再写 border-color，其 :is() 特异性会
+     压过 .toast.error 等状态色规则，把错误提示的红边吞掉。 */
+}
+
+/* 无材质：不要任何模糊残留，底色拉满保证可读 */
+:root[data-overlay-mat="none"]
+  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .hfile-overlay) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 仅一个标签页时不显示标签栏（由 JS 切换 .single 类） */
+#tab-bar.single {
+  display: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 左右各 2ch：保证标签文字两侧至少两个字符宽的留白 */
+  padding: 3px 2ch;
+  font-family: var(--tab-font);
+  font-size: var(--tab-font-size);
+  cursor: pointer;
+  /* 未选中标签不降字体亮度（保持清晰可读）；选中态靠背景与顶部强调条区分 */
+  opacity: 1;
+  white-space: nowrap;
+  transition: opacity 0.15s, background 0.15s, margin 0.18s ease, transform 0.15s ease;
+  /* 顶部圆角、底部与终端对接不做圆角 */
+  border-radius: var(--radius-tab) var(--radius-tab) 0 0;
+  position: relative;
+  /* 单个标签宽度上限：标签很多时自动适应、超出部分由 JS 截断为 ".." */
+  max-width: 220px;
+  overflow: hidden;
+}
+
+.tab:hover {
+  background: color-mix(in srgb, var(--term-fg) 6%, transparent);
+}
+
+.tab.active {
+  background: color-mix(in srgb, var(--term-fg) 9%, transparent);
+}
+
+/* 圆角样式：选中指示条在顶部、与标签同宽，下方与终端融为一体 */
+.tab.active::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* 拖拽换位指示：
+ * dragging 半透明 + 微缩；drop-left/right 目标 tab 通过 margin 让位腾出空隙，
+ * 空隙中显示带阴影的脉动强调条（3px 宽 + 呼吸动画），反馈比静态细线更明显。 */
+.tab.dragging {
+  opacity: 0.35;
+  transform: scale(0.96);
+}
+.tab.drop-left { margin-left: 6px; }
+.tab.drop-right { margin-right: 6px; }
+.tab.drop-left::before,
+.tab.drop-right::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 70%, transparent);
+  z-index: 2;
+  animation: drop-pulse 0.9s ease-in-out infinite alternate;
+}
+.tab.drop-left::before { left: -4px; }
+.tab.drop-right::before { right: -4px; }
+@keyframes drop-pulse {
+  from { opacity: 0.55; transform: scaleY(0.92); }
+  to   { opacity: 1;    transform: scaleY(1); }
+}
+
+/* 直角样式：标签也是直角，指示条回到底部 */
+:root[data-radius="square"] .tab {
+  border-radius: 0;
+}
+:root[data-radius="square"] .tab.active::after {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  border-radius: 0;
+}
+
+/* 平分横向宽度：撤销宽度上限，让标签铺满标签栏 */
+:root[data-tab-fill="1"] .tab {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-add {
+  border: none;
+  background: none;
+  color: var(--term-fg);
+  font-size: 17px;
+  padding: 0 12px;
+  cursor: pointer;
+  opacity: 0.72;
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+.tab-add:hover {
+  opacity: 1;
+}
+
+#toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+}
+
+.tool-btn {
+  border: none;
+  background: none;
+  color: var(--term-fg);
+  opacity: 0.82;
+  cursor: pointer;
+  padding: 6px;
+  border-radius: var(--radius);
+  display: flex;
+}
+
+.tool-btn:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--term-fg) 10%, transparent);
+}
+
+/* 远程文件按钮：无活跃连接时置灰不可点；点亮/激活态用强调色区别于默认图标色 */
+.tool-btn.disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.tool-btn.disabled:hover {
+  background: none;
+}
+
+.tool-btn.active {
+  color: var(--accent);
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* 鼠标点击后不残留 focus 轮廓（否则图标一直显示"选中态"）；
+   键盘 Tab 聚焦仍给可见焦点环，保障可达性。 */
+.tool-btn:focus {
+  outline: none;
+}
+
+.tool-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 1px;
+}
+
+/* ---------- 内容区 / 分屏 ---------- */
+
+#content-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative; /* 文件管理器浮动面板的定位基准 */
+}
+
+#content {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.layout-root {
+  position: absolute;
+  inset: 0;
+  padding: 4px 2px 2px 4px;
+}
+
+/* 非活动标签：保持尺寸、仅隐藏，切换瞬时无重排/重绘闪烁 */
+.layout-root.tab-hidden {
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+
+.layout-root > * {
+  height: 100%;
+}
+
+.split {
+  display: flex;
+  height: 100%;
+  width: 100%;
+}
+
+.split-row {
+  flex-direction: row;
+}
+
+.split-col {
+  flex-direction: column;
+}
+
+.split-cell {
+  min-width: 60px;
+  min-height: 40px;
+  overflow: hidden;
+  display: flex;
+}
+
+.split-cell > * {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 分割线：加粗便于抓取，悬停按方向提示左右/上下拖拽光标 */
+
+.split-divider {
+  flex: 0 0 5.4px;
+  background: rgba(66, 66, 66, calc(var(--bg-alpha) - 0.15));
+  border-radius: 4px;
+  transition: background 0.15s;
+  position: relative;
+}
+
+/* 扩大 4px 命中区（视觉不变，鼠标更容易停到线上） */
+.split-divider::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.split-row > .split-divider,
+.split-row > .split-divider::before {
+  cursor: col-resize;
+}
+
+.split-col > .split-divider,
+.split-col > .split-divider::before {
+  cursor: row-resize;
+}
+
+.split-divider:hover,
+.split-divider:active {
+  background: rgba(66, 66, 66, calc(var(--bg-alpha) - 0.05));
+}
+
+/* 对齐吸附提示线：拖分割线接近另一条同向分割线时显示 1px accent 线 */
+.snap-guide {
+  position: absolute;
+  z-index: 50;
+  opacity: 0;
+  transition: opacity 0.08s;
+  pointer-events: none;
+}
+.snap-guide-h {
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--accent);
+  box-shadow: 0 0 4px color-mix(in srgb, var(--accent) 80%, transparent);
+}
+.snap-guide-v {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--accent);
+  box-shadow: 0 0 4px color-mix(in srgb, var(--accent) 80%, transparent);
+}
+.snap-guide-on {
+  animation: snap-pulse 0.7s ease-in-out infinite;
+}
+@keyframes snap-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+
+/* 被对齐的分割线闪烁 */
+.snap-divider-flash {
+  animation: snap-divider-flash 0.7s ease-in-out infinite;
+}
+@keyframes snap-divider-flash {
+  0%, 100% {
+    background: rgba(66, 66, 66, calc(var(--bg-alpha) - 0.15));
+    box-shadow: none;
+  }
+  50% {
+    background: color-mix(in srgb, var(--accent) 65%, transparent);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 70%, transparent);
+  }
+}
+
+/* xterm v6 使用 VSCode 风格自定义滚动条（.xterm-scrollable-element > .scrollbar）。
+ * 隐藏 .xterm-viewport 原生滚动条（避免双重显示），样式化自定义滚动条为极细风格。
+ * 背景交给应用层（透明），viewport 不要遮挡毛玻璃。 */
+.xterm .xterm-viewport {
+  background: transparent !important;
+  scrollbar-width: none;
+}
+.xterm .xterm-viewport::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* 自定义滚动条：默认 2px 极细，鼠标悬停于终端区域时加宽至 5px 方便操作 */
+.xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 2px !important;
+  transition: width 0.15s ease !important;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  background: color-mix(in srgb, var(--term-fg) 30%, transparent) !important;
+  border-radius: 2px !important;
+  width: 2px !important;
+  left: 0 !important;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover {
+  background: color-mix(in srgb, var(--term-fg) 50%, transparent) !important;
+}
+.xterm .xterm-scrollable-element:hover > .scrollbar.vertical {
+  width: 5px !important;
+}
+.xterm .xterm-scrollable-element:hover > .scrollbar.vertical > .slider {
+  width: 5px !important;
+  border-radius: 5px !important;
+}
+
+/* 设置「显示终端滚动条」关闭时隐藏自定义滚动条（内容仍可滚轮/键盘滚动） */
+:root[data-scrollbar="0"] .xterm .xterm-scrollable-element > .scrollbar {
+  display: none !important;
+}
+
+.pane {
+  height: 100%;
+  width: 100%;
+  border-radius: var(--radius);
+  position: relative; /* 标识连接浮层的定位基准 */
+}
+
+/* 「标识连接」浮层：终端中央的连接名 + 地址，淡入淡出 */
+.pane-identify {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.96);
+  z-index: 40;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 12px 22px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--chrome-rgba));
+  border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  transition: opacity 0.25s, transform 0.25s;
+}
+
+.pane-identify.show {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.pane-identify b {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.pane-identify span {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.pane .xterm {
+  height: 100%;
+  /* padding 放在 .xterm 上而非 .pane：FitAddon 读取 .xterm 的 padding 来扣减可用高度，
+     若 padding 在 .pane 上则被忽略，终端会多渲染一行溢出到 padding 区域，文本紧贴边缘。
+     右侧 padding 0：overviewRuler.width=10 已被 FitAddon 计入预留，无需额外右侧间距 */
+  padding: 4px 0 2px 4px;
+}
+
+/* overviewRuler 仅用于 FitAddon 宽度预留（10px 替代默认 14px），视觉上不渲染。
+   xterm 在 onBufferActivate 时设内联 display:block，!important 强制覆盖 */
+.pane .xterm-decoration-overview-ruler {
+  display: none !important;
+}
+
+/* Ctrl 悬停在文件/目录上：手形光标，提示可点击下载 / 拖拽到文件管理器 */
+.pane.ctrl-link,
+.pane.ctrl-link .xterm-screen,
+.pane.ctrl-link .xterm-rows {
+  cursor: pointer !important;
+}
+
+.reconnect-banner {
+  /* 绝对定位覆盖在内容区上方（以 #content-wrap 为基准），不占文档流：
+     插入/移除不影响 #content 高度，避免触发所有 pane 的 ResizeObserver
+     全局 refit（单个 pane 断开不得拖累全部渲染） */
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  pointer-events: none; /* 纯展示条：点击穿透，不拦截终端交互 */
+  background: color-mix(in srgb, #e5c07b 25%, var(--term-bg));
+  color: var(--term-fg);
+  font-size: 12.5px;
+  padding: 6px 14px;
+}
+
+/* ---------- 拖放目标高亮（输出中的目录名选中态） ---------- */
+
+.drop-target-hl {
+  position: absolute;
+  display: none;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border: 1.5px solid var(--accent);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 20;
+  transition: left 0.08s, top 0.08s, width 0.08s;
+}
+
+/* Ctrl+拖远端文件到本地终端时，整块 pane 高亮，提示"释放即下载到此终端目录" */
+.pane.dl-drop-target {
+  outline: 1.7px dashed var(--accent); /* 2px 的 85%：更细的提示框 */
+  outline-offset: -3px;
+}
+
+/* ---------- 本地文件管理器面板（右侧浮动 45%） ---------- */
+
+#explorer-panel {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  width: 45%;
+  z-index: 60;
+  /* 材质由覆盖层材质分组规则统一提供（见文件顶部覆盖层材质段） */
+  border: 1px solid var(--mat-rim);
+  border-radius: var(--radius);
+  overflow: hidden;
+  /* 常驻 DOM，用位移+透明度做进出动画（display:none 无法过渡） */
+  transform: translateX(calc(100% + 8px));
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.18s ease;
+}
+
+#explorer-panel.open {
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 远程文件面板：镜像到左侧，与右侧本地面板对向摆放，便于互相拖拽 */
+#remote-panel {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  bottom: 4px;
+  width: 45%;
+  z-index: 60;
+  /* 材质由覆盖层材质分组规则统一提供 */
+  border: 1px solid var(--mat-rim);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transform: translateX(calc(-100% - 8px));
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.18s ease;
+}
+
+#remote-panel.open {
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ---------- 文件面板尺寸把手（顶边调高度 / 内侧边调宽度） ---------- */
+/* 顶边把手：横贯上沿，纵向拖拽调高度（底边固定） */
+.panel-resize-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 70;
+}
+
+/* 内侧边把手：纵贯内侧边，横向拖拽调宽度（外侧边固定）。留出顶部 6px 避让顶边把手 */
+.panel-resize-w {
+  position: absolute;
+  top: 6px;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 70;
+}
+
+/* 本地面板锚右→内侧=左边；远程面板锚左→内侧=右边 */
+#explorer-panel .panel-resize-w {
+  left: 0;
+}
+#remote-panel .panel-resize-w {
+  right: 0;
+}
+
+/* 悬停时把手微亮，提示可拖拽 */
+.panel-resize-h:hover,
+.panel-resize-w:hover {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.explorer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* 面板顶部标题：本地显示“本地”，远程显示“连接名 · host”；右侧 ✕ 关闭本面板 */
+.ex-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--term-fg);
+  letter-spacing: 0.2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 8%, transparent);
+}
+
+.ex-title-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 标题栏关闭按钮：淡出常态，悬停转红以示"关闭" */
+.ex-close {
+  flex: none;
+  border: none;
+  background: none;
+  color: var(--term-fg);
+  opacity: 0.5;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: var(--radius);
+}
+
+.ex-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, #e5484d 22%, transparent);
+  color: #e5484d;
+}
+
+/* 远程面板标题用强调色，凸显“远端”身份 */
+.explorer-remote .ex-title {
+  color: var(--accent);
+}
+
+.ex-head {
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 10%, transparent);
+}
+
+.ex-head .btn {
+  padding: 4px 10px;
+}
+
+.ex-path {
+  flex: 1;
+  font-size: 12.5px;
+  padding: 5px 9px;
+}
+
+.ex-list {
+  flex: 1;
+  overflow-y: auto;
+  /* 底部恒留约两行高度的空白：给「拖到当前目录」与「点空白取消选择」留操作区 */
+  padding: 4px 4px calc((var(--ex-font-size) + 15px) * 2);
+}
+
+/* 刷新按钮：点击时仅内部图标转一圈（不转按钮方块），动画结束由 JS 移除类 */
+.ex-refresh-icon {
+  display: inline-block; /* 行内元素不吃 transform，需 inline-block */
+}
+
+.ex-refresh.spin .ex-refresh-icon {
+  animation: ex-spin 0.55s ease;
+}
+
+@keyframes ex-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ex-row {
+  display: grid;
+  grid-template-columns: 22px 1fr 72px 84px;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: var(--ex-font-size);
+  cursor: default;
+}
+
+.ex-list:focus {
+  outline: none; /* 焦点用于键盘导航，选中行的背景条即视觉反馈，不再画外框 */
+}
+
+.ex-row:hover {
+  background: color-mix(in srgb, var(--term-fg) 7%, transparent);
+}
+
+/* 选中行：强调色背景条（点击或方向键选中；Enter 打开目录） */
+.ex-row.selected,
+.ex-row.selected:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.ex-row.dragging {
+  opacity: 0.5;
+}
+
+.ex-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ex-meta {
+  /* 大小/时间列比文件名再小 2px，随面板字号联动 */
+  font-size: calc(var(--ex-font-size) - 2px);
+  opacity: 0.5;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 平铺视图：网格卡片，左侧大图标 + 右侧文件名 */
+
+.ex-list.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 6px;
+  align-content: start;
+  padding: 8px;
+}
+
+.ex-list.tiles .ex-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--term-fg) 10%, transparent);
+  border-radius: 8px;
+}
+
+.ex-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 文件夹图标填充主题强调色（CSS fill 可靠解析 var()，SVG 属性不一定） */
+.ex-icon .folder-a {
+  fill: var(--accent);
+}
+
+.ex-list.tiles .ex-icon svg {
+  width: 30px;
+  height: 30px;
+}
+
+.ex-list.tiles .ex-name {
+  white-space: normal;
+  word-break: break-all;
+  line-height: 1.35;
+  max-height: 3.9em;
+  overflow: hidden;
+}
+
+.ex-list.tiles .ex-meta {
+  display: none;
+}
+
+.ex-hint {
+  font-size: 11px;
+  opacity: 0.45;
+  padding: 6px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--term-fg) 8%, transparent);
+}
+
+/* ---------- 拖拽上传遮罩 ---------- */
+
+#drop-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1.7px dashed var(--accent); /* 与 dl-drop-target 同款细化 */
+  border-radius: var(--radius);
+  z-index: 90;
+  pointer-events: none;
+  font-size: 16px;
+}
+
+/* ---------- 上下文菜单 ---------- */
+
+.ctx-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 180px;
+  /* 材质由覆盖层材质分组规则统一提供 */
+  border: 1px solid var(--mat-rim);
+  border-radius: var(--radius);
+  padding: 4px;
+  transform-origin: top left;
+  animation: fade-in 0.1s ease;
+}
+
+.ctx-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  color: var(--term-fg);
+  font-family: var(--ui-font);
+  font-size: 13.5px;
+  padding: 7px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.ctx-item:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ctx-item.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, #e06c75 30%, transparent);
+}
+
+.ctx-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: color-mix(in srgb, var(--term-fg) 12%, transparent);
+}
+
+/* ---------- 模态框 ---------- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 150;
+  animation: overlay-in 0.16s ease;
+}
+
+/* 设置弹窗遮罩更淡，实时预览主题/透明度改动 */
+.modal-overlay.peek {
+  background: rgba(0, 0, 0, 0.1);
+}
+
+.modal {
+  /* 材质由覆盖层材质分组规则统一提供（无材质时为接近不透明的主题底色，
+     有材质时底色是文字对比度的地板，模糊质感在；入场只做透明度渐显、
+     不缩放，避免多帧重算模糊） */
+  border: 1px solid var(--mat-rim);
+  border-radius: var(--radius-modal);
+  padding: 20px;
+  max-width: min(860px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  /* 不对毛玻璃层做透明度入场动画：backdrop-filter blur 会在动画每一帧重算模糊
+     （叠加背后实时终端），是「打开设置有点卡」的主因。改为一次合成到位，
+     入场淡入交给遮罩层 overlay-in（不带模糊、开销极低），毛玻璃观感不变。 */
+}
+
+/* 设置 / 连接弹窗：字体固定为默认 Regular，不随用户所选终端字体/字重变化。
+   这两个弹窗信息密度高，用户把终端字体设成 Light 等细字重时会发虚难看，故在此
+   局部覆盖 --ui-font（整棵子树含自定义下拉/输入都经 var(--ui-font) 取值，自动回落），
+   并固定 font-weight:400 抵消 body 的 300（否则 Regular 家族仍会命中其 300 字形）。 */
+.modal.settings,
+.modal.connect {
+  --ui-font: "JetBrains Mono NL", "Noto Sans CJK SC", monospace;
+  font-weight: 400;
+}
+
+.modal h3 {
+  font-size: 16px;
+  margin-bottom: 14px;
+  font-weight: 400;
+}
+
+.modal h4 {
+  font-size: 14px;
+  font-weight: 400;
+  opacity: 0.92;
+  margin: 14px 0 8px;
+}
+
+.modal.small {
+  width: 400px;
+}
+
+/* 确认框：更宽松的布局、居中文本、按钮居中（确定在左） */
+.modal.confirm {
+  padding: 24px 26px;
+  text-align: center;
+}
+
+.modal.confirm h3 {
+  margin-bottom: 12px;
+}
+
+.modal.confirm .modal-msg {
+  margin-bottom: 4px;
+  white-space: pre-line;
+}
+
+.modal-actions.center {
+  justify-content: center;
+  gap: 14px;
+  margin-top: 22px;
+}
+
+.modal-actions.center .btn {
+  min-width: 96px;
+  padding: 8px 18px;
+}
+
+.modal-msg {
+  font-size: 13px;
+  line-height: 1.6;
+  opacity: 0.95;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+  align-items: center;
+}
+
+.btn {
+  border: 1px solid color-mix(in srgb, var(--term-fg) 25%, transparent);
+  background: none;
+  color: var(--term-fg);
+  font-family: var(--ui-font);
+  font-size: 13px;
+  padding: 6px 14px;
+  border-radius: min(var(--radius), 9px);
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--term-fg) 8%, transparent);
+  color: var(--accent);
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--term-bg);
+}
+
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.grow {
+  flex: 1;
+}
+
+.hint {
+  font-size: 12px;
+  opacity: 0.68;
+  margin-top: 8px;
+  line-height: 1.5;
+}
+
+/* ---------- 连接对话框 ---------- */
+
+.modal.connect {
+  width: 820px;
+}
+
+.connect-layout {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 20px;
+}
+
+.profile-panel {
+  /* 左侧列：flex 纵向布局 = 滚动列表 + 底部固定「新建」按钮（不随列表滚动）。
+     与右侧表单等高（默认 stretch），列表在剩余空间内滚动。 */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 520px;
+  border-right: 1px solid color-mix(in srgb, var(--term-fg) 10%, transparent);
+  padding-right: 16px;
+}
+
+.profile-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.profile-list-head {
+  font-size: 12px;
+  opacity: 0.6;
+  margin-bottom: 8px;
+}
+
+.profile-item {
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: relative;
+}
+
+.profile-item:hover {
+  background: color-mix(in srgb, var(--term-fg) 7%, transparent);
+}
+
+.profile-item.selected {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.profile-item.local {
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  margin-bottom: 6px;
+}
+
+.profile-item b {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.profile-item small {
+  font-size: 11.5px;
+  opacity: 0.55;
+}
+
+.profile-item .note {
+  font-size: 11px;
+  font-style: normal;
+  opacity: 0.7;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 私钥内容文本框 */
+.key-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* 认证 Tab 切换 */
+.auth-tabs {
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 15%, transparent);
+  margin-bottom: 12px;
+}
+
+.auth-tab {
+  padding: 6px 18px;
+  font-size: 13px;
+  border: none;
+  background: none;
+  color: var(--term-fg);
+  opacity: 0.5;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: opacity 0.15s, border-color 0.15s;
+}
+
+.auth-tab:hover {
+  opacity: 0.8;
+}
+
+.auth-tab.active {
+  opacity: 1;
+  border-bottom-color: var(--accent);
+}
+
+/* 左侧列底部固定「新建」按钮：位于滚动容器之外，不随列表滚动 */
+.new-conn-btn {
+  flex: 0 0 auto;
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.btn.tiny {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+textarea.key-area {
+  width: 100%;
+  min-height: 84px;
+  max-height: 200px;
+  resize: vertical;
+  background: color-mix(in srgb, var(--term-fg) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  color: var(--term-fg);
+  font-family: var(--ui-font);
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 8px 10px;
+  border-radius: 6px;
+  outline: none;
+  white-space: pre;
+  overflow: auto;
+}
+
+textarea.key-area:focus {
+  border-color: var(--accent);
+}
+
+/* 连接对话框：折叠的高级选项 */
+.connect-form .advanced {
+  border: 1px solid color-mix(in srgb, var(--term-fg) 12%, transparent);
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+
+.connect-form .advanced summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  opacity: 0.75;
+  padding: 4px 0;
+  user-select: none;
+}
+
+.connect-form .advanced summary:hover {
+  opacity: 1;
+}
+
+.connect-form .advanced[open] {
+  padding-bottom: 10px;
+}
+
+.connect-form .advanced > label,
+.connect-form .advanced > .row {
+  margin-top: 8px;
+}
+
+.profile-item .badge {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  font-size: 10px;
+  opacity: 0.45;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.connect-form,
+.settings-body section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.connect-form label,
+.settings-body label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  /* 主文字不降透明：半透毛玻璃底上再叠 opacity 会明显发灰 */
+  opacity: 1;
+}
+
+.settings-body label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.connect-form .row,
+.settings-body .row {
+  display: flex;
+  gap: 10px;
+  align-items: end;
+}
+
+.connect-form .port {
+  width: 90px;
+}
+
+input,
+select {
+  background: color-mix(in srgb, var(--term-fg) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  color: var(--term-fg);
+  font-family: var(--ui-font);
+  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: min(var(--radius), 8px);
+  outline: none;
+}
+
+input:focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+select option {
+  background: var(--term-bg);
+}
+
+/* 自定义下拉：外观与 input 一致，弹出列表复用 .ctx-menu（跟随主题） */
+.cs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: color-mix(in srgb, var(--term-fg) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  color: var(--term-fg);
+  font-family: var(--ui-font);
+  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: min(var(--radius), 8px);
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+
+.cs:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.cs-caret {
+  opacity: 0.6;
+  font-size: 11px;
+}
+
+.cs-mount {
+  display: block;
+}
+
+input[type="range"] {
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+
+/* ---------- 设置对话框 ---------- */
+
+.modal.settings {
+  width: 600px;
+  /* 顶部标题与底部关闭固定，仅中间设置区滚动 */
+  display: flex;
+  flex-direction: column;
+  max-height: 86vh;
+  overflow: hidden;
+  padding-right: 0;
+}
+
+.modal.settings > h3 {
+  flex: 0 0 auto;
+  padding-right: 20px;
+}
+
+.modal.settings .settings-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 20px;
+}
+
+.modal.settings > .modal-actions {
+  flex: 0 0 auto;
+  margin-top: 14px;
+  padding-top: 12px;
+  padding-right: 20px;
+  border-top: 1px solid color-mix(in srgb, var(--term-fg) 10%, transparent);
+}
+
+/* 每节顶部一句说明，弱化显示（0.72 为半透毛玻璃底上的可读下限） */
+.section-desc {
+  font-size: 11.5px;
+  opacity: 0.72;
+  margin: -2px 0 4px;
+  line-height: 1.5;
+}
+
+/* 窄字段（字号、取色器）不撑满 */
+.settings-body label.narrow {
+  flex: 0 0 auto;
+  min-width: 96px;
+}
+
+.settings-body .opacity-val {
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 分节之间的分隔，视觉更清晰 */
+.settings-body section + section {
+  border-top: 1px solid color-mix(in srgb, var(--term-fg) 8%, transparent);
+  padding-top: 14px;
+}
+
+/* 主题配色示例卡片 */
+
+.theme-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  opacity: 1;
+  margin-bottom: 6px;
+}
+
+.theme-group-label {
+  font-size: 11px;
+  opacity: 0.7;
+  margin: 8px 0 4px;
+}
+
+.theme-groups {
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.theme-card {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  padding: 8px 9px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--ui-font);
+  overflow: hidden;
+  outline: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  transition: transform 0.1s;
+}
+
+.theme-card:hover {
+  transform: translateY(-1px);
+}
+
+.theme-card.selected {
+  border-color: var(--accent);
+}
+
+.theme-card {
+  position: relative;
+}
+
+/* 自定义主题卡片右上角操作条：编辑 + 删除（悬停显现） */
+.tc-actions {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  display: flex;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.theme-card:hover .tc-actions {
+  opacity: 1;
+}
+
+.tc-act {
+  width: 16px;
+  height: 16px;
+  line-height: 15px;
+  text-align: center;
+  border-radius: 4px;
+  font-size: 12px;
+  color: #fff;
+}
+
+.tc-edit {
+  background: color-mix(in srgb, var(--accent) 80%, black);
+}
+
+.tc-del {
+  background: color-mix(in srgb, #e06c75 78%, transparent);
+  font-size: 13px;
+}
+
+.tc-act:hover {
+  filter: brightness(1.15);
+}
+
+/* 快捷键编辑行 */
+.keybind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  font-size: 12.5px;
+}
+
+.keybind-row + .keybind-row {
+  border-top: 1px solid color-mix(in srgb, var(--term-fg) 6%, transparent);
+}
+
+.btn.kb-key {
+  padding: 3px 10px;
+  font-size: 12px;
+  min-width: 96px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn.kb-key.capturing {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.tc-preview {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 6px;
+}
+
+.tc-chips {
+  display: flex;
+  gap: 3px;
+  margin-bottom: 6px;
+}
+
+.tc-chips span {
+  width: 100%;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.tc-name {
+  font-size: 11px;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.overwrite-all {
+  margin: 4px 0 2px;
+  font-size: 12.5px;
+}
+
+/* 设置里非 label 包裹的字段（避免 label 把点击转发给内部按钮） */
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  opacity: 1;
+}
+
+/* 圆角级别选择器：一排小图标，无文字 */
+.radius-picker {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* 覆盖层材质三选一（无 / 毛玻璃 / 液态玻璃）：文字按钮，与圆角选择器同风格 */
+.mat-picker {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.mat-opt {
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  background: color-mix(in srgb, var(--term-fg) 5%, transparent);
+  color: color-mix(in srgb, var(--term-fg) 65%, transparent);
+  border-radius: 7px;
+  padding: 5px 14px;
+  font-family: var(--ui-font);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+
+.mat-opt:hover {
+  color: var(--term-fg);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.mat-opt.selected {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.radius-opt {
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  background: color-mix(in srgb, var(--term-fg) 5%, transparent);
+  color: color-mix(in srgb, var(--term-fg) 65%, transparent);
+  border-radius: 7px;
+  padding: 5px;
+  cursor: pointer;
+  display: flex;
+}
+
+.radius-opt:hover {
+  color: var(--term-fg);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.radius-opt.selected {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.cursor-picker {
+  display: flex;
+  gap: 6px;
+}
+
+.cursor-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cursor-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.cursor-sub-label {
+  font-size: 12px;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.cursor-reset {
+  padding: 2px 10px;
+  font-size: 12px;
+}
+
+.color-input {
+  width: 32px;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  border-radius: var(--radius-tab);
+  background: transparent;
+  cursor: pointer;
+}
+
+.color-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.color-cell {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px !important;
+}
+
+.color-cell input[type="color"] {
+  width: 28px;
+  height: 22px;
+  padding: 1px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+/* ---------- 文件 tooltip / 预览 ---------- */
+
+.file-tooltip {
+  position: fixed;
+  z-index: 180;
+  /* 材质由覆盖层材质分组规则统一提供；浮层指针穿透，不拦截交互 */
+  border: 1px solid var(--mat-rim);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  pointer-events: none;
+  max-width: 420px;
+}
+
+.tip-path {
+  font-size: 12px;
+  color: var(--accent);
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+
+.tip-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 12px;
+}
+
+.tip-grid span {
+  opacity: 0.55;
+}
+
+.tip-grid b {
+  font-weight: 400;
+}
+
+.modal.preview {
+  width: min(920px, 94vw);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 10%, transparent);
+}
+
+.preview-title {
+  font-size: 12.5px;
+  opacity: 0.8;
+  word-break: break-all;
+}
+
+.preview-body {
+  overflow: auto;
+  max-height: 70vh;
+  padding: 16px;
+}
+
+.preview-body pre {
+  font-family: var(--ui-font);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+
+.preview-body img {
+  max-width: 100%;
+  display: block;
+  margin: 0 auto;
+}
+
+/* ---------- 关于弹窗 ---------- */
+
+.about-desc {
+  font-size: 13px;
+  opacity: 0.85;
+  margin: 4px 0 14px;
+  line-height: 1.6;
+}
+
+.about-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  font-size: 12.5px;
+  margin-bottom: 6px;
+}
+
+.about-grid > span {
+  opacity: 0.62;
+}
+
+.about-grid > b {
+  font-weight: 400;
+  word-break: break-all;
+}
+
+/* 仓库地址：按钮语义（点击复制），观感为链接 */
+.about-repo {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+  word-break: break-all;
+}
+
+.about-repo:hover {
+  text-decoration: underline;
+}
+
+/* ---------- 图片查看器（文件面板右键预览：缩放/旋转/拖拽平移） ---------- */
+
+.modal.image-viewer {
+  width: min(1100px, 94vw);
+  padding: 0;
+  overflow: hidden;
+}
+
+.image-viewer .preview-body {
+  height: min(72vh, 760px);
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 尺寸由 transform 控制：以原始像素为基准缩放，不受容器 max-width 约束 */
+.image-viewer .preview-body img {
+  max-width: none;
+  margin: 0;
+  flex: none;
+  cursor: grab;
+  user-select: none;
+  transform-origin: center center;
+}
+
+.image-viewer .preview-body img.panning {
+  cursor: grabbing;
+}
+
+/* 透明图底色（背景挂在 img 上，随图片一起缩放/平移，只垫在像素后面） */
+.image-viewer .preview-body img.iv-bg-checker {
+  background: repeating-conic-gradient(#9a9a9a 0% 25%, #e8e8e8 0% 50%) 0 0 / 16px 16px;
+}
+
+.image-viewer .preview-body img.iv-bg-white {
+  background: #ffffff;
+}
+
+.image-viewer .preview-body img.iv-bg-black {
+  background: #000000;
+}
+
+.iv-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.iv-tools .btn {
+  padding: 2px 9px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.iv-pct {
+  font-size: 12px;
+  opacity: 0.78;
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- himage 图片查看器（多图导航 + 最大化） ---------- */
+
+.himage-viewer {
+  width: 80vw;
+  max-width: 80vw;
+}
+
+.himage-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.himage-thumbs {
+  width: 140px;
+  flex: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-right: 1px solid color-mix(in srgb, var(--term-fg) 10%, transparent);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.himage-thumbs[hidden] {
+  display: none;
+}
+
+.himage-viewer .preview-body {
+  flex: 1;
+}
+
+.himage-thumb {
+  width: 100%;
+  height: 90px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid transparent;
+  transition: border-color 0.15s;
+}
+
+.himage-thumb:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.himage-thumb.active {
+  border-color: var(--accent);
+}
+
+.himage-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.himage-thumb-placeholder {
+  font-size: 16px;
+  opacity: 0.3;
+}
+
+.iv-thumbs-toggle {
+  padding: 2px 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.himage-viewer .preview-body {
+  height: 80vh;
+  max-height: 80vh;
+}
+
+.himage-viewer.iv-maximized {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+  padding: 2px;
+  overflow: hidden;
+}
+
+.himage-viewer.iv-maximized .preview-body {
+  height: calc(100vh - 51px);
+  max-height: none;
+}
+
+.himage-viewer.iv-anchored {
+  position: fixed;
+  border-radius: var(--radius);
+  z-index: 200;
+}
+
+.himage-viewer.iv-anchored .preview-body {
+  height: auto;
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+}
+
+/* compact 模式：-w 跟随终端，按钮缩小、头部更紧凑 */
+.iv-compact .preview-header {
+  padding: 6px 10px;
+}
+.iv-compact .iv-tools .btn,
+.iv-compact .himage-left .btn {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.iv-compact .iv-pct {
+  font-size: 11px;
+  min-width: 40px;
+}
+.iv-compact .preview-title {
+  font-size: 11px;
+}
+
+.iv-play-toggle {
+  padding: 2px 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.himage-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.iv-index {
+  font-size: 12px;
+  opacity: 0.78;
+  min-width: 56px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.iv-nav {
+  padding: 2px 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.iv-nav:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.iv-max-toggle {
+  padding: 2px 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* ---------- toast / 传输进度 ---------- */
+
+.toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translate(-50%, 12px);
+  /* 材质由覆盖层材质分组规则统一提供 */
+  border: 1px solid var(--mat-rim);
+  border-radius: 8px;
+  padding: 9px 18px;
+  font-size: 13px;
+  z-index: 300;
+  opacity: 0;
+  /* 显式列出过渡属性，不用 all：toast 现在是覆盖层材质作用面之一，
+     `transition: all` 会把 backdrop-filter / box-shadow 也纳入过渡，于是每次弹
+     toast 都逐帧重算整块模糊（同 .modal「毛玻璃不做透明度入场动画」那条契约）。
+     颜色类属性保留过渡，与原 all 的观感一致（.toast.error 红边仍淡入）。 */
+  transition: opacity 0.25s, transform 0.25s, color 0.25s, border-color 0.25s;
+  max-width: 70vw;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.toast.error {
+  border-color: #e06c75;
+  color: #e06c75;
+}
+
+/* 顶部工具栏「重新打开传输面板」图标：面板隐藏且列表非空时才出现 */
+.tool-btn.hidden {
+  display: none;
+}
+
+/* ---------- 传输面板（右下角浮动列表） ---------- */
+
+.transfer-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-height: 60vh;
+  /* 材质由覆盖层材质分组规则统一提供 */
+  border: 1px solid var(--mat-rim);
+  border-radius: 10px;
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.tp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 12%, transparent);
+}
+
+.tp-title {
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.tp-clear {
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #f5683f;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0.8;
+}
+
+.tp-clear:hover {
+  opacity: 1;
+  background: color-mix(in srgb, #f5683f 15%, transparent);
+}
+
+.tp-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.tp-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--term-fg) 12%, transparent);
+}
+
+.tp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.transfer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: color-mix(in srgb, var(--term-fg) 6%, transparent);
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+
+.t-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.t-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t-actions {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.t-act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.t-act:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--term-fg) 14%, transparent);
+}
+
+.t-act.t-cancel:hover,
+.t-act.t-del:hover {
+  color: #e5484d;
+}
+
+/* 动作可见性随状态切换：进行中/暂停显示 暂停·取消；终态只显示 删除 */
+.t-del {
+  display: none;
+}
+.transfer-row[data-state="done"] .t-pause,
+.transfer-row[data-state="done"] .t-cancel,
+.transfer-row[data-state="failed"] .t-pause,
+.transfer-row[data-state="failed"] .t-cancel,
+.transfer-row[data-state="cancelled"] .t-pause,
+.transfer-row[data-state="cancelled"] .t-cancel {
+  display: none;
+}
+.transfer-row[data-state="done"] .t-del,
+.transfer-row[data-state="failed"] .t-del,
+.transfer-row[data-state="cancelled"] .t-del {
+  display: flex;
+}
+
+/* 重试：默认不出现。只有「真正上过线(armRetry 过 → data-retryable) 且 失败/取消」才亮。
+   成功行永远不给重试（重放一次已完成的传输只会覆盖掉正确结果，没有意义）；
+   取目录失败、确认框取消、跳过同名这些「还没发出传输请求」的行不会被 armRetry，
+   也就没有这个图标——否则它是个必败的假按钮。 */
+.t-retry {
+  display: none;
+}
+.transfer-row[data-retryable="1"][data-state="failed"] .t-retry,
+.transfer-row[data-retryable="1"][data-state="cancelled"] .t-retry {
+  display: flex;
+}
+
+.t-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.t-bar {
+  height: 5px;
+  background: color-mix(in srgb, var(--term-fg) 12%, transparent);
+  border-radius: 3px;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+}
+
+/* 折叠图标：默认朝右，展开时旋转朝下。它是详情区唯一的开关。 */
+.t-expand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.5;
+  cursor: pointer;
+  transition: transform 0.15s, opacity 0.15s;
+}
+
+.t-expand:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--term-fg) 14%, transparent);
+}
+
+.transfer-row[data-detail="open"] .t-expand {
+  transform: rotate(90deg);
+  opacity: 0.8;
+}
+
+/* 详情区：收起时 display:none，不参与任何布局计算 */
+.t-detail {
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 1px;
+  padding-top: 5px;
+  border-top: 1px dashed color-mix(in srgb, var(--term-fg) 12%, transparent);
+}
+
+.transfer-row[data-detail="open"] .t-detail {
+  display: flex;
+}
+
+/* 单行路径：标签 + 可裁剪的横向滚动容器 */
+.t-route {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.t-tag {
+  flex-shrink: 0;
+  opacity: 0.5;
+  /* 固定宽度让「远端」「本地」两行路径左端对齐 */
+  width: 2.2em;
+}
+
+/* 路径容器：overflow:hidden 彻底不产生滚动条（不用 scrollbar-width:none ——
+   WebKitGTK 对横向滚动条的支持不一致，仍可能露出细条）。内容靠 inner 的
+   transform 动画平移，因此也不需要可滚动区域。 */
+.t-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+
+.t-path-inner {
+  display: inline-block;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+/* 占位/说明文案（如「解析目标目录…」）：弱化且不滚动 */
+.t-route-note .t-path-inner {
+  opacity: 0.55;
+  font-style: italic;
+}
+
+/* 横向往返滚动：停 1.2s → 匀速到末尾 → 停 1.2s → 回起点。
+   距离与时长由 armMarquee 按实际溢出量注入，短路径不产生动画。 */
+@keyframes t-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(var(--mq-distance, 0));
+  }
+}
+
+/* 尊重系统「减少动态效果」偏好：直接静止 */
+@media (prefers-reduced-motion: reduce) {
+  .t-path-inner {
+    animation: none !important;
+  }
+}
+
+.t-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s;
+}
+
+/* 终态进度条着色：成功=绿、失败=红、取消=灰 */
+.transfer-row[data-state="done"] .t-fill {
+  background: #30a46c;
+}
+.transfer-row[data-state="failed"] .t-fill {
+  background: #e5484d;
+}
+.transfer-row[data-state="cancelled"] .t-fill {
+  background: color-mix(in srgb, var(--term-fg) 35%, transparent);
+}
+.transfer-row[data-state="paused"] .t-fill {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.t-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  opacity: 0.6;
+}
+
+.t-prog {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t-speed {
+  flex-shrink: 0;
+  text-align: right;
+}
+
+/* 失败：错误原因（置于较宽的 prog 行）醒目可读 */
+.transfer-row[data-state="failed"] .t-meta {
+  opacity: 0.9;
+}
+.transfer-row[data-state="failed"] .t-prog {
+  color: #e5484d;
+}
+
+/* 亮色主题下遮罩更淡（压暗层，不属于覆盖层材质作用面）。
+   暗色主题的遮罩从不带模糊（见 .modal-overlay 本体），此处原先特意加了
+   blur(24px)，造成明暗两套行为不一致、且「覆盖层材质=无」时仍然糊背景。
+   现统一为纯压暗：模糊只由覆盖层材质决定。 */
+:root[data-base="light"] .modal-overlay {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* 亮色主题下覆盖层阴影更轻：交给 --mat-shadow 令牌，由 themes.ts 按明暗基调决定。
+   （原先在此硬编码 box-shadow，会覆盖材质令牌，已移除） */
+
+/* ---------- hfile 浮动覆盖层（-w 模式，跟随终端分屏定位） ---------- */
+
+.hfile-overlay {
+  position: fixed;
+  z-index: 200;
+  /* 材质由覆盖层材质分组规则统一提供（hfile -w 浮动覆盖层同样属于弹出层） */
+  border: 1px solid var(--mat-rim);
+  border-radius: var(--radius);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+
+/* ===== Utility ===== */
+
+.hidden {
+  display: none !important;
+}
