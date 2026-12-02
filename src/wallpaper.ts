@@ -90,11 +90,23 @@ function ensureDom(): void {
   dimLayer = document.createElement("div");
   dimLayer.id = "wallpaper-dim";
 
-  // 插到 #app 之前：壁纸在最底层，#app 的半透明背景叠在它上面
+  // 壁纸作为 #app 的**第一个子节点**插入（而不是兄弟节点）。
+  //
+  // 为什么必须在 #app 内部：玻璃层的 backdrop-filter 只采样「同一合成上下文内、
+  // 且在其背后绘制」的像素。壁纸若放在 #app 之外作兄弟节点，即使解除
+  // isolation，仍会被 #app 的 overflow/层叠边界挡在采样范围外 ——
+  // 表现就是「终端高透、没有玻璃」。放进 #app 内部后，壁纸与 #content-wrap
+  // 同属一个合成上下文，采样链是干净的，这也是「终端 = 一块铺在壁纸上的玻璃」
+  // 这一语义在 DOM 上的直接对应。
   const app = document.getElementById("app");
-  if (app && app.parentNode) {
-    app.parentNode.insertBefore(layer, app);
-    app.parentNode.insertBefore(dimLayer, app);
+  if (app) {
+    // 壁纸 + 压暗层插到最前，内容自然叠在其上
+    app.insertBefore(dimLayer, app.firstChild);
+    app.insertBefore(layer, dimLayer);
+    // 标记「壁纸已启用」：CSS 靠这个属性切换到玻璃模式。
+    // ⚠ 不能用 #wallpaper.enabled ~ #app 兄弟选择器 —— 壁纸现在是 #app 的子节点，
+    // 兄弟关系已不存在，那样的规则会静默失效（踩过）。
+    app.dataset.wallpaper = "1";
   } else {
     document.body.appendChild(layer);
     document.body.appendChild(dimLayer);

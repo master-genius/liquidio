@@ -84,17 +84,16 @@ body {
 
 /* ---------- 壁纸层：整窗背景，按比例铺满并居中裁切 ---------- */
 
-/* 壁纸在最底层。#app 是其后的兄弟节点，半透明背景叠在壁纸上。
-   两层 img 做交叉淡入：切换时不会出现空白帧。 */
+/* 壁纸是最底层（#app 的第一个子节点）。两层 img 做交叉淡入，切换时不出现空白帧。
+   圆角/裁剪交给 #app（它已有 border-radius + overflow:hidden，最大化时归零），
+   本层不再自带圆角 —— 自带会多重裁剪，且多建一层绘制边界。 */
 #wallpaper {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   /* 未启用（目录为空/无效）时不占位、不显示 */
   display: none;
-  border-radius: var(--radius-modal);
-  overflow: hidden;
 }
 
 #wallpaper.enabled {
@@ -123,50 +122,73 @@ body {
 /* 压暗层：保证终端文字在任意图片上都可读。
    强度由 --wallpaper-dim-amount 控制（设置项 wallpaperDim，默认 0.35）。 */
 #wallpaper-dim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   display: none;
   background: #000;
   opacity: calc(var(--wallpaper-dim-amount, 0.35));
-  border-radius: var(--radius-modal);
+  /* 不加圆角：父级 #app 已裁剪（含最大化时归零的逻辑），此处再写会与之冲突 */
 }
 
 #wallpaper-dim.enabled {
   display: block;
 }
 
-/* ========== 壁纸模式：终端窗口也做成液态玻璃 ==========
-   诉求：终端用壁纸当背景，是为了得到**液态玻璃**效果，且要与面板同一套材质。
+/* ========== 壁纸模式：终端与面板同一套液态玻璃 ==========
+   诉求原话：「面板是什么效果，终端就是什么效果，不都是在背景展示内容吗，
+   你把它当作一个展开的面板不行吗」。
 
-   三段协同：
-   ① 背景：0.92 的不透明底色会把图盖死（只剩 8%），故按「背景不透明度」
-      设置折算一个更透的底色，让壁纸真正透上来。
-   ② 材质：直接复用面板那套 --mat-* 变量与同一段 inset 阴影（光源同在左上、
-      同样四层递进衰减），使终端与面板属同一材料体系，而不是两种观感。
-   ③ backdrop-filter：这才是「液态玻璃」相对「普通半透明」的关键 ——
-      壁纸被模糊+提饱和后透出，文字仍清晰，形成「玻璃」而非「蒙一层色」。
+   所以终端区域不另立参数：#content-wrap 已加入下方那三处 :is(...) 选择器，
+   与面板/菜单/弹窗走**完全同一行 CSS**（同一组 --mat-* 变量、同一段 inset 光路）。
+   本段只负责让这条路成立的两个前提：
 
-   为什么做在 #app 而不是每个 .pane 上：分屏时每格各画一道边会互相打架，
-   整窗一层才是「一块玻璃里分格」的正确层次（也符合 Apple「避免玻璃叠玻璃」）。
-   注意 #app 的 isolation:isolate 不移除 —— 它保证 ::before 磨砂层不溢出，
-   而 backdrop-filter 采样的是**元素背后已绘制的像素**，不受 isolation 影响。 */
-/* ========== 壁纸模式：让 #content-wrap 与面板同材质 ==========
-   #content-wrap 已加入下方那三处 :is(...) 选择器，与面板/菜单/弹窗**完全同一套**
-   液态玻璃规则（同一组 --mat-* 变量、同一段 inset 光路）。
-   这里只负责一件事：#app 必须让出，否则它自己的背景色会把壁纸盖住，
-   玻璃层就采样不到东西，表现为「只有半透明、没有玻璃」。 */
-#wallpaper.enabled ~ #app {
-  /* 近乎全透明，只留极淡色偏；压暗交给 #wallpaper-dim（由设置项控制） */
+   ① #app 必须让出 —— 它的底色若不透明会把壁纸盖死，玻璃层就没东西可采样
+      （表现为「只有半透明、没有玻璃」）。
+   ② 必须解除 isolation —— isolation:isolate 把 #app 封成独立合成上下文，
+      子元素的 backdrop-filter 跨不过这条边界，采不到 #app 内壁纸的像素。
+
+   壁纸是 #app 的**第一个子节点**（不是兄弟节点）。这点至关重要：玻璃只采样
+   「同一合成上下文内、在其背后绘制」的像素，兄弟节点会被 #app 的层叠/裁剪边界
+   挡在采样范围外。
+   做在 #content-wrap 而不是每个 .pane：分屏时每格各画一道边会互相打架，
+   整块一层才是「一块玻璃里分格」的层次（也符合 Apple「避免玻璃叠玻璃」）。 */
+#app[data-wallpaper="1"] {
+  /* 近乎全透明：只留极淡色偏，避免终端文字直接压在高对比照片上。
+     压暗由 #wallpaper-dim（「壁纸压暗」设置）负责，职责不重叠。 */
   background: color-mix(
     in srgb,
     var(--term-bg) calc(var(--bg-alpha, 0.92) * 8%),
     transparent
   );
-  /* 解除隔离：否则 backdrop-filter 采样不到兄弟节点 #wallpaper 的像素。
-     ::before 磨砂层的溢出已由 overflow:hidden 兜住，不依赖 isolation。 */
   isolation: auto;
+}
+
+/* 壁纸模式下关掉磨砂颗粒层：
+   ① 壁纸本身就是纹理，再叠噪点只会脏；
+   ② 它靠 z-index:-1 + isolation 定位，isolation 解除后会跑到壁纸后面成为无效层，
+      留着反而让层叠关系含糊。 */
+#app[data-wallpaper="1"]::before {
+  display: none;
+}
+
+/* 终端玻璃的层叠位置 + 材料微调。
+   壁纸是 #app 第一个子节点（z-index:0），本层在其上。 */
+#app[data-wallpaper="1"] #content-wrap {
+  position: relative;
+  z-index: 1;
+  /* ⚠ 必须覆盖 --mat-tint 的使用：面板那份 tint 是为**小面积浮层**定的
+     （liquidTint 下限 0.44，随背景不透明度可升到 1.0）。铺满整个终端区时，
+     0.44+ 的不透明填充会变成一块厚色板，把背后模糊掉的壁纸压没 ——
+     表现就是「高透、但不像玻璃」。
+     终端是**大面积**内容层，材料应更薄：只留一点点色偏锚定色相，
+     主要靠 backdrop-filter 的模糊与 inset 光路表达材料。 */
+  background-color: color-mix(
+    in srgb,
+    var(--term-bg) calc(var(--bg-alpha, 0.92) * 26%),
+    transparent
+  );
 }
 
 /* 最大化时圆角变直角，填满整个窗口区域（避免四角露出桌面小孔） */
@@ -179,9 +201,15 @@ body {
 #titlebar {
   display: flex;
   align-items: stretch;
-  /* 顶栏是导航层。不透明度由「顶栏不透明度」设置控制（默认 0.05），
-     材质同样来自下方那组 --mat-* 变量，与面板/终端保持一致。 */
-  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100%), transparent);
+  /* 顶栏是导航层，且要**突出暗色**：它压在最上方，若太亮会与下方内容抢注意力。
+     做法不是提高整体不透明度（那会变成实色板），而是：
+       ① 底色换成比主题更暗的一档，并叠一层暗罩压低亮度
+       ② 保留 backdrop-filter，材料感仍在，只是整体压暗
+     不透明度仍由「顶栏不透明度」设置控制（默认 0.05），但基色偏暗，
+     所以看起来是「一块暗玻璃」而不是「一层浅灰」。 */
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.42)),
+    color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100%), transparent);
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
   border-bottom: 1px solid rgba(255, 255, 255, 0.10);
@@ -238,6 +266,13 @@ body {
   scrollbar-width: none;
   position: relative;
   z-index: 9;
+}
+
+/* 标签栏默认隐藏：tabs 改由顶栏网格图标/快捷键唤出的卡片矩阵展示（见 dock.ts）。
+   ⚠ 必须用 [hidden] 提高特异性 —— 上面 #tab-bar{display:flex} 的 ID 特异性
+   会盖过 UA 对 [hidden] 的 display:none，导致 hidden 属性形同失效（踩过）。 */
+#tab-bar[hidden] {
+  display: none !important;
 }
 
 /*
