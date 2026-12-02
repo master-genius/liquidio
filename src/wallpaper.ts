@@ -136,8 +136,19 @@ function ensureDom(): void {
   imgA.classList.add("active");
 }
 
-/** 显示第 index 张（带交叉淡入）；gen 用于丢弃过期结果 */
-async function showAt(index: number, gen: number, fade: boolean): Promise<void> {
+/**
+ * 显示第 index 张。gen 用于丢弃过期结果（配置已变时本次加载作废）。
+ *
+ * first 只影响「用哪层显示」：
+ *   true  = 首次显示，固定用 A 层，避免启动瞬间 A/B 各闪一下
+ *   false = 轮播切换，走 A/B 双缓冲交替
+ *
+ * ⚠ 这里没有淡入动画，是刻意的：opacity（以及 will-change）会让图片
+ * 成为独立合成层，WebKit 下 glass 层的 backdrop-filter 就采样不到壁纸，
+ * 表现为「完全没有模糊」。图片层用 visibility 切换 —— 不创建合成层，
+ * 且保留已解码位图。切换是瞬时的，在 10s 级别的轮播里看不出来。
+ */
+async function showAt(index: number, gen: number, first: boolean): Promise<void> {
   if (!imgA || !imgB || paths.length === 0) return;
   const path = paths[index];
   let url: string;
@@ -148,20 +159,13 @@ async function showAt(index: number, gen: number, fade: boolean): Promise<void> 
   }
   if (gen !== generation) return; // 配置已变，丢弃
 
-  if (!fade) {
-    // 首帧直接给 A，避免启动时闪一下
-    imgA.src = url;
-    imgA.classList.add("active");
-    imgB.classList.remove("active");
-    showA = true;
-  } else {
-    const incoming = showA ? imgB : imgA;
-    const outgoing = showA ? imgA : imgB;
-    incoming.src = url;
-    incoming.classList.add("active");
-    outgoing.classList.remove("active");
-    showA = !showA;
-  }
+  const incoming = first ? imgA : showA ? imgB : imgA;
+  const outgoing = first ? imgB : showA ? imgA : imgB;
+  incoming.src = url;
+  incoming.classList.add("active");
+  outgoing.classList.remove("active");
+  showA = first ? true : !showA;
+
   cursor = index;
 
   // 后台预取下一张（不 await，失败无所谓）
@@ -186,7 +190,7 @@ function startTimer(intervalSec: number): void {
   const gen = generation;
   timer = window.setInterval(() => {
     if (gen !== generation) return;
-    void showAt((cursor + 1) % paths.length, gen, true);
+    void showAt((cursor + 1) % paths.length, gen, false);
   }, ms);
 }
 
@@ -260,7 +264,7 @@ export async function applyWallpaper(opts: {
   if (layer) layer.classList.add("enabled");
   if (dimLayer && opts.dim > 0) dimLayer.classList.add("enabled");
 
-  await showAt(0, gen, false);
+  await showAt(0, gen, true);
   startTimer(opts.interval);
 
   // 启用汇总日志：壁纸失败时表现为「静默无图」，留一条带尺寸的日志便于排查

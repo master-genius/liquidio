@@ -102,6 +102,16 @@ body {
 
 /* 按比例铺满：等比缩放至覆盖整窗，超出部分裁掉（object-fit: cover 的语义）。
    缩放锚点必须是中心 —— 视觉重心在画面中部，裁边比裁心更可接受。 */
+/* 按比例铺满：等比缩放至覆盖整窗，超出部分裁掉（object-fit: cover 的语义）。
+   缩放锚点必须是中心 —— 视觉重心在画面中部，裁边比裁心更可接受。
+
+   ⚠ 两条必须遵守的约束（都踩过，直接决定玻璃有没有模糊）：
+   ① 不能写 will-change —— 它把图片提升为独立合成层，WebKit 下
+      backdrop-filter **采样不到合成层的内容**，玻璃背后就成了空白，
+      表现正是「完全没有模糊，只有半透明底色」。
+   ② 不能用 opacity 做轮播淡入 —— opacity < 1 同样会创建合成层，
+      效果与 ① 相同。所以交叉淡入改为「两层直接切换 + 不透明遮罩过渡」，
+      见下方 .wallpaper-img 的实现说明。 */
 .wallpaper-img {
   position: absolute;
   inset: 0;
@@ -109,26 +119,32 @@ body {
   height: 100%;
   object-fit: cover;
   object-position: center center;
-  opacity: 0;
-  transition: opacity 1200ms ease-in-out;
-  /* 提示合成器单独成层，避免与终端重绘互相触发重新栅格化 */
-  will-change: opacity;
+  /* 用 visibility 切换而不是 opacity / display：
+     · opacity < 1 会创建合成层（同 will-change，破坏 backdrop-filter 采样）
+     · display:none 切换会闪
+     visibility 不创建合成层，且能保留图片已解码的位图，切换更快。 */
+  visibility: hidden;
 }
 
 .wallpaper-img.active {
-  opacity: 1;
+  visibility: visible;
 }
 
 /* 压暗层：保证终端文字在任意图片上都可读。
-   强度由 --wallpaper-dim-amount 控制（设置项 wallpaperDim，默认 0.35）。 */
+   强度由 --wallpaper-dim-amount 控制（设置项 wallpaperDim）。
+
+   ⚠ 用 rgba 的 alpha 而不是 opacity 做压暗 —— opacity < 1 会创建合成层，
+   而本层就在玻璃层正下方，一旦成为合成层，玻璃的 backdrop-filter 就
+   采样不到壁纸（表现为「完全没有模糊」）。这与 .wallpaper-img 里
+   踩到的是同一个坑。 */
 #wallpaper-dim {
   position: absolute;
   inset: 0;
-  z-index: 0;
+  /* 明确在壁纸之上（壁纸 z-index:0），否则压暗会被壁纸盖住而不生效 */
+  z-index: 1;
   pointer-events: none;
   display: none;
-  background: #000;
-  opacity: calc(var(--wallpaper-dim-amount, 0.35));
+  background: rgba(0, 0, 0, var(--wallpaper-dim-amount, 0.35));
   /* 不加圆角：父级 #app 已裁剪（含最大化时归零的逻辑），此处再写会与之冲突 */
 }
 
@@ -186,7 +202,9 @@ body {
 #wallpaper-glass {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  /* 三层顺序：壁纸(0) → 压暗(1) → 玻璃(2) → 内容(#content-wrap z-index:3)。
+     玻璃必须在压暗之上，它采样的就是「壁纸 + 压暗」合成后的结果。 */
+  z-index: 2;
   pointer-events: none;
   /* 底色不透明度由独立设置项 glassAlpha 驱动（0~1，直接取值，不做乘法）：
      0  = 彻底透明，只剩模糊（用户可能就要这个）
@@ -637,8 +655,8 @@ body {
   flex-direction: column;
   min-height: 0;
   position: relative; /* 文件管理器浮动面板的定位基准 */
-  /* 壁纸模式下压在玻璃层（z-index:1）之上。非壁纸模式无玻璃层，此值无副作用。 */
-  z-index: 2;
+  /* 壁纸模式下压在玻璃层（z-index:2）之上。非壁纸模式无玻璃层，此值无副作用。 */
+  z-index: 3;
 }
 
 #content {
