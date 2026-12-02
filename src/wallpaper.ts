@@ -225,12 +225,21 @@ export async function applyWallpaper(opts: {
   startTimer(opts.interval);
 
   // 启动自检：壁纸是本轮新增能力，失败时表现为「静默无图」很难排查。
-  // 除了 console，还把状态写进 document.title —— 无窗口管理器的环境下
-  // 可用 xwininfo 读到窗口名，这是唯一能在黑盒环境里验证的通道。
-  const names = paths.map((p) => p.split("/").pop()).join(",");
-  const status = `wp:${paths.length}|dim:${opts.dim}|iv:${opts.interval}`;
-  document.title = `LiquidIO [${status}]`;
-  console.info(`[wallpaper] 已启用 ${paths.length} 张: ${names}`);
+  // 把关键状态写进 window.__lioWallpaperStatus，供外部读取
+  // （无窗口管理器的环境下无法截图，这是唯一能验证真实状态的通道）。
+  const st = {
+    count: paths.length,
+    names: paths.map((p) => p.split("/").pop()),
+    interval: opts.interval,
+    dim: opts.dim,
+    imgSrc: (imgA?.src ?? "").slice(0, 40),
+    imgLoaded: !!imgA?.complete && (imgA?.naturalWidth ?? 0) > 0,
+    naturalW: imgA?.naturalWidth ?? 0,
+    naturalH: imgA?.naturalHeight ?? 0,
+    layerEnabled: !!layer?.classList.contains("enabled"),
+  };
+  (window as unknown as { __lioWallpaperStatus?: unknown }).__lioWallpaperStatus = st;
+  console.info("[wallpaper] 状态", st);
 }
 
 /** 压暗强度：只写 CSS 变量，不擅自启用暗层（由 applyWallpaper 在有图时决定） */

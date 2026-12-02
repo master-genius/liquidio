@@ -59,7 +59,11 @@
           </button>
         </div>
       </header>
-      <nav id="tab-bar"></nav>
+      <!-- 标签页不再常驻显示：改为顶栏网格图标 / Ctrl+Shift+Space 唤出的卡片矩阵（见 src/dock.ts）。
+           #tab-bar 仍保留为 TabManager 的宿主节点，但默认隐藏（display:none），
+           这样 TabManager 的既有逻辑（createTab/activate/reorder/label 截断）一行不用改，
+           而界面上不再有那条固定的标签栏。 -->
+      <nav id="tab-bar" hidden></nav>
       <main id="content-wrap">
         <aside id="remote-panel"></aside>
         <div id="content"></div>

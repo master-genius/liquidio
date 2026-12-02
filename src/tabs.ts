@@ -98,11 +98,15 @@ export class TabManager {
   /** 按当前可用宽度把 full 截断后写入标签，并把完整串作为 tooltip */
   private applyLabel(tab: Tab): void {
     const el = tab.el;
+    // 标签栏现在默认隐藏（tab 改由卡片浮层展示，见 dock.ts）。
+    // 隐藏时 clientWidth 为 0，截断会得到空串 —— 直接跳过，只更新 tooltip。
+    // fullTitle 不受影响，卡片浮层读的就是它，故功能无损。
+    tab.el.title = tab.fullTitle;
+    if (el.clientWidth === 0) return;
     const cs = getComputedStyle(el);
     const avail = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     const font = `${cs.fontSize} ${cs.fontFamily}`;
     tab.labelEl.textContent = fitLabel(tab.fullTitle, avail, font);
-    el.title = tab.fullTitle; // 悬停展示完整信息
   }
 
   /** 设置标签完整标题并立即按可用宽度截断展示 */

@@ -152,24 +152,21 @@ body {
    整窗一层才是「一块玻璃里分格」的正确层次（也符合 Apple「避免玻璃叠玻璃」）。
    注意 #app 的 isolation:isolate 不移除 —— 它保证 ::before 磨砂层不溢出，
    而 backdrop-filter 采样的是**元素背后已绘制的像素**，不受 isolation 影响。 */
+/* ========== 壁纸模式：让 #content-wrap 与面板同材质 ==========
+   #content-wrap 已加入下方那三处 :is(...) 选择器，与面板/菜单/弹窗**完全同一套**
+   液态玻璃规则（同一组 --mat-* 变量、同一段 inset 光路）。
+   这里只负责一件事：#app 必须让出，否则它自己的背景色会把壁纸盖住，
+   玻璃层就采样不到东西，表现为「只有半透明、没有玻璃」。 */
 #wallpaper.enabled ~ #app {
+  /* 近乎全透明，只留极淡色偏；压暗交给 #wallpaper-dim（由设置项控制） */
   background: color-mix(
     in srgb,
-    var(--term-bg) calc(var(--bg-alpha, 0.92) * 55%),
+    var(--term-bg) calc(var(--bg-alpha, 0.92) * 8%),
     transparent
   );
-  backdrop-filter: blur(30px) saturate(1.9);
-  -webkit-backdrop-filter: blur(30px) saturate(1.9);
-  box-shadow:
-    /* 受光侧（上 + 左）—— 与面板同参数，不另立一套 */
-    inset 1px 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.55)),
-    inset 2px 2px 3px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 0.62)),
-    inset 4px 4px 6px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.5)),
-    inset 9px 9px 12px -8px rgba(255, 255, 255, calc(var(--mat-hi) * 0.34)),
-    /* 背光侧（下 + 右）积暗 */
-    inset -1px -1px 0 rgba(0, 0, 0, 0.26),
-    inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
-    inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18);
+  /* 解除隔离：否则 backdrop-filter 采样不到兄弟节点 #wallpaper 的像素。
+     ::before 磨砂层的溢出已由 overflow:hidden 兜住，不依赖 isolation。 */
+  isolation: auto;
 }
 
 /* 最大化时圆角变直角，填满整个窗口区域（避免四角露出桌面小孔） */
@@ -182,13 +179,11 @@ body {
 #titlebar {
   display: flex;
   align-items: stretch;
-  /* 顶栏是导航层：真玻璃（背后是壁纸与终端内容，可被采样）。
-     不透明度由「顶栏不透明度」设置控制，默认 0.05 —— 比内容层更透，
-     靠 backdrop-filter 的模糊与饱和保证其上图标可读，而不是靠实色压住。 */
+  /* 顶栏是导航层。不透明度由「顶栏不透明度」设置控制（默认 0.05），
+     材质同样来自下方那组 --mat-* 变量，与面板/终端保持一致。 */
   background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100%), transparent);
-  backdrop-filter: blur(28px) saturate(1.9);
-  -webkit-backdrop-filter: blur(28px) saturate(1.9);
-  /* 底边一道极细亮线：材料厚度，而非描边（详见液态玻璃段说明） */
+  backdrop-filter: var(--mat-backdrop);
+  -webkit-backdrop-filter: var(--mat-backdrop);
   border-bottom: 1px solid rgba(255, 255, 255, 0.10);
   height: 36px;
   position: relative;
@@ -324,7 +319,7 @@ body {
    overflow 取 visible/hidden 时圆角区逐像素差为 0（加它防不了"毛边"），
    而一旦写 overflow 就会盖掉 .modal{overflow:auto} —— 那是设置弹窗唯一的滚动机制。
    各浮层是否需要裁剪，由自己的规则决定。 */
-:is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+:is(#content-wrap, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   background-color: var(--mat-tint);
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
@@ -373,7 +368,7 @@ body {
  * 玻璃叠玻璃」的分层原则一致。
  */
 :root[data-overlay-mat="liquid"]
-  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+  :is(#content-wrap, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   /* 刻意不设 background-image：光由下面的 inset 阴影画在边缘，不铺面。
      （曾在此写过 linear-gradient 面纱，已移除，理由见段首实测剖面。） */
 
@@ -405,7 +400,7 @@ body {
 
 /* 无材质：不要任何模糊残留，底色拉满保证可读 */
 :root[data-overlay-mat="none"]
-  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+  :is(#content-wrap, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
