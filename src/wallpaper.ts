@@ -24,6 +24,8 @@ let layer: HTMLElement | null = null;
 let imgA: HTMLImageElement | null = null;
 let imgB: HTMLImageElement | null = null;
 let dimLayer: HTMLElement | null = null;
+/** 玻璃层：#app 的绝对定位子元素，承担液态玻璃材质（与面板同类型） */
+let glassLayer: HTMLElement | null = null;
 
 /** 图片文件路径（按文件名排序） */
 let paths: string[] = [];
@@ -49,7 +51,14 @@ async function loadImage(path: string): Promise<string> {
     cache.set(path, hit);
     return hit;
   }
-  const b64 = await api.readFileBase64(path, 64 * 1024 * 1024);
+  let b64: string;
+  try {
+    b64 = await api.readFileBase64(path, 64 * 1024 * 1024);
+  } catch (e) {
+    // 单张读取失败只影响这张图，不该中断整轮轮播
+    console.warn("[wallpaper] 读取失败", path, e);
+    throw e;
+  }
   const ext = path.toLowerCase().split(".").pop() ?? "";
   const mime =
     ext === "png" ? "image/png"
@@ -90,6 +99,17 @@ function ensureDom(): void {
   dimLayer = document.createElement("div");
   dimLayer.id = "wallpaper-dim";
 
+  // 玻璃层：#app 的绝对定位子元素，位于壁纸之上、所有内容之下。
+  //
+  // 为什么单独一层，而不是把 backdrop-filter 加在 #content-wrap 上：
+  // 面板（#explorer-panel）能生效，它是 position:absolute 且背后是自己兄弟
+  // #content；而 #content-wrap 是 flex 布局里的 position:relative 元素，
+  // 在 WebKitGTK 上对它施加 backdrop-filter 时采样不到父级链上的壁纸
+  // （实测表现就是「完全通透、看不出模糊」）。
+  // 用一个与面板同类型（absolute）的独立层，采样关系与面板一致，最可靠。
+  glassLayer = document.createElement("div");
+  glassLayer.id = "wallpaper-glass";
+
   // 壁纸作为 #app 的**第一个子节点**插入（而不是兄弟节点）。
   //
   // 为什么必须在 #app 内部：玻璃层的 backdrop-filter 只采样「同一合成上下文内、
@@ -100,9 +120,10 @@ function ensureDom(): void {
   // 这一语义在 DOM 上的直接对应。
   const app = document.getElementById("app");
   if (app) {
-    // 壁纸 + 压暗层插到最前，内容自然叠在其上
+    // 顺序（从下到上）：壁纸 → 压暗 → 玻璃 → 内容
     app.insertBefore(dimLayer, app.firstChild);
     app.insertBefore(layer, dimLayer);
+    app.insertBefore(glassLayer, app.children[2] ?? null);
     // 标记「壁纸已启用」：CSS 靠这个属性切换到玻璃模式。
     // ⚠ 不能用 #wallpaper.enabled ~ #app 兄弟选择器 —— 壁纸现在是 #app 的子节点，
     // 兄弟关系已不存在，那样的规则会静默失效（踩过）。
@@ -110,6 +131,7 @@ function ensureDom(): void {
   } else {
     document.body.appendChild(layer);
     document.body.appendChild(dimLayer);
+    document.body.appendChild(glassLayer);
   }
   imgA.classList.add("active");
 }
@@ -236,22 +258,22 @@ export async function applyWallpaper(opts: {
   await showAt(0, gen, false);
   startTimer(opts.interval);
 
-  // 启动自检：壁纸是本轮新增能力，失败时表现为「静默无图」很难排查。
-  // 把关键状态写进 window.__lioWallpaperStatus，供外部读取
-  // （无窗口管理器的环境下无法截图，这是唯一能验证真实状态的通道）。
+  // ---------- 一次性启动自检 ----------
+  // 启用日志：壁纸失败时表现为「静默无图」，很难排查，故保留一条汇总。
+  // 同时把状态挂到 window 与 <html data-wp-status>，便于外部工具读取
+  // （本机 X 环境无合成器、无法截图时，这是唯一能看到真实状态的通道）。
   const st = {
     count: paths.length,
-    names: paths.map((p) => p.split("/").pop()),
-    interval: opts.interval,
-    dim: opts.dim,
-    imgSrc: (imgA?.src ?? "").slice(0, 40),
     imgLoaded: !!imgA?.complete && (imgA?.naturalWidth ?? 0) > 0,
     naturalW: imgA?.naturalWidth ?? 0,
     naturalH: imgA?.naturalHeight ?? 0,
-    layerEnabled: !!layer?.classList.contains("enabled"),
   };
   (window as unknown as { __lioWallpaperStatus?: unknown }).__lioWallpaperStatus = st;
-  console.info("[wallpaper] 状态", st);
+  document.documentElement.setAttribute(
+    "data-wp-status",
+    `n${st.count};loaded${st.imgLoaded ? 1 : 0};${st.naturalW}x${st.naturalH}`,
+  );
+  console.info("[wallpaper] 已启用", paths.length, "张，首图", `${st.naturalW}x${st.naturalH}`);
 }
 
 /** 压暗强度：只写 CSS 变量，不擅自启用暗层（由 applyWallpaper 在有图时决定） */

@@ -155,13 +155,14 @@ body {
    做在 #content-wrap 而不是每个 .pane：分屏时每格各画一道边会互相打架，
    整块一层才是「一块玻璃里分格」的层次（也符合 Apple「避免玻璃叠玻璃」）。 */
 #app[data-wallpaper="1"] {
-  /* 近乎全透明：只留极淡色偏，避免终端文字直接压在高对比照片上。
-     压暗由 #wallpaper-dim（「壁纸压暗」设置）负责，职责不重叠。 */
-  background: color-mix(
-    in srgb,
-    var(--term-bg) calc(var(--bg-alpha, 0.92) * 8%),
-    transparent
-  );
+  /* 壁纸模式下 #app 几乎全让出：只留一点点色偏锚定色相。
+     ⚠ 这里刻意**不**用 var(--bg-alpha) 参与乘法 —— 实测教训：
+     写 calc(var(--bg-alpha) * 8%) 会把 0.3~1.0 的可调范围压成 2.4%~8%，
+     用户拖「背景不透明度」几乎看不出变化（被反馈「调透明度无效」）。
+     让 #app 彻底透明，透明度调节权交给下面的 #content-wrap（线性映射）。 */
+  background: transparent;
+  /* 解除隔离：isolation:isolate 会把 #app 封成独立合成上下文，
+     使子元素 #content-wrap 的 backdrop-filter 跨不过边界、采不到壁纸像素。 */
   isolation: auto;
 }
 
@@ -173,20 +174,27 @@ body {
   display: none;
 }
 
-/* 终端玻璃的层叠位置 + 材料微调。
-   壁纸是 #app 第一个子节点（z-index:0），本层在其上。 */
-#app[data-wallpaper="1"] #content-wrap {
-  position: relative;
+/* 终端玻璃层：#app 的绝对定位子元素，位于壁纸之上、所有内容之下。
+   它已加入下方那三处 :is(...) 选择器，因此拿到与面板**完全同一套**材质
+   （同一组 --mat-* 变量、同一段 inset 光路、同一个 backdrop-filter）。
+
+   ⚠ 为什么不把材质直接加在 #content-wrap 上（踩过）：
+   #content-wrap 是 flex 布局里的 position:relative 元素，在 WebKitGTK 上
+   对它施加 backdrop-filter 时采样不到父级链上的壁纸 —— 表现是「完全通透、
+   看不出模糊」。面板能生效是因为它是 position:absolute 且背后是自己的兄弟。
+   用同类型的独立层，采样关系与面板一致，最可靠。 */
+#wallpaper-glass {
+  position: absolute;
+  inset: 0;
   z-index: 1;
-  /* ⚠ 必须覆盖 --mat-tint 的使用：面板那份 tint 是为**小面积浮层**定的
-     （liquidTint 下限 0.44，随背景不透明度可升到 1.0）。铺满整个终端区时，
-     0.44+ 的不透明填充会变成一块厚色板，把背后模糊掉的壁纸压没 ——
-     表现就是「高透、但不像玻璃」。
-     终端是**大面积**内容层，材料应更薄：只留一点点色偏锚定色相，
-     主要靠 backdrop-filter 的模糊与 inset 光路表达材料。 */
+  pointer-events: none;
+  /* 材料底色：线性映射「背景不透明度」→ alpha。
+     ⚠ 不能用乘法（如 calc(var(--bg-alpha) * 26%)）：那会把 0.3~1.0 压成
+     7.8%~26%，拖动滑条几乎无感（正是被反馈「调透明度无效」的原因）。
+     calc(0.12 + alpha*0.56) ⇒ 0.3→0.29、1.0→0.68，全量程可见。 */
   background-color: color-mix(
     in srgb,
-    var(--term-bg) calc(var(--bg-alpha, 0.92) * 26%),
+    var(--term-bg) calc((0.12 + var(--bg-alpha, 0.92) * 0.56) * 100%),
     transparent
   );
 }
@@ -354,7 +362,7 @@ body {
    overflow 取 visible/hidden 时圆角区逐像素差为 0（加它防不了"毛边"），
    而一旦写 overflow 就会盖掉 .modal{overflow:auto} —— 那是设置弹窗唯一的滚动机制。
    各浮层是否需要裁剪，由自己的规则决定。 */
-:is(#content-wrap, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+:is(#wallpaper-glass, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   background-color: var(--mat-tint);
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
@@ -403,7 +411,7 @@ body {
  * 玻璃叠玻璃」的分层原则一致。
  */
 :root[data-overlay-mat="liquid"]
-  :is(#content-wrap, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+  :is(#wallpaper-glass, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   /* 刻意不设 background-image：光由下面的 inset 阴影画在边缘，不铺面。
      （曾在此写过 linear-gradient 面纱，已移除，理由见段首实测剖面。） */
 
@@ -435,7 +443,7 @@ body {
 
 /* 无材质：不要任何模糊残留，底色拉满保证可读 */
 :root[data-overlay-mat="none"]
-  :is(#content-wrap, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+  :is(#wallpaper-glass, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -609,6 +617,8 @@ body {
   flex-direction: column;
   min-height: 0;
   position: relative; /* 文件管理器浮动面板的定位基准 */
+  /* 壁纸模式下压在玻璃层（z-index:1）之上。非壁纸模式无玻璃层，此值无副作用。 */
+  z-index: 2;
 }
 
 #content {

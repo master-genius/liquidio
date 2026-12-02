@@ -432,9 +432,14 @@ function applyOverlayMaterial(
     // 「色透上来、亮不透上来」说的是**背景内容**不要被提亮，不是材料本身
     // 不能比背景亮。材料必须有亮度差才成其为材料。
     const LIQUID_LIFT = 0.06;
+    // ⚠ liftToward 返回的是 `rgb(r, g, b)`（无 alpha），不能塞进 hexToRgba ——
+    // 后者按 #rrggbb 解析，收到 rgb(...) 会算出 rgba(NaN, ...) 这种非法颜色，
+    // 浏览器直接丢弃整条声明，结果玻璃底色变成全透明（表现为「没有材料、只有模糊」）。
+    // 这里直接拼 rgba()，alpha 用算好的 liquidTint。
     root.style.setProperty(
       "--mat-tint",
-      hexToRgba(liftToward(bg, LIQUID_LIFT, theme.base === "light" ? "light" : "dark"), liquidTint),
+      liftToward(bg, LIQUID_LIFT, theme.base === "light" ? "light" : "dark")
+        .replace(/^rgb\((.+)\)$/, `rgba($1, ${liquidTint})`),
     );
     // 模糊与饱和：25px 沿用 LIQUID_BLUR_PX（取值理由见该常量处）。
     // saturate 1.9：玻璃的「色透上来」靠它，背后 ANSI 彩色文字透过来的颜色
