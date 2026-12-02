@@ -181,7 +181,8 @@ function stopTimer(): void {
 function startTimer(intervalSec: number): void {
   stopTimer();
   if (paths.length <= 1) return; // 单张无需轮播
-  const ms = Math.max(5, Math.min(600, intervalSec)) * 1000;
+  // 5 秒 ~ 2 小时：上限按需求放到 7200 秒，不设更短的天花板
+  const ms = Math.max(5, Math.min(7200, intervalSec)) * 1000;
   const gen = generation;
   timer = window.setInterval(() => {
     if (gen !== generation) return;

@@ -158,7 +158,7 @@ pub struct Settings {
     /// 目录内的图片按文件名排序后循环播放；不打包进二进制，运行时从磁盘读。
     #[serde(default)]
     pub wallpaper_dir: String,
-    /// 壁纸轮播间隔（秒，5–600，默认 10）
+    /// 壁纸轮播间隔（秒，5–7200，即最长 2 小时）
     #[serde(default = "default_wallpaper_interval")]
     pub wallpaper_interval: u16,
     /// 壁纸压暗 0.0–1.0：叠在图片上的暗层强度，保证终端文字可读

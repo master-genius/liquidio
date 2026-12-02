@@ -93,7 +93,7 @@ export interface Settings {
   shell: string;
   /** 壁纸轮播目录（空 = 关闭壁纸，退回纯色底）。目录内图片按文件名排序循环播放 */
   wallpaperDir: string;
-  /** 壁纸轮播间隔（秒，5–600，默认 10） */
+  /** 壁纸轮播间隔（秒，5–7200，即最长 2 小时） */
   wallpaperInterval: number;
   /** 壁纸压暗 0.0–1.0（叠在图片上的暗层强度，保证终端文字可读） */
   wallpaperDim: number;

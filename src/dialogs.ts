@@ -486,6 +486,21 @@ const THEME_COLOR_KEYS = [
   "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
 ];
 
+/** 把秒数翻译成人类可读（7200 → "2 小时"，5400 → "1 小时 30 分"）。
+ *  输入框只收秒数，但这个提示能避免用户对 7200 这类大值失去时间感。 */
+function fmtInterval(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `约 ${s} 秒`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rest = s % 60;
+  const parts: string[] = [];
+  if (h) parts.push(`${h} 小时`);
+  if (m) parts.push(`${m} 分`);
+  if (rest) parts.push(`${rest} 秒`);
+  return `约 ${parts.join(" ")}`;
+}
+
 export function showSettingsDialog() {
   const overlay = document.createElement("div");
   // peek：设置弹窗遮罩更淡，方便实时预览主题/透明度/模糊改动
@@ -564,8 +579,10 @@ export function showSettingsDialog() {
             </div>
             <p class="section-desc"></p>
           </div>
-          <label>轮播间隔 <span class="wp-interval-val"></span>
-            <input name="wallpaperInterval" type="range" min="5" max="120" step="5"></label>
+          <label>轮播间隔（秒）
+            <input name="wallpaperInterval" type="number" min="5" max="7200" step="1"
+                   class="wp-interval-input">
+            <span class="wp-interval-hint"></span></label>
           <label>壁纸压暗 <span class="wp-dim-val"></span>
             <input name="wallpaperDim" type="range" min="0" max="1" step="0.05"></label>
           <label>顶栏不透明度 <span class="wp-titlebar-val"></span>
@@ -663,7 +680,7 @@ export function showSettingsDialog() {
   // ---------- 壁纸 ----------
   input("wallpaperDir").value = s.wallpaperDir ?? "";
   input("wallpaperInterval").value = String(s.wallpaperInterval ?? 10);
-  q<HTMLElement>(".wp-interval-val").textContent = `${s.wallpaperInterval ?? 10} 秒`;
+  q<HTMLElement>(".wp-interval-hint").textContent = fmtInterval(s.wallpaperInterval ?? 10);
   input("wallpaperDim").value = String(s.wallpaperDim ?? 0.35);
   q<HTMLElement>(".wp-dim-val").textContent =
     `${Math.round((s.wallpaperDim ?? 0.35) * 100)}%`;
@@ -1036,7 +1053,9 @@ export function showSettingsDialog() {
       restoreSize: parseInt(input("restoreSize").value, 10) || 78,
       maxImageMb: Math.max(32, Math.min(512, parseInt(input("maxImageMb").value, 10) || 128)),
       wallpaperDir: input("wallpaperDir").value.trim(),
-      wallpaperInterval: Math.max(5, Math.min(120, parseInt(input("wallpaperInterval").value, 10) || 10)),
+      // 轮播间隔：5 秒 ~ 2 小时（7200 秒）。上限按需求放到 2 小时，
+// 长时间停留在一张图上时轮播几乎无感，但用户可以这么做。
+      wallpaperInterval: Math.max(5, Math.min(7200, parseInt(input("wallpaperInterval").value, 10) || 10)),
       wallpaperDim: Math.max(0, Math.min(1, parseFloat(input("wallpaperDim").value) || 0)),
       titlebarAlpha: Math.max(0, Math.min(1, parseFloat(input("titlebarAlpha").value) || 0)),
       glassAlpha: Math.max(0, Math.min(1, parseFloat(input("glassAlpha").value) || 0)),
@@ -1097,7 +1116,9 @@ export function showSettingsDialog() {
 
   // ---------- 壁纸交互 ----------
   input("wallpaperInterval").addEventListener("input", () => {
-    q<HTMLElement>(".wp-interval-val").textContent = `${input("wallpaperInterval").value} 秒`;
+    const v = parseInt(input("wallpaperInterval").value, 10);
+    q<HTMLElement>(".wp-interval-hint").textContent =
+      Number.isFinite(v) && v > 0 ? fmtInterval(v) : "";
     debouncedCommit();
   });
   input("wallpaperDim").addEventListener("input", () => {
