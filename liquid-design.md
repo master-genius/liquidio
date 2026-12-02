@@ -851,7 +851,7 @@ config_dir() → settings_path:297 / profiles_path:301 / session_path:306 / lega
 |---|---|---|
 | `cache.rs:48` | `dirs::cache_dir().join("liquidio")` 图片缓存 | ✅ 已独立 |
 | `lib.rs:1601` | `temp_dir().join("liquidio_cache")` 连接专属缓存 | ✅ 已独立（`cache_dir` 命令在前端被用于远端图片路径） |
-| `bin/liosshx.rs:1556,1560` | 帮助文案里写死 `~/.config/liquidio/conns/` | ⚠ 字面量已随改名更新，但仍是**写死**；改为从 `conns_dir()` 取实际路径打印仍未做（否则 CLI 说不清自己落哪儿） |
+| `bin/liosshx.rs:1556,1560` | 帮助文案里写死 `~/.config/liquidio/conns/` | ✅ 0.0.2 已修：`print_doc()` 改为运行时调 `settings::conns_dir()` 取实际路径，跟随 `XDG_CONFIG_HOME`；取不到时回退 `<配置目录>/conns`（不让 `--doc` 因此失败）。详见 §12 |
 | `local.rs:205,643` + 内建脚本 | liossh/liofile 脚本的 PATH 注入与文案 | ✅ 路径来自 `bin_dir()` 自动跟随；脚本内字面量已复核 |
 | `settings.rs:690` | 单测里的临时配置目录 `tmp.join("liquidio")` | ✅ 必须与 `config_dir()` 同名，否则 `legacy_file_migrates_and_persists` 读不到自己写的文件 |
 
@@ -1012,7 +1012,7 @@ export interface SessionTab {
 | 阶段 | 目标 | 范围 | 验收标准 | 本次不做 |
 |---|---|---|---|---|
 | **0. 引擎探针** | 拿真实像素结论，不动主线 | scratch 独立 canary + 独立 WebKit profile | **P1/P2/P4/P5/P6/P7/P8** 七条各有「通过/不通过 + 截图/像素读数」（§1.6；P3 已随分层纠正消失）。顺序 P7→P1→P6→P8→P2/P4/P5 | 不碰主仓；GPU hang 会波及全局合成 ⇒ 独立进程 + ulimit |
-| **1. 标识与配置域独立** ✅**已完成（2026-12-02）** | liquidio 独立配置域（§5） | `tauri.conf.json` identifier+productName+窗口标题、`settings.rs:289` `config_dir()`、`cache.rs:48`、`lib.rs:1601`、`lib.rs:1658` 的 `.window-state.json`（随 config_dir 自动跟随，不复制）、`liosshx.rs:1556,1560` 文案、`release.yml` releaseName、Cargo 包名与 lib name、二进制 `hsshx→liosshx`、内置命令 `h*→lio*` 全套（§5.3-3）、4 类可见文案改名 | 验收标准：代码/配置/CI 全仓 `grep -i 'hetushell\|河图'` 零命中（已确认；本文档内的说明性引用除外）；`cargo check --all-targets` exit 0、`tsc --noEmit` exit 0、`cargo test --lib --bins` 83/84（唯一失败为既有依赖语义缺陷，见 §11）；新机器只建 `~/.config/liquidio`；**`~/.config/hetushell` 未被读写任何字节** | 不做任何数据迁移（两个软件互不相关）；不迁 conns/ |
+| **1. 标识与配置域独立** ✅**已完成（2026-12-02）** | liquidio 独立配置域（§5） | `tauri.conf.json` identifier+productName+窗口标题、`settings.rs:289` `config_dir()`、`cache.rs:48`、`lib.rs:1601`、`lib.rs:1658` 的 `.window-state.json`（随 config_dir 自动跟随，不复制）、`liosshx.rs:1556,1560` 文案、`release.yml` releaseName、Cargo 包名与 lib name、二进制 `hsshx→liosshx`、内置命令 `h*→lio*` 全套（§5.3-3）、4 类可见文案改名 | 验收标准：代码/配置/CI 全仓 `grep -i 'hetushell\|河图'` 零命中（已确认；本文档内的说明性引用除外）；`cargo check --all-targets` exit 0、`tsc --noEmit` exit 0、`cargo test --lib --bins` 全绿（0.0.2：85 + 28 passed / 0 failed，见 §11）；新机器只建 `~/.config/liquidio`；**`~/.config/hetushell` 未被读写任何字节** | 不做任何数据迁移（两个软件互不相关）；不迁 conns/ |
 | **2a. 程序生成壁纸** | 默认背景立起来（无内置图片） | 新 `src/wallpaper.ts`（G1 fBm / G2 warp / G3 superformula / G6 voronoi，OKLab 配色，输出 canvas 纹理）、`types.ts`+Rust Settings（6 字段 §1.5.4）、`dialogs.ts`（壁纸 UI + 换种子）、`index.html` 壁纸层 | 4 个算法都能出图且**同种子同图**；生成耗时实测记录（P7）；换主题自动换配色；`solid` 档与改造前基线观感一致 | G5/G7 后置（高频/需持续算）；不做用户自定义公式 |
 | **2b. 材料重做：分层 + lensing** | 修「强光线」，按 Apple 原始定义重做 | `styles.css`（导航层玻璃 vs 内容层薄填充**分离**，删掉终端侧玻璃设想）、`themes.ts`（作废 0.26/0.34 与 1.90/1.00/0.70/0.46 那批系数及推导注释，改 §1.4 新判据）、新 `src/lensing.ts`（SDF 位移场 + WebGL 采样）、Regular/Clear 两变体显式化 | **静息态边缘峰值 ≤ 底色×2.2**（暗色 ≤42，现为 173）；**圆角处亮于直边中段**（横向剖面实测）；交互时才内部发光；导航层有真折射（P6 通过）；内容层无 backdrop-filter | P6 不过则退回边缘光路但仍按新判据；**不做玻璃叠玻璃**（Apple 明令） |
 | **3. 两棵树：`grid.ts` + Widget 契约 + 全局唯一** | 外层网格立起来 | 新 `src/grid.ts`（~200 行，自带分割线拖拽）、新 `widgets.ts`（注册表 + `WidgetIndex` 全局索引 + `uniqueKey`/`ownsKeys`）、薄壳 `TermRegion`（转调现有 `Layout`/`Pane`，**`layout.ts` 与 `pane.ts` 零改动**）、Explorer/lioimage 适配器、`main.ts` 装配改双树、`types.ts` 的 `SessionTab` 加 `grid` | 空格子可点击认领；**primary 恒左上且任何拖拽后宽、高各 ≥50%**（拖破吸附回 50%）；非 primary cell 的「+」菜单里**看不到 term**；跨 tab 开第二个 todo 会被引导跳过去；重启后网格还原；`tsc --noEmit` 零 error | 不动 tab 呈现；`panelResize` 暂留；不做组件深度持久化 |
@@ -1078,36 +1078,61 @@ export interface SessionTab {
 
 ---
 
-## 11. ⚠ 测试基线：一个既有红灯（改名前就存在，非本次引入）
+## 11. ✅ 测试基线（0.0.2 已全绿）
 
-`cargo test --lib --bins` 在 0.0.1 全量改名后为 **83 passed / 1 failed**，失败用例：
+`cargo test --lib --bins` 现为 **85 + 28 passed / 0 failed**。
+改名后（0.0.1）曾有一个红灯 `ssh::sftp::tests::dummy_default_would_truncate_file`，
+已于 0.0.2 根治，记录如下以免重犯。
 
+### 11.1 原缺陷：一条守不住任何东西的「假防线」
+
+原用例（`sftp.rs`）断言：
+
+```rust
+let attrs = FileAttributes { permissions: Some(0o755), ..Default::default() };
+assert_eq!(attrs.size, Some(0));          // ← 恒失败：Default 的 size 是 None
+assert_ne!(flags & 0x01, 0, "...");       // ← 同上，永不成立
 ```
-ssh::sftp::tests::dummy_default_would_truncate_file   src-tauri/src/ssh/sftp.rs:482
-  assert_eq!(attrs.size, Some(0));   ← 实际为 None
-```
 
-**判定：与本次改名无关，是既有缺陷。** 证据链（三条，均可复现）：
+**根因**（`russh-sftp-2.4.0/src/protocol/file_attrs.rs`）该 crate 有两个**语义截然不同**的构造器：
 
-1. `git diff src-tauri/src/ssh/sftp.rs` **为空** —— 该文件与失败用例本次一字未动；
-   被测函数 `serialize_flags`（`sftp.rs:446`）也在同一字节未变的文件内。
-2. 依赖源码 `russh-sftp-2.4.0/src/protocol/file_attrs.rs:192` 是
-   `#[derive(Debug, Default, Clone)]`，且 `:194` 为 `pub size: Option<u64>`
-   ⇒ `FileAttributes::default().size == None`，**不可能等于 `Some(0)`**。
-   （2.3.0 与 2.4.0 该字段定义相同，非版本升级引入。）
-3. 该用例的注释自陈是「判别力验证：错误的 Default 写法必须能捕获」——
-   作者假设 `Default` 会把 size 填成 `Some(0)`，这个假设本身不成立。
+| 构造器 | 字段 | 序列化出的 flags |
+|---|---|---|
+| `empty()`（== `Default::default()`） | 全部 `None` | 无 SIZE/UIDGID/ACMODTIME |
+| `dummy()` | `size/uid/gid/atime/mtime` 全为 `Some` | 含 SIZE\|UIDGID\|ACMODTIME |
 
-**正确修法（另开一次改动，不夹带在改名里）**：这个用例想守的语义是
-「若哪天把 `attrs_with_mode_only` 写回 `..Default::default()`，SETSTAT 会带上多余标志而截断远端文件」。
-但既然 `Default` 的 size 是 `None`，`..Default::default()` **根本不会**触发 SIZE 标志 ——
-即该回归方向已由 `set_metadata_attrs_only_carries_permissions`（`sftp.rs:452`，断言 `attrs.size == None`）覆盖，
-`dummy_default_would_truncate_file` 是一条**守不住任何东西的假防线**。
-建议：删掉此用例，或改写为「显式构造 `size: Some(0)` 时 flags 必含 0x01」——
-后者才是真正有判别力的写法，且不依赖 `Default` 的内部细节。
+原作者把 **`dummy()` 的语义错套到了 `Default` 上**，于是该用例既恒失败、
+又守不住它声称要防的回归方向 —— **假防线**，且它旁边那条注释
+（「Default 是 dummy attrs（size=Some(0) 等）」）正是错误认知的源头。
 
-⚠ 另：`src-tauri/tests/*.rs` 两个 e2e 需本机 2222 端口 sshd，当前环境未跑（既有情况，见记忆条目）。
-故「本地全绿」从来不等于完备。
+### 11.2 修法（0.0.2）：拆成两条各自成立的用例
+
+1. **`dummy_attrs_would_truncate_file`** —— 用真正的错误构造器 `dummy()` 作对照，
+   断言 `size == Some(0)` 且 flags 必含 SIZE(0x01) 与 ACMODTIME(0x08)。
+   这才真正锁住「若有人把 `attrs_with_mode_only` 写回 `..dummy()`，远端文件会被截断为 0」。
+2. **`default_attrs_carry_no_size_flag`** —— 锁住库的真实语义：`Default` 全为 `None`，
+   flags 恰为 `0x04`。防止将来有人再按旧注释改回去。
+
+同时订正了 `set_metadata_attrs_only_carries_permissions` 里那句错误注释
+（原文「Default 是 dummy attrs」），改为明确区分 `empty()`/`Default` 与 `dummy()`。
+
+> ⚠ 仍要记住：`src-tauri/tests/*.rs` 两个 e2e 需本机 2222 端口 sshd，
+> 当前环境未跑。故「本地全绿」从来不等于完备。
+
+---
+
+## 12. 0.0.2 的另一处修复：`liosshx --doc` 不再写死配置路径
+
+`print_doc()` 原先把租约目录写死为 `~/.config/liquidio/conns/`。问题不在功能、
+而在**帮助文本可能说错话**：`config_dir()` 跟随 `XDG_CONFIG_HOME`，
+一旦该变量非默认值，用户照抄 `--doc` 里的 `grep` 示例会得到 No such file。
+
+修法：`print_doc()` 开头调用 `settings::conns_dir()` 取实际路径（该函数本就是 `pub`，
+注释写明「pub 是因为 liosshx bin 只能通过库 crate 访问路径」）。
+`--doc` 是纯打印路径，取不到目录时回退 `<配置目录>/conns`，**不让它因此失败**。
+
+实测：默认 XDG 下输出 `/home/<user>/.config/liquidio/conns`；
+`XDG_CONFIG_HOME=/tmp/xdg-verify` 时正确跟随为 `/tmp/xdg-verify/liquidio/conns`。
 
 ---
 

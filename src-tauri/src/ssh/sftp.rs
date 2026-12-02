@@ -452,8 +452,10 @@ mod tests {
     fn set_metadata_attrs_only_carries_permissions() {
         let attrs = attrs_with_mode_only(0o755);
         assert_eq!(attrs.permissions, Some(0o755));
-        // Default 是 dummy attrs（size=Some(0) 等），empty() 必须保证这些字段为 None，
-        // 否则序列化会设置 SIZE/UIDGID/ACMODTIME 标志，SETSTAT 截断远端文件。
+        // 关键：empty() 等价于 Default::default()，所有字段为 None。
+        // （注意别与 dummy() 混淆 —— 后者才是 size=Some(0) 的那套「哑属性」。）
+        // 若这里改用 dummy() 或显式填 size/uid/gid/atime/mtime，
+        // 序列化就会设置 SIZE/UIDGID/ACMODTIME 标志，SETSTAT 会把远端文件截断为 0。
         assert_eq!(attrs.size, None);
         assert_eq!(attrs.uid, None);
         assert_eq!(attrs.gid, None);
@@ -470,18 +472,42 @@ mod tests {
         assert_eq!(flags, 0x04, "flags 应只含 PERMISSIONS，实际 {flags:#010x}");
     }
 
-    /// 判别力验证：错误的 Default 写法必须能捕获——若某天回归回
-    /// `..Default::default()`，此测试会失败（flags 含 SIZE=0x01）。
+    /// 判别力验证：真正的「错误构造器」是 `dummy()`，不是 `Default`。
+    ///
+    /// 协议背景（russh-sftp 2.4.0 `protocol/file_attrs.rs`）：
+    ///   - `empty()` == `Default::default()`：所有字段为 None → flags 不含任何位
+    ///   - `dummy()`：size/uid/gid/atime/mtime 全为 Some → flags 含 SIZE|UIDGID|ACMODTIME
+    /// 两者语义截然不同。原用例把 `dummy()` 的语义错套到 `Default` 上（断言
+    /// `attrs.size == Some(0)`），于是它既恒失败、又守不住任何回归方向 —— 是假防线。
+    ///
+    /// 本用例改为断言**真正要防的事**：若有人把 `attrs_with_mode_only` 写成
+    /// `..FileAttributes::dummy()`，SETSTAT 就会带 SIZE 标志而把远端文件截断为 0。
     #[test]
-    fn dummy_default_would_truncate_file() {
+    fn dummy_attrs_would_truncate_file() {
+        let attrs = FileAttributes {
+            permissions: Some(0o755),
+            ..FileAttributes::dummy()
+        };
+        let flags = serialize_flags(&attrs);
+        assert_eq!(attrs.size, Some(0), "dummy() 的 size 应为 Some(0)");
+        assert_ne!(flags & 0x01, 0, "dummy() 必带 SIZE 标志（回归捕获）");
+        assert_ne!(flags & 0x08, 0, "dummy() 必带 ACMODTIME 标志（回归捕获）");
+    }
+
+    /// 与上一条互补：`Default`/`empty()` 全为 None，故 `..Default::default()`
+    /// 这种回归**不会**带上 SIZE 标志 —— 说明「Default 会截断文件」是错误认知。
+    /// 这条锁住库的真实语义，防止将来有人再按旧注释改回去。
+    #[test]
+    fn default_attrs_carry_no_size_flag() {
         let attrs = FileAttributes {
             permissions: Some(0o755),
             ..Default::default()
         };
         let flags = serialize_flags(&attrs);
-        assert_eq!(attrs.size, Some(0));
-        assert_ne!(flags & 0x01, 0, "dummy Default 必带 SIZE 标志（回归捕获）");
-        assert_ne!(flags & 0x08, 0, "dummy Default 必带 ACMODTIME 标志（回归捕获）");
+        assert_eq!(attrs.size, None, "Default 的 size 应为 None，不是 Some(0)");
+        assert_eq!(flags & 0x01, 0, "Default 不得带 SIZE 标志");
+        assert_eq!(flags & 0x08, 0, "Default 不得带 ACMODTIME 标志");
+        assert_eq!(flags, 0x04, "只应有 PERMISSIONS，实际 {flags:#010x}");
     }
 
     /// exec 回退路径的命令注入安全：远端路径经 sh_quote 后必须整体处于

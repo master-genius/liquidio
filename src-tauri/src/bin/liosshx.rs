@@ -1343,6 +1343,13 @@ fn usage() {
 /// 完整文档：结构化说明 + 基本/进阶示例。输出到 stdout，可直接管道给
 /// 人阅读或 AI 参考（如 `liosshx --doc | llm`）。
 fn print_doc() {
+    // 租约目录取实际值而非写死：config_dir() 是唯一收敛点，写死会在
+    // XDG_CONFIG_HOME 非默认、或将来改目录名时说出错误的落点。
+    // --doc 是纯打印路径，取不到目录不应让它失败 ⇒ 退回说明性写法。
+    let conns_display = match liquidio_lib::settings::conns_dir() {
+        Ok(d) => d.display().to_string(),
+        Err(_) => "<配置目录>/conns".to_string(),
+    };
     println!("liosshx — LiquidIO SSH 命令行工具（SSH exec + 文件传输 CLI）");
     println!("====================================================");
     println!();
@@ -1553,11 +1560,11 @@ fn print_doc() {
     println!("  （setsid / nohup ... & / 双 fork 守护化），那部分进程不受 SSH 管辖，杀不到。");
     println!("- exec 默认不进 listconn（一次性命令秒级完成，登记只是高频创删锁文件）；");
     println!("  长跑的任务要显式加 --track 才可见、才可被 killconn 终止。");
-    println!("- --track 的落盘只有租约目录 ~/.config/liquidio/conns/（目录 0700），每条连接");
+    println!("- --track 的落盘只有租约目录 {}（目录 0700），每条连接", conns_display);
     println!("  <uuid>.json + <uuid>.lock 两个文件（文件 0600），不碰 profiles.json 等配置。");
     println!("  命令结束（含取消）即删；被 kill -9 或第二次信号强退时留下的残留，会在下次");
     println!("  `liosshx listconn` / `liossh listconn` 扫描时自动回收（含只剩 .lock 的孤立锁）。");
-    println!("  手工核对：grep -l '\"kind\":\"exec\"' ~/.config/liquidio/conns/*.json");
+    println!("  手工核对：grep -l '\"kind\":\"exec\"' {}/*.json", conns_display);
     println!();
     println!("安全提示");
     println!("--------");
