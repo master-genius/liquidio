@@ -99,6 +99,10 @@ export interface Settings {
   wallpaperDim: number;
   /** 顶栏不透明度 0.0–1.0（默认 0.05）。顶栏是导航层，需比内容层更透 */
   titlebarAlpha: number;
+  /** 终端玻璃底色不透明度 0.0–1.0（默认 0.55）。0 = 彻底透明（只留模糊） */
+  glassAlpha: number;
+  /** 终端玻璃模糊半径 px（0–120，默认 25）。只影响终端，不动面板 */
+  glassBlur: number;
 }
 
 /** 分屏布局快照：结构 + 比例 + 每个 leaf 的连接来源，随会话持久化。

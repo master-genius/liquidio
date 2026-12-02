@@ -167,6 +167,16 @@ pub struct Settings {
     /// 顶栏不透明度 0.0–1.0（默认 0.05）。顶栏是导航层，需比内容层更透
     #[serde(default = "default_titlebar_alpha")]
     pub titlebar_alpha: f64,
+    /// 终端玻璃的底色不透明度 0.0–1.0（默认 0.55）。
+    /// 与全局 `opacity` 独立：`opacity` 影响整体（含面板等），此项只作用于终端玻璃层。
+    /// 0 = 彻底透明（只保留模糊），1 = 几乎不透明的实色。
+    #[serde(default = "default_glass_alpha")]
+    pub glass_alpha: f64,
+    /// 终端玻璃的模糊半径 px（0–120，默认 25）。
+    /// 独立于面板的 `--mat-backdrop`，因此改这里只影响终端，不波及面板/菜单/弹窗。
+    /// 0 = 不模糊（纯半透明），120 = 极模糊。
+    #[serde(default = "default_glass_blur")]
+    pub glass_blur: u16,
 }
 
 fn default_mcr_enabled() -> bool {
@@ -275,6 +285,8 @@ impl Default for Settings {
             wallpaper_interval: default_wallpaper_interval(),
             wallpaper_dim: default_wallpaper_dim(),
             titlebar_alpha: default_titlebar_alpha(),
+            glass_alpha: default_glass_alpha(),
+            glass_blur: default_glass_blur(),
         }
     }
 }
@@ -289,6 +301,14 @@ fn default_wallpaper_dim() -> f64 {
 
 fn default_titlebar_alpha() -> f64 {
     0.05
+}
+
+fn default_glass_alpha() -> f64 {
+    0.55
+}
+
+fn default_glass_blur() -> u16 {
+    25
 }
 
 /// 默认壁纸目录：~/.config/liquidio/wallpapers/（由包内素材首次启动播种而来）。

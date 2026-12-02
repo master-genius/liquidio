@@ -176,7 +176,7 @@ body {
 
 /* 终端玻璃层：#app 的绝对定位子元素，位于壁纸之上、所有内容之下。
    它已加入下方那三处 :is(...) 选择器，因此拿到与面板**完全同一套**材质
-   （同一组 --mat-* 变量、同一段 inset 光路、同一个 backdrop-filter）。
+   （同一组 --mat-* 变量、同一段 inset 光路）。
 
    ⚠ 为什么不把材质直接加在 #content-wrap 上（踩过）：
    #content-wrap 是 flex 布局里的 position:relative 元素，在 WebKitGTK 上
@@ -188,15 +188,32 @@ body {
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  /* 材料底色：线性映射「背景不透明度」→ alpha。
-     ⚠ 不能用乘法（如 calc(var(--bg-alpha) * 26%)）：那会把 0.3~1.0 压成
-     7.8%~26%，拖动滑条几乎无感（正是被反馈「调透明度无效」的原因）。
-     calc(0.12 + alpha*0.56) ⇒ 0.3→0.29、1.0→0.68，全量程可见。 */
+  /* 底色不透明度由独立设置项 glassAlpha 驱动（0~1，直接取值，不做乘法）：
+     0  = 彻底透明，只剩模糊（用户可能就要这个）
+     1  = 近乎实色，壁纸几乎看不见
+     ⚠ 早先写 calc(var(--bg-alpha) * 26%) 把可调范围压成 7.8%~26%，
+     滑动几乎无感；现在直接用 0~1 全量程。 */
   background-color: color-mix(
     in srgb,
-    var(--term-bg) calc((0.12 + var(--bg-alpha, 0.92) * 0.56) * 100%),
+    var(--term-bg) calc(var(--glass-alpha, 0.55) * 100%),
     transparent
   );
+  /* 模糊半径独立设置（glassBlur，0~120px）：只作用于终端玻璃，
+     不碰面板的 --mat-backdrop，因此改这里不会影响菜单/弹窗/侧栏。
+     saturate 保持与面板一致的 1.9，让透上来的壁纸色彩更鲜。 */
+  backdrop-filter: blur(var(--glass-blur, 25px)) saturate(1.9);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 25px)) saturate(1.9);
+  /* 边缘光路：与面板同参数、同光源方向（左上），保证两者是同一材料体系。
+     面板那份来自 :is(...) 分组，终端这份单独写 —— 因为它不在该组内
+     （否则会连带继承面板的 --mat-backdrop，导致模糊设置互相牵连）。 */
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.55)),
+    inset 2px 2px 3px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 0.62)),
+    inset 4px 4px 6px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.5)),
+    inset 9px 9px 12px -8px rgba(255, 255, 255, calc(var(--mat-hi) * 0.34)),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.26),
+    inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
+    inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18);
 }
 
 /* 最大化时圆角变直角，填满整个窗口区域（避免四角露出桌面小孔） */
@@ -351,7 +368,10 @@ body {
   --mat-shadow: 0 14px 42px rgba(0, 0, 0, 0.42);
 }
 
-/* 覆盖层材质作用面：面板 / 菜单 / 弹窗 / 弹出层。
+/* 悬浮面板材质作用面。
+   ⚠ #wallpaper-glass（终端玻璃）不在此组内：它有独立的模糊/底色设置
+   （glassBlur / glassAlpha），与面板共用 --mat-backdrop 会互相牵连。
+   它自己单独定义同一套材质，但模糊与底色走专属变量。 */
    用 :is() 分组而非给元素添加类名 —— 这 8 处分散在 HTML 与 4 个 TS 创建点，
    集中在此一处收敛，避免改动 DOM 结构。:is() 取最高特异性，
    #explorer-panel / #remote-panel 的 ID 特异性足以压过各组件自有规则。
@@ -362,7 +382,7 @@ body {
    overflow 取 visible/hidden 时圆角区逐像素差为 0（加它防不了"毛边"），
    而一旦写 overflow 就会盖掉 .modal{overflow:auto} —— 那是设置弹窗唯一的滚动机制。
    各浮层是否需要裁剪，由自己的规则决定。 */
-:is(#wallpaper-glass, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+:is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   background-color: var(--mat-tint);
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
@@ -411,7 +431,7 @@ body {
  * 玻璃叠玻璃」的分层原则一致。
  */
 :root[data-overlay-mat="liquid"]
-  :is(#wallpaper-glass, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   /* 刻意不设 background-image：光由下面的 inset 阴影画在边缘，不铺面。
      （曾在此写过 linear-gradient 面纱，已移除，理由见段首实测剖面。） */
 
@@ -443,7 +463,7 @@ body {
 
 /* 无材质：不要任何模糊残留，底色拉满保证可读 */
 :root[data-overlay-mat="none"]
-  :is(#wallpaper-glass, #explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
+  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

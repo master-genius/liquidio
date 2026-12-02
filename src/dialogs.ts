@@ -570,6 +570,12 @@ export function showSettingsDialog() {
             <input name="wallpaperDim" type="range" min="0" max="1" step="0.05"></label>
           <label>顶栏不透明度 <span class="wp-titlebar-val"></span>
             <input name="titlebarAlpha" type="range" min="0" max="1" step="0.01"></label>
+          <label>终端玻璃不透明度 <span class="wp-glass-alpha-val"></span>
+            <input name="glassAlpha" type="range" min="0" max="1" step="0.01"></label>
+          <label>终端玻璃模糊 <span class="wp-glass-blur-val"></span>
+            <input name="glassBlur" type="range" min="0" max="120" step="1"></label>
+          <p class="section-desc">终端玻璃的不透明度与模糊是独立设置：不影响面板/菜单/弹窗。
+            不透明度 0 = 彻底透明（只保留模糊）；模糊 0 = 不模糊（只有半透明底色）。</p>
           <div class="settings-field">
             <span>界面圆角</span>
             <div class="radius-picker"></div>
@@ -664,6 +670,11 @@ export function showSettingsDialog() {
   input("titlebarAlpha").value = String(s.titlebarAlpha ?? 0.05);
   q<HTMLElement>(".wp-titlebar-val").textContent =
     `${Math.round((s.titlebarAlpha ?? 0.05) * 100)}%`;
+  input("glassAlpha").value = String(s.glassAlpha ?? 0.55);
+  q<HTMLElement>(".wp-glass-alpha-val").textContent =
+    `${Math.round((s.glassAlpha ?? 0.55) * 100)}%`;
+  input("glassBlur").value = String(s.glassBlur ?? 25);
+  q<HTMLElement>(".wp-glass-blur-val").textContent = `${s.glassBlur ?? 25} px`;
   input("autoReconnect").checked = s.autoReconnect;
   input("showScrollbar").checked = s.showScrollbar;
   input("scrollback").value = String(sanitizeScrollback(s.scrollback));
@@ -1028,6 +1039,8 @@ export function showSettingsDialog() {
       wallpaperInterval: Math.max(5, Math.min(120, parseInt(input("wallpaperInterval").value, 10) || 10)),
       wallpaperDim: Math.max(0, Math.min(1, parseFloat(input("wallpaperDim").value) || 0)),
       titlebarAlpha: Math.max(0, Math.min(1, parseFloat(input("titlebarAlpha").value) || 0)),
+      glassAlpha: Math.max(0, Math.min(1, parseFloat(input("glassAlpha").value) || 0)),
+      glassBlur: Math.max(0, Math.min(120, Math.round(parseFloat(input("glassBlur").value) || 0))),
       cursorStyle,
       cursorColor,
       newTabMode: newTabModeSel.getValue() as "local" | "dialog",
@@ -1095,6 +1108,15 @@ export function showSettingsDialog() {
   input("titlebarAlpha").addEventListener("input", () => {
     q<HTMLElement>(".wp-titlebar-val").textContent =
       `${Math.round(parseFloat(input("titlebarAlpha").value) * 100)}%`;
+    debouncedCommit();
+  });
+  input("glassAlpha").addEventListener("input", () => {
+    q<HTMLElement>(".wp-glass-alpha-val").textContent =
+      `${Math.round(parseFloat(input("glassAlpha").value) * 100)}%`;
+    debouncedCommit();
+  });
+  input("glassBlur").addEventListener("input", () => {
+    q<HTMLElement>(".wp-glass-blur-val").textContent = `${input("glassBlur").value} px`;
     debouncedCommit();
   });
   // 选目录：系统目录选择器；选完立刻提交，让用户马上看到效果
