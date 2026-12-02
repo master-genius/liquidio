@@ -420,12 +420,18 @@ function applyOverlayMaterial(
     // 的共性、哪一部分属于液态玻璃的特性」在代码里可读、可单独调整。
     // 地板 0.62：低于它在本项目实测的对比度曲线上压不住壁纸背景上的小字。
     // 因此即便用户把「背景不透明度」拖到底，液态玻璃也不会比它更透。
+    // 底色语义：**极淡**（近乎透明），材料感全部交给 blur + 边缘光路。
+    //
+    // 这是从实测反推出来的值域：
+    // 修复 NaN bug 之前，--mat-tint 是 rgba(NaN,...) 这种非法颜色，浏览器整条
+    // 丢弃 —— 面板底色实际为**完全透明**，只剩 backdrop-filter 的模糊与
+    // inset 边缘光。那时的观感被判为「最好」（干净、通透、有玻璃感）。
+    // 修复后给到 0.44~0.62 的实底，反而把模糊盖住、变闷。
+    // 现在取 0.65：既有明确的底色（不再靠「非法值」侥幸透明），
+    // 又保留足够通透感让 blur 的层次透出来。
     const LIQUID_TINT_BASE = -0.07;
     const LIQUID_TINT_EXTRA = -0.02;
-    // 地板从 0.44 提到 0.62：0.44 是在「终端背后是纯色底」的前提下实测的，
-    // 但壁纸模式下终端背后是**高对比照片**，0.44 压不住，表现为「面板像薄纱、
-    // 背后文字透得清楚」。0.62 配合更重的模糊，才是实体玻璃的观感。
-    const LIQUID_TINT_FLOOR = 0.62;
+    const LIQUID_TINT_FLOOR = 0.65;
     const liquidTint = Math.min(
       1,
       Math.max(LIQUID_TINT_FLOOR, panelAlpha + LIQUID_TINT_BASE + LIQUID_TINT_EXTRA),

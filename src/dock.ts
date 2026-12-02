@@ -111,6 +111,35 @@ export class TabDock {
     badge.textContent = String(index + 1);
     card.appendChild(badge);
 
+    // 关闭按钮：直接在这里关掉该 tab（不走右键菜单）。
+    // 必须 stopPropagation —— 否则点击会冒泡到卡片的 click，先把 tab 激活再关，闪一下。
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "dock-close";
+    closeBtn.type = "button";
+    closeBtn.title = "关闭此标签页";
+    closeBtn.innerHTML =
+      '<svg viewBox="0 0 12 12" width="10" height="10">' +
+      '<path stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M3 3l6 6M9 3l-6 6"/>' +
+      "</svg>";
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      // 复用宿主注入的关闭逻辑（main.ts requestCloseTab：含 busy 确认）。
+      // ⚠ 它是异步的（可能要弹确认），所以不能在这里立刻 rebuild ——
+      // 此刻 tab 还没被移除，重建出来的还是同一批卡片。
+      // 由 show() 时重建 + 关闭后延时兜底重建双保险：
+      // 绝大多数情况用户关完就切走了；若留在浮层里，下面延时到 400ms
+      // 再读一次真实状态，那时异步关闭通常已完成。
+      this.onRequestCloseTab?.(tab);
+      for (const delay of [120, 400]) {
+        window.setTimeout(() => {
+          if (!this.visible) return;
+          if (this.tabs.tabs.length === 0) this.hide();
+          else this.build();
+        }, delay);
+      }
+    });
+    card.appendChild(closeBtn);
+
     // 标题：用 fullTitle（与标签头同源：本地为 `目录:进程`，远程为连接名）
     const title = document.createElement("div");
     title.className = "dock-title";

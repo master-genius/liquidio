@@ -263,22 +263,11 @@ export async function applyWallpaper(opts: {
   await showAt(0, gen, false);
   startTimer(opts.interval);
 
-  // ---------- 一次性启动自检 ----------
-  // 启用日志：壁纸失败时表现为「静默无图」，很难排查，故保留一条汇总。
-  // 同时把状态挂到 window 与 <html data-wp-status>，便于外部工具读取
-  // （本机 X 环境无合成器、无法截图时，这是唯一能看到真实状态的通道）。
-  const st = {
-    count: paths.length,
-    imgLoaded: !!imgA?.complete && (imgA?.naturalWidth ?? 0) > 0,
-    naturalW: imgA?.naturalWidth ?? 0,
-    naturalH: imgA?.naturalHeight ?? 0,
-  };
-  (window as unknown as { __lioWallpaperStatus?: unknown }).__lioWallpaperStatus = st;
-  document.documentElement.setAttribute(
-    "data-wp-status",
-    `n${st.count};loaded${st.imgLoaded ? 1 : 0};${st.naturalW}x${st.naturalH}`,
-  );
-  console.info("[wallpaper] 已启用", paths.length, "张，首图", `${st.naturalW}x${st.naturalH}`);
+  // 启用汇总日志：壁纸失败时表现为「静默无图」，留一条带尺寸的日志便于排查
+  // （首图尺寸为 0 就说明解码失败，是最常见的故障形态）。
+  const w = imgA?.naturalWidth ?? 0;
+  const h = imgA?.naturalHeight ?? 0;
+  console.info("[wallpaper] 已启用", paths.length, "张，首图", `${w}x${h}`);
 }
 
 /** 压暗强度：只写 CSS 变量，不擅自启用暗层（由 applyWallpaper 在有图时决定） */

@@ -579,10 +579,14 @@ export function showSettingsDialog() {
             </div>
             <p class="section-desc"></p>
           </div>
-          <label>轮播间隔（秒）
-            <input name="wallpaperInterval" type="number" min="5" max="7200" step="1"
-                   class="wp-interval-input">
-            <span class="wp-interval-hint"></span></label>
+          <div class="settings-field">
+            <span>轮播间隔（秒，最长 7200 = 2 小时）</span>
+            <div class="wp-interval-row">
+              <input name="wallpaperInterval" type="number" min="5" max="7200" step="1"
+                     class="wp-interval-input">
+              <span class="wp-interval-hint"></span>
+            </div>
+          </div>
           <label>壁纸压暗 <span class="wp-dim-val"></span>
             <input name="wallpaperDim" type="range" min="0" max="1" step="0.05"></label>
           <label>顶栏不透明度 <span class="wp-titlebar-val"></span>

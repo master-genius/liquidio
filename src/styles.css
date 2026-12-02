@@ -920,7 +920,9 @@ body {
   border: 1px solid var(--mat-rim);
   border-radius: var(--radius);
   overflow: hidden;
-  /* 常驻 DOM，用位移+透明度做进出动画（display:none 无法过渡） */
+  /* 常驻 DOM，用位移+透明度做进出动画（display:none 无法过渡）。
+     实测：opacity 动画并不影响 backdrop-filter —— 面板从 first 提交起就是
+     这个写法，而它一直有玻璃效果。别再把这里的 opacity 当成失效原因。 */
   transform: translateX(calc(100% + 8px));
   opacity: 0;
   pointer-events: none;
@@ -1936,10 +1938,16 @@ input[type="checkbox"] {
   background: rgba(255, 255, 255, 0.18);
 }
 
-/* 轮播间隔的秒数输入框：数字输入，右侧显示换算后的时间量级
-   （避免 7200 这类大值失去时间感） */
+/* 轮播间隔：输入框 + 同一行的换算提示 */
+.wp-interval-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 5 位数字宽度：最大 7200 是 4 位，留一位余量避免输入时内容被裁剪 */
 .wp-interval-input {
-  width: 96px;
+  width: 5.2em;
   padding: 5px 8px;
   font: inherit;
   font-size: 12px;
@@ -1947,12 +1955,13 @@ input[type="checkbox"] {
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 6px;
+  text-align: right;
 }
 
 .wp-interval-hint {
-  margin-left: 8px;
   font-size: 11.5px;
   color: color-mix(in srgb, var(--term-fg) 60%, transparent);
+  white-space: nowrap;
 }
 
 /* 圆角级别选择器：一排小图标，无文字 */
@@ -2930,4 +2939,38 @@ input[type="checkbox"] {
   margin-top: 8px;
   font-size: 11.5px;
   color: color-mix(in srgb, var(--term-fg) 62%, transparent);
+}
+
+/* 卡片右上角的关闭按钮：默认半隐，悬停卡片时才明显，
+   避免一排卡片上到处是 × 显得吵 */
+.dock-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: color-mix(in srgb, var(--term-fg) 70%, transparent);
+  background: rgba(255, 255, 255, 0.10);
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  /* 不可见时不接收点击：否则用户在右上角随手点一下会误关标签页 */
+  pointer-events: none;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.dock-card:hover .dock-close,
+.dock-card.focus .dock-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.dock-close:hover {
+  background: rgba(224, 108, 117, 0.85);
+  color: #fff;
 }
