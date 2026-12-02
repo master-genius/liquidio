@@ -1,4 +1,4 @@
-//! 端到端验证：hsshx 的文件搬运语义（src/ssh/xfer.rs）。
+//! 端到端验证：liosshx 的文件搬运语义（src/ssh/xfer.rs）。
 //!
 //! 前置条件：本地已运行隔离 sshd（127.0.0.1:2222，key 认证，~/.ssh/agi），
 //! 与 tests/sftp_perms_e2e.rs 同一环境。
@@ -16,12 +16,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
-use hetushell_lib::error::Error;
-use hetushell_lib::ssh::conn::{establish, ConnParams, Connection};
-use hetushell_lib::ssh::sftp;
-use hetushell_lib::ssh::xfer::{self, Cancel};
+use liquidio_lib::error::Error;
+use liquidio_lib::ssh::conn::{establish, ConnParams, Connection};
+use liquidio_lib::ssh::sftp;
+use liquidio_lib::ssh::xfer::{self, Cancel};
 
-const ROOT: &str = "/tmp/hsshx_xfer_e2e";
+const ROOT: &str = "/tmp/liosshx_xfer_e2e";
 
 fn test_params() -> ConnParams {
     ConnParams {
@@ -42,7 +42,7 @@ fn test_params() -> ConnParams {
     }
 }
 
-/// 与 hsshx 的 attach() 同一组装方式：CLI 侧连接不启用自动重连。
+/// 与 liosshx 的 attach() 同一组装方式：CLI 侧连接不启用自动重连。
 async fn connect() -> Arc<Connection> {
     let params = test_params();
     let handle = establish(&params)
@@ -67,7 +67,7 @@ struct Scratch {
 impl Scratch {
     fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "hsshx_xfer_e2e_{tag}_{}",
+            "liosshx_xfer_e2e_{tag}_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

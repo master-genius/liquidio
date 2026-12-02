@@ -32,7 +32,7 @@ function t(
 // ---------- 暗色（16） ----------
 
 const DARK: ThemeDef[] = [
-  t("dark", "HetuShell 暗色（默认）", "dark", "#d8dee9", "#10151c", "#88c0d0", "#3b4a5a80", [
+  t("dark", "LiquidIO 暗色（默认）", "dark", "#d8dee9", "#10151c", "#88c0d0", "#3b4a5a80", [
     "#1c2430", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#c8ccd4",
     "#5c6773", "#ef7c86", "#a9d48a", "#f0cf8f", "#74bcf7", "#d48ae8", "#68c8d4", "#eceff4",
   ]),
@@ -138,7 +138,7 @@ const DARK: ThemeDef[] = [
 // ---------- 亮色（11） ----------
 
 const LIGHT: ThemeDef[] = [
-  t("light", "HetuShell 亮色（默认）", "light", "#383a42", "#fafafa", "#526eff", "#c4d2e880", [
+  t("light", "LiquidIO 亮色（默认）", "light", "#383a42", "#fafafa", "#526eff", "#c4d2e880", [
     "#383a42", "#e45649", "#50a14f", "#c18401", "#4078f2", "#a626a4", "#0184bc", "#a0a1a7",
     "#696c77", "#f26d5f", "#5fb85e", "#d99a12", "#5487f5", "#bb40b8", "#0699d6", "#ffffff",
   ]),
@@ -454,7 +454,7 @@ function applyOverlayMaterial(
   // 液态玻璃边缘光路的强度基准。只有液态玻璃消费它（styles.css 里所有
   // var(--mat-hi) 都位于 [data-overlay-mat="liquid"] 规则内）。
   //
-  // ⚠ 3.5.2 重定：旧值（暗色 0.26 / 亮色 0.34）是配「1px 硬线 × 1.9」那套
+  // ⚠ HetuShell 3.5.2 重定：旧值（暗色 0.26 / 亮色 0.34）是配「1px 硬线 × 1.9」那套
   // 描边模型反解出来的，模型已换（见 styles.css 液态玻璃段的根因说明），
   // 数值必须一起重算，**不能沿用**——沿用会让暗色 1px 亮度重回 100+。
   //

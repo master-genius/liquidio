@@ -1,9 +1,9 @@
-//! hsshx 自身诊断的输出通道。
+//! liosshx 自身诊断的输出通道。
 //!
-//! 默认写 stderr：GUI 进程从不登记 fd，不带 `--machine` 的 hsshx 也不登记，
+//! 默认写 stderr：GUI 进程从不登记 fd，不带 `--machine` 的 liosshx 也不登记，
 //! 这两条路径的输出与引入本模块之前**逐字节相同**。
 //!
-//! `--machine` 登记调用方用 `3>...` 打开的 fd 3，此后 hsshx 自己的错误、传输进度、
+//! `--machine` 登记调用方用 `3>...` 打开的 fd 3，此后 liosshx 自己的错误、传输进度、
 //! `--put/--cp` 的落点路径全部只出现在 fd 3，stderr 就只剩**远端命令自己的** stderr。
 //! 一次调用因此能拿到三路互不污染的流：stdout=远端 stdout、stderr=远端 stderr、
 //! fd 3=工具自身的话。此前两路挤在 stderr 里，调用方无从判断某一行是谁说的。
@@ -48,7 +48,7 @@ fn fd_is_writable(fd: i32) -> bool {
 /// `fcntl(3)` 依然为真，诊断就被静默写进了运行时内部——假承诺。
 static FD3_AT_EXEC: AtomicI32 = AtomicI32::new(-9);
 
-/// 固化 fd 3 的可用状态。`hsshx` 的 `main` 在交给异步运行时之前第一件事就调它。
+/// 固化 fd 3 的可用状态。`liosshx` 的 `main` 在交给异步运行时之前第一件事就调它。
 pub fn capture_machine_fd() {
     #[cfg(unix)]
     let ok = fd_is_writable(3);
@@ -61,14 +61,14 @@ pub fn capture_machine_fd() {
 /// 在 Windows 上提示「去打开 fd 3」会把人引到死路上——CI 是会构建 Windows 包的。
 #[cfg(unix)]
 const NEED_FD3: &str =
-    "--machine 需要调用方以可写方式打开 fd 3（用法示例：hsshx web \"ls\" 3>/tmp/hsshx.diag）";
+    "--machine 需要调用方以可写方式打开 fd 3（用法示例：liosshx web \"ls\" 3>/tmp/liosshx.diag）";
 #[cfg(not(unix))]
 const NEED_FD3: &str = "--machine 仅支持 Unix（依赖 fd 3 语义）";
 
 /// `--machine` 的落地：把诊断通道接到调用方用 `3>...` 打开的 fd 3 上。
 ///
 /// 失败一律返回 Err 让调用方硬报错，**不回落 stderr**：调用方指定 `--machine` 就是在声明
-/// 「我要三条互不污染的流」，此时把 hsshx 的话仍写进 stderr，会让它把工具自身的错误当成
+/// 「我要三条互不污染的流」，此时把 liosshx 的话仍写进 stderr，会让它把工具自身的错误当成
 /// 远端程序的输出——那比没有这个开关更糟。
 pub fn adopt() -> Result<(), &'static str> {
     match FD3_AT_EXEC.load(Ordering::Relaxed) {
@@ -122,7 +122,7 @@ pub fn newline() {
     emit(true, format_args!(""));
 }
 
-/// hsshx 自身诊断的一行：默认 stderr，`--machine` 下走登记的那个 fd。
+/// liosshx 自身诊断的一行：默认 stderr，`--machine` 下走登记的那个 fd。
 #[macro_export]
 macro_rules! dprintln {
     ($($arg:tt)*) => { $crate::diag::emit(true, format_args!($($arg)*)) };
@@ -139,7 +139,7 @@ mod tests {
 
     /// 每个用例独占目录：cargo test 并行时共用同一路径会让写入互相截断。
     fn tmp(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("hsshx-diag-tests-{tag}"));
+        let dir = std::env::temp_dir().join(format!("liosshx-diag-tests-{tag}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("f")
     }

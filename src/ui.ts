@@ -487,7 +487,7 @@ export function showImageViewer(name: string, load: Promise<string>): void {
 }
 
 /**
- * himage 专用图片查看器：支持多图左右切换、80% 屏幕居中、最大化/还原、ESC 确认关闭。
+ * lioimage 专用图片查看器：支持多图左右切换、80% 屏幕居中、最大化/还原、ESC 确认关闭。
  * 复用现有 image-viewer 的缩放/旋转/平移/底色逻辑，新增多图导航与最大化。
  */
 
@@ -554,9 +554,9 @@ export function showHimageViewer(
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
   overlay.innerHTML = `
-    <div class="modal preview image-viewer himage-viewer">
+    <div class="modal preview image-viewer lioimage-viewer">
       <div class="preview-header">
-        <div class="himage-left">
+        <div class="lioimage-left">
           <button class="btn iv-max-toggle" data-act="max" title="最大化/还原">⤢</button>
           <button class="btn iv-nav" data-act="prev" title="上一张 (←)"${items.length < 2 ? " disabled" : ""}>◀</button>
           <span class="iv-index"></span>
@@ -576,8 +576,8 @@ export function showHimageViewer(
           <button class="btn" data-act="close" title="关闭 (ESC)">关闭</button>
         </div>
       </div>
-      <div class="himage-content">
-        <div class="himage-thumbs" data-thumbs hidden></div>
+      <div class="lioimage-content">
+        <div class="lioimage-thumbs" data-thumbs hidden></div>
         <div class="preview-body"><p class="hint" style="padding:24px">加载中…</p></div>
       </div>
     </div>`;
@@ -698,7 +698,7 @@ export function showHimageViewer(
 
   // 缩略图侧边栏
   const updateThumbHighlight = () => {
-    const thumbs = thumbsEl.querySelectorAll(".himage-thumb");
+    const thumbs = thumbsEl.querySelectorAll(".lioimage-thumb");
     thumbs.forEach((el, i) => el.classList.toggle("active", i === idx));
     const active = thumbs[idx] as HTMLElement | undefined;
     if (active) active.scrollIntoView({ block: "nearest" });
@@ -724,11 +724,11 @@ export function showHimageViewer(
     }, { root: thumbsEl, rootMargin: "100px" });
     items.forEach((item, i) => {
       const div = document.createElement("div");
-      div.className = "himage-thumb";
+      div.className = "lioimage-thumb";
       div.title = item.name;
       div.dataset.idx = String(i);
       const ph = document.createElement("div");
-      ph.className = "himage-thumb-placeholder";
+      ph.className = "lioimage-thumb-placeholder";
       ph.textContent = "···";
       div.appendChild(ph);
       div.addEventListener("click", () => loadImage(i));
@@ -744,7 +744,7 @@ export function showHimageViewer(
     if (thumbsOpen) {
       buildThumbs();
       // 已缓存的缩略图渲染出来
-      const thumbs = thumbsEl.querySelectorAll(".himage-thumb");
+      const thumbs = thumbsEl.querySelectorAll(".lioimage-thumb");
       thumbs.forEach((el, i) => {
         if (cache.has(i) && !el.querySelector("img")) {
           const img = document.createElement("img");

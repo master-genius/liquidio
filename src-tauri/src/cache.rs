@@ -45,7 +45,7 @@ pub struct ImageData {
 fn preview_dir() -> Result<PathBuf> {
     let dir = dirs::cache_dir()
         .ok_or_else(|| Error::msg("无法定位系统缓存目录"))?
-        .join("hetushell")
+        .join("liquidio")
         .join("preview");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)

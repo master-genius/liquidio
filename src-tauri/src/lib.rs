@@ -1,4 +1,4 @@
-//! HetuShell Tauri 后端：应用状态、command 注册、窗口毛玻璃效果。
+//! LiquidIO Tauri 后端：应用状态、command 注册、窗口毛玻璃效果。
 
 pub mod diag;
 pub mod error;
@@ -114,13 +114,13 @@ async fn profiles_list(state: State<'_>) -> Result<Vec<Profile>> {
     Ok(list)
 }
 
-/// hssh 把这三个裸词当子命令，它们占用「首个位置参数」的名空间——同名连接项会被静默抢占，
+/// liossh 把这三个裸词当子命令，它们占用「首个位置参数」的名空间——同名连接项会被静默抢占，
 /// 用户只会看到"连不上"而不知原因，故在写盘前拒绝。
-/// 刻意保留裸词写法（不改 hssh 解析），也不做大小写折叠：hssh 的子命令匹配本就是大小写敏感的，
+/// 刻意保留裸词写法（不改 liossh 解析），也不做大小写折叠：liossh 的子命令匹配本就是大小写敏感的，
 /// `Listconn` 不会被抢占，拒绝它属于误伤。
 const RESERVED_PROFILE_NAMES: &[&str] = &["listconn", "killconn", "dump", "list"];
 
-/// 另拒一切以 `-` 开头的名字：hssh 的解析是「选项优先」，`-p`/`--port` 这类名字作位置参数
+/// 另拒一切以 `-` 开头的名字：liossh 的解析是「选项优先」，`-p`/`--port` 这类名字作位置参数
 /// 必然被当选项吃掉（开发者点的正是 -c/-p/-u/-w/-i；长选项同理，逐个列举必漏）。
 /// 显式 `-n '-p'` 仍能取到值，但没必要留一个「裸名永远用不了」的连接项。
 fn reserved_profile_name(name: &str) -> bool {
@@ -133,7 +133,7 @@ mod profile_name_tests {
 
     /// 保留字校验锁：四个裸词子命令名不得能存成连接项。
     #[test]
-    fn hssh_subcommand_names_are_reserved() {
+    fn liossh_subcommand_names_are_reserved() {
         assert!(reserved_profile_name("listconn"), "listconn 必须被拒");
         assert!(reserved_profile_name("killconn"), "killconn 必须被拒");
         assert!(reserved_profile_name("dump"), "dump 必须被拒");
@@ -149,7 +149,7 @@ mod profile_name_tests {
     }
 
     /// 反向锁（防误伤扩权）：只有真会抢占位置参数的裸词才拒。
-    /// `Listconn`/`Lists` 大小写不同、hssh 的子命令匹配本就大小写敏感 → 不会被抢占，不该拒绝；
+    /// `Listconn`/`Lists` 大小写不同、liossh 的子命令匹配本就大小写敏感 → 不会被抢占，不该拒绝；
     /// `kill` 不是子命令（子命令是 `killconn`），同样不该拒绝。
     #[test]
     fn legitimate_names_are_not_blocked() {
@@ -166,7 +166,7 @@ mod profile_name_tests {
 async fn profile_save(state: State<'_>, profile: Profile) -> Result<()> {
     if reserved_profile_name(&profile.name) {
         return Err(Error::msg(format!(
-            "连接项名称「{}」与 hssh 子命令冲突，请换一个名字",
+            "连接项名称「{}」与 liossh 子命令冲突，请换一个名字",
             profile.name
         )));
     }
@@ -241,7 +241,7 @@ async fn session_set(tabs: Vec<SessionTab>, state: State<'_>) -> Result<()> {
 
 #[tauri::command]
 async fn ssh_connect(state: State<'_>, params: ConnParams) -> Result<String> {
-    // 发起方标记在此复核：by 会被 hssh listconn 原样输出到宿主终端与 AI 上下文，
+    // 发起方标记在此复核：by 会被 liossh listconn 原样输出到宿主终端与 AI 上下文，
     // 前端/脚本传入不可直接信任（CLI 已校验，但 Webview 是另一条入口）。None 不动。
     let params = match params.by.as_deref() {
         Some(tag) => ConnParams {
@@ -448,7 +448,7 @@ async fn collect_gui_conns(state: &AppState) -> Result<Vec<ConnInfo>> {
     Ok(out)
 }
 
-// ---------- hssh 控制面（listconn / killconn 的数据出口） ----------
+// ---------- liossh 控制面（listconn / killconn 的数据出口） ----------
 
 /// listconn 的统一行：GUI 连接（本进程 AppState）与 CLI 租约（跨进程文件）合并后的视图。
 ///
@@ -528,7 +528,7 @@ fn rows_from(gui: Vec<ConnInfo>, cli: Vec<Lease>, req_pane: &str) -> Vec<ConnRow
         }
         out.push(ConnRow {
             source: "cli",
-            // 租约带 pane 归属（来自注入的 $HSSH_PANE）：同一条终端起的 CLI 进程可直杀；
+            // 租约带 pane 归属（来自注入的 $LIOSSH_PANE）：同一条终端起的 CLI 进程可直杀；
             // 旧租约没这字段 → None，只能走 --by + --force，绝不放宽成「谁都杀得掉」。
             // CLI 租约没有「当前挂着它的 pane 列表」（它不是 pane 的显示对象），传空切片。
             killable: lease::kill_allowed(&lease::KillCtx {
@@ -630,7 +630,7 @@ fn render_table(rows: &[ConnRow]) -> String {
     s
 }
 
-/// 校验 hssh 传来的响应文件路径。**必须**限制在本机临时目录下的 `hssh_out.*` 普通文件：
+/// 校验 liossh 传来的响应文件路径。**必须**限制在本机临时目录下的 `liossh_out.*` 普通文件：
 /// 这等于给 webview 一条「写文件」能力，放开任意路径即成为任意覆盖写。
 /// 要求目标是已存在的普通文件（脚本 mktemp 建好的空文件），符号链接一律拒绝。
 fn guard_out_path(raw: &str) -> Result<std::path::PathBuf> {
@@ -640,8 +640,8 @@ fn guard_out_path(raw: &str) -> Result<std::path::PathBuf> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| Error::msg("响应文件路径非法"))?;
-    if !name.starts_with("hssh_out.") {
-        return Err(Error::msg("响应文件名必须以 hssh_out. 开头"));
+    if !name.starts_with("liossh_out.") {
+        return Err(Error::msg("响应文件名必须以 liossh_out. 开头"));
     }
     let meta = std::fs::symlink_metadata(p).map_err(|_| Error::msg("响应文件不存在"))?;
     if !meta.is_file() {
@@ -663,7 +663,7 @@ fn guard_out_path(raw: &str) -> Result<std::path::PathBuf> {
 
 /// 把渲染结果**原子地**写入已校验的响应文件（0600 + O_EXCL + O_NOFOLLOW + 限长）。
 ///
-/// 为什么必须原子：hssh 脚本靠「轮询文件非空」判断宿主已应答。若直接 `write` 到目标路径，
+/// 为什么必须原子：liossh 脚本靠「轮询文件非空」判断宿主已应答。若直接 `write` 到目标路径，
 /// 轮询可能读到半截内容。故写同目录临时文件（O_EXCL 拒绝他人预置的文件）再 rename 覆盖——
 /// rename 同目录内原子，脚本见到非空即完整。
 fn write_out_file(path: &std::path::Path, content: &str) -> Result<()> {
@@ -700,7 +700,7 @@ fn write_out_file(path: &std::path::Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// `hssh listconn` 的数据出口：合并 GUI 连接与 CLI 租约，渲染成文本或 JSON 写入响应文件。
+/// `liossh listconn` 的数据出口：合并 GUI 连接与 CLI 租约，渲染成文本或 JSON 写入响应文件。
 /// 返回行数。路径已校验合法后的任何失败都必须落盘一句错误：脚本靠「文件非空」判断
 /// 宿主已应答，不给它写东西它就会白等满 10s 轮询超时。
 #[tauri::command]
@@ -730,7 +730,7 @@ async fn conns_report(
         Err(e) => {
             // 失败也走同一旁路状态文件（code=1）：脚本据此分流 stderr 并退出非零。
             // 正文写什么都不影响判成败，所以这里可以放心保留可读文案。
-            let _ = write_reply(&path, &format!("hssh: 查询失败: {e}\n"), 1);
+            let _ = write_reply(&path, &format!("liossh: 查询失败: {e}\n"), 1);
             return Err(e);
         }
     };
@@ -741,7 +741,7 @@ async fn conns_report(
 /// 落一次控制面应答：**单文件、首行状态位**，一次原子 rename 完成。
 ///
 /// 为什么状态是首行而不是正文前缀：前缀要靠"内容像不像错误"来判断，而 `dump` 的正文是
-/// 逐字屏幕文本，首行完全可能就是上一轮 hssh 的报错行——用内容判成败必然误判。
+/// 逐字屏幕文本，首行完全可能就是上一轮 liossh 的报错行——用内容判成败必然误判。
 /// 首行状态位是按**位置**解释的：脚本无条件剥掉第 1 行，屏幕内容不可能冒充它。
 /// 也不用第二个状态文件：那样两次落盘之间有"正文已写、状态未写"的窗口，对端会空等超时。
 /// 单文件还有一个附带好处——文件只要非空就必定包含状态行，故「非空即完整」重新成立。
@@ -752,9 +752,9 @@ pub fn write_reply(out: &std::path::Path, text: &str, code: u16) -> Result<()> {
 /// 控制面**唯一**的文本写入口：killconn 的结果、dump 的屏幕文本都走这里。
 /// 刻意不复用 `conns_report` 也不另开一条写路径——路径校验只有一处，才不会被后来者写歪。
 /// 给 webview 开放写文件能力的风险已由 `guard_out_path` 收敛：只能写系统临时目录下
-/// 脚本自己 mktemp 出来的 `hssh_out.*` 普通文件。
+/// 脚本自己 mktemp 出来的 `liossh_out.*` 普通文件。
 #[tauri::command]
-async fn hssh_reply(out: String, text: String, code: u16) -> Result<()> {
+async fn liossh_reply(out: String, text: String, code: u16) -> Result<()> {
     let path = guard_out_path(&out)?;
     write_reply(&path, &text, code)
 }
@@ -762,15 +762,15 @@ async fn hssh_reply(out: String, text: String, code: u16) -> Result<()> {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KillOutcome {
-    /// "gui" = 授权通过、由前端走断开链收尾；"cli" = 后端已对 hsshx 进程发 SIGINT
+    /// "gui" = 授权通过、由前端走断开链收尾；"cli" = 后端已对 liosshx 进程发 SIGINT
     pub kind: &'static str,
     /// 解析后的完整 id（前端要按它找 pane；用户给的可能是 listconn 表里的 8 位短 id）
     pub id: String,
 }
 
-/// `hssh killconn` 的授权判定与 CLI 侧执行。
+/// `liossh killconn` 的授权判定与 CLI 侧执行。
 ///
-/// 分工是刻意的：CLI 租约（hsshx 进程）在这里直接 SIGINT；**GUI 连接只判授权、不动手**，
+/// 分工是刻意的：CLI 租约（liosshx 进程）在这里直接 SIGINT；**GUI 连接只判授权、不动手**，
 /// 返回 kind="gui" 让前端去走既有断开链（unpark / 切回本地）。
 /// 原因：GUI 连接的 pane 归属只在前端，后端单方面 `ssh_disconnect` 会让 pane 收到
 /// `Closed(exited=false)` 而永久停在「等待重连」，且 connMeta 残留。
@@ -850,7 +850,7 @@ async fn conn_alive(state: State<'_>, conn_id: String) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod hctl_tests {
+mod lioctl_tests {
     use super::*;
 
     fn gui_row(id: &str, by: Option<&str>, origin: Option<&str>) -> ConnInfo {
@@ -925,7 +925,7 @@ mod hctl_tests {
         assert!(!lease::kill_allowed(&kc(&qwen, Some("pane-B"), &empty, Some("pane-A"), None, true)));
         assert!(!lease::kill_allowed(&kc(&qwen, Some("pane-B"), &empty, Some("pane-A"), Some("ci"), true)));
         assert!(lease::kill_allowed(&kc(&qwen, Some("pane-B"), &empty, Some("pane-A"), Some("qwen"), true)));
-        // ⑥ 归属未知（在 HetuShell 之外跑的 hsshx）：读不到 pane 就等于跨终端，只能走 ④/⑤
+        // ⑥ 归属未知（在 LiquidIO 之外跑的 liosshx）：读不到 pane 就等于跨终端，只能走 ④/⑤
         assert!(!lease::kill_allowed(&kc(&none, None, &empty, Some("pane-A"), None, false)));
         assert!(lease::kill_allowed(&kc(&none, None, &empty, Some("pane-A"), None, true)));
     }
@@ -968,7 +968,7 @@ mod hctl_tests {
     }
 
     /// 渲染层必须掐断转义序列：name/host/user/detail 来自 profiles.json 与租约文件，
-    /// 一旦含 ESC，`hssh listconn` 的输出被 cat 进宿主终端即为转义注入。
+    /// 一旦含 ESC，`liossh listconn` 的输出被 cat 进宿主终端即为转义注入。
     #[test]
     fn rendered_table_never_emits_control_characters() {
         let mut hostile = gui_row("x", Some("qwen"), Some("pane-A"));
@@ -992,34 +992,34 @@ mod hctl_tests {
     }
 
     /// 路径白名单：这是给 webview 开放的一条写文件能力，必须只认
-    /// 「系统临时目录下的 hssh_out.* 普通文件」。
+    /// 「系统临时目录下的 liossh_out.* 普通文件」。
     #[test]
     fn out_path_accepts_only_plain_files_in_temp_dir() {
-        let ok = std::env::temp_dir().join(format!("hssh_out.allow-std{}", std::process::id()));
+        let ok = std::env::temp_dir().join(format!("liossh_out.allow-std{}", std::process::id()));
         std::fs::write(&ok, b"").unwrap();
         assert!(guard_out_path(&ok.to_string_lossy()).is_ok(), "合法路径被拒");
 
         // 前缀不对
         let bad_name = std::env::temp_dir().join(format!("evil-{}", std::process::id()));
         std::fs::write(&bad_name, b"").unwrap();
-        assert!(guard_out_path(&bad_name.to_string_lossy()).is_err(), "非 hssh_out. 前缀必须拒");
+        assert!(guard_out_path(&bad_name.to_string_lossy()).is_err(), "非 liossh_out. 前缀必须拒");
 
         // 文件不存在（不得凭空建文件）
-        let missing = std::env::temp_dir().join(format!("hssh_out.missing-{}", std::process::id()));
+        let missing = std::env::temp_dir().join(format!("liossh_out.missing-{}", std::process::id()));
         assert!(guard_out_path(&missing.to_string_lossy()).is_err(), "不存在的路径必须拒");
 
         // 目录冒充
-        let dir = std::env::temp_dir().join(format!("hssh_out.dir-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("liossh_out.dir-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(guard_out_path(&dir.to_string_lossy()).is_err(), "目录必须拒");
 
         // 临时目录的子目录里（父目录不等于 temp dir）
-        let sub = dir.join(format!("hssh_out.sub-{}", std::process::id()));
+        let sub = dir.join(format!("liossh_out.sub-{}", std::process::id()));
         std::fs::write(&sub, b"").unwrap();
         assert!(guard_out_path(&sub.to_string_lossy()).is_err(), "子目录里的文件必须拒");
 
-        // 穿越写法：/tmp/../etc/hssh_out.x 规范化后父目录不是 /tmp
-        assert!(guard_out_path("/tmp/../etc/hssh_out.pwn").is_err(), "路径穿越必须拒");
+        // 穿越写法：/tmp/../etc/liossh_out.x 规范化后父目录不是 /tmp
+        assert!(guard_out_path("/tmp/../etc/liossh_out.pwn").is_err(), "路径穿越必须拒");
 
         let _ = std::fs::remove_file(&ok);
         let _ = std::fs::remove_file(&bad_name);
@@ -1030,8 +1030,8 @@ mod hctl_tests {
     #[cfg(unix)]
     #[test]
     fn out_path_rejects_symlink() {
-        let victim = std::env::temp_dir().join(format!("hssh_out-victim-{}", std::process::id()));
-        let link = std::env::temp_dir().join(format!("hssh_out.lnk-{}", std::process::id()));
+        let victim = std::env::temp_dir().join(format!("liossh_out-victim-{}", std::process::id()));
+        let link = std::env::temp_dir().join(format!("liossh_out.lnk-{}", std::process::id()));
         std::fs::write(&victim, b"do-not-overwrite").unwrap();
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&victim, &link).unwrap();
@@ -1047,17 +1047,17 @@ mod hctl_tests {
     /// 一旦有人把判成败改成看正文内容（前缀、关键字），本测试必须失败。
     #[test]
     fn reply_status_is_first_line_not_content() {
-        let p = std::env::temp_dir().join(format!("hssh_out.status-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("liossh_out.status-{}", std::process::id()));
         std::fs::write(&p, "").unwrap();
         // 正文首行故意长得像错误：状态按**位置**取，它必须被当普通内容原样交付
-        write_reply(&p, "hssh: 这不是错误，是屏幕文本\n", 0).expect("应答失败");
+        write_reply(&p, "liossh: 这不是错误，是屏幕文本\n", 0).expect("应答失败");
         let raw = std::fs::read_to_string(&p).unwrap();
-        assert_eq!(raw, "0\nhssh: 这不是错误，是屏幕文本\n");
+        assert_eq!(raw, "0\nliossh: 这不是错误，是屏幕文本\n");
         // 复算脚本侧读法：首行取码、其余为正文。正文**连自身尾换行一起**交付
         //（脚本是 `tail -n +2`，不做二次加工），所以这里必须带 \n
         let (first, body) = raw.split_once('\n').unwrap();
         assert_eq!(first, "0");
-        assert_eq!(body, "hssh: 这不是错误，是屏幕文本\n");
+        assert_eq!(body, "liossh: 这不是错误，是屏幕文本\n");
 
         // 失败路径：码非 0、正文照旧落盘；单文件一次 rename，不存在「半对」状态
         write_reply(&p, "查询失败: x\n", 1).expect("失败应答也得落盘");
@@ -1073,7 +1073,7 @@ mod hctl_tests {
     #[test]
     fn out_file_write_is_atomic_and_private() {
         use std::os::unix::fs::PermissionsExt;
-        let p = std::env::temp_dir().join(format!("hssh_out.write-std{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("liossh_out.write-std{}", std::process::id()));
         std::fs::write(&p, b"").unwrap();
         let payload = "来源  名称\nCLI   cy2\n";
         write_out_file(&p, payload).expect("写入失败");
@@ -1152,7 +1152,7 @@ async fn pane_open_local(
     cols: u32,
     rows: u32,
     cwd: Option<String>,
-    hssh_token: String,
+    liossh_token: String,
     on_event: tauri::ipc::Channel<ssh::pane::PaneEvent>,
 ) -> Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -1172,7 +1172,7 @@ async fn pane_open_local(
         cols,
         rows,
         cwd,
-        hssh_token,
+        liossh_token,
         pane_id.clone(),
         state.settings.lock().await.shell.clone(),
         rx,
@@ -1285,7 +1285,7 @@ async fn sftp_preview(
     ssh::sftp::preview(&conn, &path, max_bytes).await
 }
 
-/// 图片整读预览（文件面板右键 / himage 命令）：本地直接读文件；远端经磁盘缓存。
+/// 图片整读预览（文件面板右键 / lioimage 命令）：本地直接读文件；远端经磁盘缓存。
 /// 单张上限由设置 max_image_mb 决定（默认 128MB，范围 32–512，非法值回退 64MB）。
 #[tauri::command]
 async fn image_preview(state: State<'_>, conn_id: String, path: String) -> Result<cache::ImageData> {
@@ -1508,7 +1508,7 @@ fn read_key_file(path: String) -> Result<String> {
     Ok(std::fs::read_to_string(&path)?)
 }
 
-/// 读取 hssh --exec/--file/--stdin 写入的临时喂入文件，读完即删。
+/// 读取 liossh --exec/--file/--stdin 写入的临时喂入文件，读完即删。
 /// 限制 1MB；无论读取成功与否都尝试删除临时文件，避免残留。
 #[tauri::command]
 fn read_feed_file(path: String) -> Result<String> {
@@ -1595,10 +1595,10 @@ fn open_path(path: String) -> Result<()> {
     open_with_system(&path)
 }
 
-/// 返回连接专属缓存目录（/tmp/hetushell_cache/<conn_id>），自动创建。
+/// 返回连接专属缓存目录（/tmp/liquidio_cache/<conn_id>），自动创建。
 #[tauri::command]
 async fn cache_dir(conn_id: String) -> Result<String> {
-    let dir = std::env::temp_dir().join("hetushell_cache").join(&conn_id);
+    let dir = std::env::temp_dir().join("liquidio_cache").join(&conn_id);
     tokio::fs::create_dir_all(&dir).await?;
     Ok(dir.to_string_lossy().into_owned())
 }
@@ -1651,8 +1651,8 @@ mod window_state {
     /// 可信尺寸下限：短边小于此值的几何无法交互（标题栏与内容区均不可用），判为不可信。
     const MIN_SIDE: u64 = 100;
 
-    /// 与其他持久化配置同目录（~/.config/hetushell/）：config_dir() 自带 create_dir_all，
-    /// 全新安装也能落盘。此前用 app_config_dir()（~/.config/dev.hetushell.app/）时该目录
+    /// 与其他持久化配置同目录（~/.config/liquidio/）：config_dir() 自带 create_dir_all，
+    /// 全新安装也能落盘。此前用 app_config_dir()（~/.config/dev.liquidio.app/）时该目录
     /// 已无任何代码创建，写盘静默 ENOENT，导致新装系统「最大化后关闭仍不恢复」必现。
     fn state_path() -> Option<PathBuf> {
         crate::settings::config_dir().ok().map(|d| d.join(FILE))
@@ -2092,7 +2092,7 @@ pub fn run() {
             ssh_disconnect,
             conn_has_transfers,
             conns_report,
-            hssh_reply,
+            liossh_reply,
             conn_kill,
             conn_alive,
             pane_open,

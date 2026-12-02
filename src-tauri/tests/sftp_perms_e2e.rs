@@ -11,8 +11,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use hetushell_lib::ssh::conn::{establish, ConnParams, Connection};
-use hetushell_lib::ssh::sftp;
+use liquidio_lib::ssh::conn::{establish, ConnParams, Connection};
+use liquidio_lib::ssh::sftp;
 use russh_sftp::protocol::FileAttributes;
 use tokio::io::AsyncWriteExt;
 

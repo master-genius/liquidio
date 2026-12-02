@@ -44,19 +44,19 @@ pub struct ConnParams {
     /// 连接超时（秒），None 用默认 20s
     #[serde(default)]
     pub timeout: Option<u64>,
-    /// 发起方标记（`hssh --by <tag>` / `hsshx --by <tag>`）：让 listconn 能区分这条连接
+    /// 发起方标记（`liossh --by <tag>` / `liosshx --by <tag>`）：让 listconn 能区分这条连接
     /// 是谁起的。None = GUI 面板点击或手输参数，按「user」展示。
     #[serde(default)]
     pub by: Option<String>,
-    /// 发起该连接的本地 pane id（仅 hssh 建连路径有值）：killconn 授权判据之一——
+    /// 发起该连接的本地 pane id（仅 liossh 建连路径有值）：killconn 授权判据之一——
     /// 同一终端里发起的连接，其发起者有权自行终止。
     #[serde(default)]
     pub origin_pane: Option<String>,
 }
 
-/// `by` 发起方标记的取值校验（唯一实现点：hsshx CLI 与后端 `ssh_connect` 共用）。
+/// `by` 发起方标记的取值校验（唯一实现点：liosshx CLI 与后端 `ssh_connect` 共用）。
 ///
-/// 为什么必须校验：tag 会被 `hssh listconn` 原样输出到宿主终端与 AI 上下文，含 ESC/CR
+/// 为什么必须校验：tag 会被 `liossh listconn` 原样输出到宿主终端与 AI 上下文，含 ESC/CR
 /// 即构成转义序列注入；另外前导 `-` 会让 `--by --force` 把 `--force` 吞成 tag，
 /// 使传输静默失去覆盖保护。
 ///
@@ -265,7 +265,7 @@ impl ConnState {
                 }
             }
             // 重新被 pane 引用 → 撤销放弃。让 Draining 不是单向的
-            // （用户关掉文件面板又打开、hssh 按名复用都可恢复）。
+            // （用户关掉文件面板又打开、liossh 按名复用都可恢复）。
             (Draining, ConnEvent::Reacquired) => (Alive, vec![]),
             // 退避任务在 Draining 期间仍可能回连成功（任务尚未观察到放弃）。
             // 接受它并回到 Alive —— 把一条活着且仍被引用的连接丢掉更糟。
@@ -288,7 +288,7 @@ pub struct ConnInfo {
     pub user: String,
     /// 发起方标记；None = GUI 面板点击或手输参数（消费侧显示为「user」）
     pub by: Option<String>,
-    /// 发起该连接的 pane id（仅 hssh 路径有值）
+    /// 发起该连接的 pane id（仅 liossh 路径有值）
     pub origin_pane: Option<String>,
     /// 该连接上正在使用的 pane id 列表
     pub panes: Vec<String>,
@@ -566,7 +566,7 @@ impl Connection {
             reconnecting: AtomicBool::new(false),
             auto_reconnect: AtomicBool::new(auto_reconnect),
             // 构造即 Alive：`ssh_connect` 只有建连成功才构造并入表（失败路径不构造）。
-            // CLI 的 `hsshx attach` 同构。因此不存在可观测的 Connecting 状态。
+            // CLI 的 `liosshx attach` 同构。因此不存在可观测的 Connecting 状态。
             state: Mutex::new(ConnState::Alive),
             created_at: std::time::SystemTime::now(),
         }
@@ -868,7 +868,7 @@ mod tests {
         assert!(view.alive && view.auto_reconnect && !view.reconnecting);
     }
 
-    /// 回归锁：旧版前端/旧版 hssh 脚本发的 payload 不含新字段，必须照旧建连成功。
+    /// 回归锁：旧版前端/旧版 liossh 脚本发的 payload 不含新字段，必须照旧建连成功。
     /// 少了 serde(default) 会让所有既有连接因反序列化失败而全线报「缺少字段」。
     #[test]
     fn legacy_params_payload_without_origin_still_deserializes() {
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(params.keepalive, None);
     }
 
-    /// 驼峰线格式：前端 types.ts 与 hssh listconn 的 JSON 都按 camelCase 消费，
+    /// 驼峰线格式：前端 types.ts 与 liossh listconn 的 JSON 都按 camelCase 消费，
     /// 键名退化成 snake_case 会让前端静默读到 undefined（by 永远显示 user）。
     /// 断言写成「必须含 camelCase 且不含 snake_case」——用 || 等于没验。
     #[test]
@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     /// 回归锁：Draining 不是单向的 —— 重新被引用可撤销放弃。
-    /// （hfile 关面板后又打开、hssh 按名复用同一 connId 都依赖这一点）
+    /// （liofile 关面板后又打开、liossh 按名复用同一 connId 都依赖这一点）
     #[test]
     fn draining_can_be_revoked_by_reacquire() {
         let (draining, _) = ConnState::Alive.apply(&ConnEvent::AbandonRequested {

@@ -1,10 +1,10 @@
 {
-  "name": "hetushell",
+  "name": "liquidio",
   "private": true,
-  "version": "3.5.2",
+  "version": "0.0.1",
   "author": "BraveWang",
   "license": "MulanPSL-2.0",
-  "repository": "https://github.com/master-genius/hetu",
+  "repository": "https://github.com/master-genius/liquidio",
   "type": "module",
   "scripts": {
     "dev": "vite",

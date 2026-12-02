@@ -1,15 +1,15 @@
 [package]
-name = "hetushell"
-version = "3.5.2"
-description = "河图终端 HetuShell：终端 + AI/工具链的融合体验，原生支持自实现 SSH"
+name = "liquidio"
+version = "0.0.1"
+description = "LiquidIO 终端：终端 + AI/工具链的融合体验，原生支持自实现 SSH"
 authors = ["BraveWang"]
 license = "MulanPSL-2.0"
-repository = "https://github.com/master-genius/hetu"
+repository = "https://github.com/master-genius/liquidio"
 edition = "2021"
-default-run = "hetushell"
+default-run = "liquidio"
 
 [lib]
-name = "hetushell_lib"
+name = "liquidio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -43,8 +43,8 @@ webkit2gtk = "3"
 glib = "0.22"
 
 [[bin]]
-name = "hsshx"
-path = "src/bin/hsshx.rs"
+name = "liosshx"
+path = "src/bin/liosshx.rs"
 
 [profile.release]
 lto = true

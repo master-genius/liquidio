@@ -13,39 +13,39 @@ import { getSettings, activeTheme, fontStack, computeMcr, sanitizeScrollback } f
 import { toast } from "./ui";
 import type { FileMeta, PaneEvent } from "./types";
 
-/** hssh 内建命令通过此 OSC 标识符通知前端（见 local.rs 注入的 hssh 脚本）。 */
-const HSSH_OSC = 1729;
-/** hexit 内建命令通过此 OSC 标识符通知前端直接退出（无确认）。 */
-const HEXIT_OSC = 1730;
-/** himage 内建命令通过此 OSC 标识符通知前端弹出图片查看器。 */
-const HIMAGE_OSC = 1731;
-/** hfile 内建命令通过此 OSC 标识符通知前端打开文件管理器面板。 */
-const HFILE_OSC = 1732;
-/** hssh 控制面（listconn 等）通过此 OSC 标识符查询/处置已存在的连接。
+/** liossh 内建命令通过此 OSC 标识符通知前端（见 local.rs 注入的 liossh 脚本）。 */
+const LIOSSH_OSC = 1729;
+/** lioexit 内建命令通过此 OSC 标识符通知前端直接退出（无确认）。 */
+const LIOEXIT_OSC = 1730;
+/** lioimage 内建命令通过此 OSC 标识符通知前端弹出图片查看器。 */
+const LIOIMAGE_OSC = 1731;
+/** liofile 内建命令通过此 OSC 标识符通知前端打开文件管理器面板。 */
+const LIOFILE_OSC = 1732;
+/** liossh 控制面（listconn 等）通过此 OSC 标识符查询/处置已存在的连接。
  *  与 1729 分开：1729 的语义是「建连意图」，其解析与 park/喂入时序深耦合；
  *  控制面操作的是已存在的连接，生命周期不同。分开后 1729 那条路径零改动。 */
-const HCTL_OSC = 1734;
+const LIOCTL_OSC = 1734;
 
 // FitAddon 在 scrollback>0 时预留滚动条宽度：overviewRuler?.width || 14。
 // 初始化时传 overviewRuler: { width: 10 } 覆盖默认 14，减少 4px 预留。
 // 必须在构造时设置——运行时改 overviewRuler 会触发 OverviewRulerRenderer 重建。
 
-/** hssh 解析出的连接意图（tok 为来源校验令牌）：直连已保存连接项，或临时连接。
+/** liossh 解析出的连接意图（tok 为来源校验令牌）：直连已保存连接项，或临时连接。
  *  feedPath/exitAfter 为自动化喂入字段，旧版 OSC 不携带时为 undefined/false（向后兼容）。
  *  by 为发起方标记（--by），旧版 OSC 不携带时为 undefined（后端按 user 处理）。 */
-export type HsshSpec =
+export type LiosshSpec =
   | { tok: string; mode: "list" }
   | { tok: string; mode: "profile"; name: string; feedPath?: string; exitAfter?: boolean; quiet?: boolean; debug?: boolean; by?: string }
   | { tok: string; mode: "adhoc"; host: string; user: string; port: string; password: string; identity: string; feedPath?: string; exitAfter?: boolean; quiet?: boolean; debug?: boolean; by?: string };
 
-/** hfile 命令解析结果（tok 为来源校验令牌） */
+/** liofile 命令解析结果（tok 为来源校验令牌） */
 export type HfileSpec = {
   withShell: boolean;
   dir: string | null;
   remote: string | null;
 };
 
-/** hssh 控制面命令解析结果：out 为脚本预先 mktemp 的响应文件路径，
+/** liossh 控制面命令解析结果：out 为脚本预先 mktemp 的响应文件路径，
  *  后端把结果写进去、脚本 cat 到 stdout——这样在 stdout 是管道的场景（AI 工具捕获）
  *  也能拿到数据；OSC 本身走 $OSC_TTY（注入的宿主 pts 设备，缺省 /dev/tty），不占用管道。
  *  killconn 的 claim/force 只是转传给后端 lease::kill_allowed，前端不做任何授权判断。 */
@@ -55,7 +55,7 @@ export type HctlSpec =
   | { mode: "dump"; out: string; lines: number; all: boolean }
   | { mode: "open"; out: string; name: string; by?: string };
 
-/** base64 → UTF-8 字符串（hssh 各字段单独 base64，避免分隔符冲突）。失败返回空串。 */
+/** base64 → UTF-8 字符串（liossh 各字段单独 base64，避免分隔符冲突）。失败返回空串。 */
 function b64utf8(s: string): string {
   if (!s) return "";
   try {
@@ -65,8 +65,8 @@ function b64utf8(s: string): string {
   }
 }
 
-/** 解析 hssh OSC 载荷（`k=v;k=v`，值经 base64）。非法/未知一律返回 null。 */
-export function parseHssh(data: string): HsshSpec | null {
+/** 解析 liossh OSC 载荷（`k=v;k=v`，值经 base64）。非法/未知一律返回 null。 */
+export function parseLiossh(data: string): LiosshSpec | null {
   const f: Record<string, string> = {};
   for (const kv of data.split(";")) {
     const i = kv.indexOf("=");
@@ -170,9 +170,9 @@ export class Pane {
    *  右键 mousedown 可能清除 xterm 选区，此时 getSelection() 返回空。
    *  缓存上次选中文本作为兜底，使右键"复制"和 Ctrl+Shift+C 仍可用。 */
   private lastSelection = "";
-  /** hssh --debug 标志：进程退出时输出状态码提示。仅 hssh --prod --debug 场景为 true。 */
+  /** liossh --debug 标志：进程退出时输出状态码提示。仅 liossh --prod --debug 场景为 true。 */
   debugExit = false;
-  /** hssh park 模式：本地 PTY 仍在运行但被挂起，SSH 子任务在 activeBackendId 上运行 */
+  /** liossh park 模式：本地 PTY 仍在运行但被挂起，SSH 子任务在 activeBackendId 上运行 */
   parked = false;
   /** park 期间的后端 pane ID（SSH 子任务）；null 表示走 this.id（本地 PTY 或直接 SSH） */
   activeBackendId: string | null = null;
@@ -201,27 +201,27 @@ export class Pane {
   onCtrlClick: ((path: string) => void) | null = null;
   /** Ctrl+拖拽终端中的文件/目录（拖到文件管理器下载） */
   onCtrlDragStart: ((path: string, e: DragEvent) => void) | null = null;
-  /** 内建 hssh 命令：仅本地终端触发，宿主据此按「点面板」路径打开连接 */
-  onHssh: ((spec: HsshSpec, pane: Pane) => void) | null = null;
-  /** 内建 hexit 命令：仅本地终端触发，宿主据此直接退出 HetuShell（跳过确认，仍保存会话） */
+  /** 内建 liossh 命令：仅本地终端触发，宿主据此按「点面板」路径打开连接 */
+  onLiossh: ((spec: LiosshSpec, pane: Pane) => void) | null = null;
+  /** 内建 lioexit 命令：仅本地终端触发，宿主据此直接退出 LiquidIO（跳过确认，仍保存会话） */
   onHexit: (() => void) | null = null;
-  /** 内建 himage 命令：仅本地终端触发，paths 为图片绝对路径数组 */
+  /** 内建 lioimage 命令：仅本地终端触发，paths 为图片绝对路径数组 */
   onHimage: ((paths: string[], withShell: boolean, pane: Pane) => void) | null = null;
-  /** 内建 hfile 命令：仅本地终端触发，打开文件管理器面板 */
+  /** 内建 liofile 命令：仅本地终端触发，打开文件管理器面板 */
   onHfile: ((spec: HfileSpec, pane: Pane) => void) | null = null;
-  /** 内建 hssh 控制面命令（listconn）：仅本地终端触发，宿主查合并视图并写响应文件 */
+  /** 内建 liossh 控制面命令（listconn）：仅本地终端触发，宿主查合并视图并写响应文件 */
   onHctl: ((spec: HctlSpec, pane: Pane) => void) | null = null;
   /** pane channel 关闭回调：exited=shell 自行退出；resumable=连接仍在、只需重开 channel */
   onClose: ((exited: boolean, resumable: boolean) => void) | null = null;
-  /** park 期间输入通路已失效（SSH 子 pane 已不存在）：本地 shell 正阻塞在 hssh 脚本的
+  /** park 期间输入通路已失效（SSH 子 pane 已不存在）：本地 shell 正阻塞在 liossh 脚本的
    *  read 上，键盘输入无处可去。宿主据此走与「SSH 退出」完全相同的 unpark 收尾，
    *  把控制权还给本地终端 —— 否则用户只能关标签页。 */
   onInputDead: (() => void) | null = null;
   /** 输入失效闩锁：只在「失效→恢复」的边沿触发一次回调，避免每个按键都触发收尾。 */
   private inputDead = false;
-  /** hssh 来源校验令牌：随本地 shell 注入 $HSSH_TOKEN，OSC 载荷须回带一致值才受理，
-   *  杜绝终端里被渲染的不可信内容伪造 hssh 序列诱导建连。每 pane 一枚随机值。 */
-  private readonly hsshToken = crypto.randomUUID();
+  /** liossh 来源校验令牌：随本地 shell 注入 $LIOSSH_TOKEN，OSC 载荷须回带一致值才受理，
+   *  杜绝终端里被渲染的不可信内容伪造 liossh 序列诱导建连。每 pane 一枚随机值。 */
+  private readonly liosshToken = crypto.randomUUID();
 
   /** shell 首次输出就绪 Promise（feed.ts 等待 shell ready 用）；每次 open() 重置 */
   private _readyResolve: (() => void) | null = null;
@@ -280,15 +280,15 @@ export class Pane {
     installImeGuard(this.element);
     void this.tryWebgl();
 
-    // hssh 内建命令（OSC 1729）：仅本地终端接受——安全上防止远程主机发同序列诱导客户端乱开连接。
+    // liossh 内建命令（OSC 1729）：仅本地终端接受——安全上防止远程主机发同序列诱导客户端乱开连接。
     // 稳定优先：任何解析/回调异常都吞掉，且始终返回 true 避免原始转义序列回显污染终端。
-    this.term.parser.registerOscHandler(HSSH_OSC, (data) => {
+    this.term.parser.registerOscHandler(LIOSSH_OSC, (data) => {
       try {
-        // 双重门控：① 仅本地终端；② 载荷令牌须与本 pane 注入的 $HSSH_TOKEN 一致。
+        // 双重门控：① 仅本地终端；② 载荷令牌须与本 pane 注入的 $LIOSSH_TOKEN 一致。
         // 不可信内容不知道该随机令牌 → 伪造序列一律被丢弃（失败关闭）。
         if (this.isLocal) {
-          const spec = parseHssh(data);
-          if (spec && spec.tok && spec.tok === this.hsshToken) this.onHssh?.(spec, this);
+          const spec = parseLiossh(data);
+          if (spec && spec.tok && spec.tok === this.liosshToken) this.onLiossh?.(spec, this);
         }
       } catch {
         /* 忽略：绝不因辅助命令影响终端本身 */
@@ -296,8 +296,8 @@ export class Pane {
       return true;
     });
 
-    // hexit 内建命令（OSC 1730）：仅本地终端接受，安全模型同 hssh。
-    this.term.parser.registerOscHandler(HEXIT_OSC, (data) => {
+    // lioexit 内建命令（OSC 1730）：仅本地终端接受，安全模型同 liossh。
+    this.term.parser.registerOscHandler(LIOEXIT_OSC, (data) => {
       try {
         if (this.isLocal) {
           const f: Record<string, string> = {};
@@ -306,7 +306,7 @@ export class Pane {
             if (i > 0) f[kv.slice(0, i)] = kv.slice(i + 1);
           }
           const tok = b64utf8(f.tok ?? "");
-          if (tok && tok === this.hsshToken) this.onHexit?.();
+          if (tok && tok === this.liosshToken) this.onHexit?.();
         }
       } catch {
         /* 忽略 */
@@ -314,8 +314,8 @@ export class Pane {
       return true;
     });
 
-    // himage 内建命令（OSC 1731）：仅本地终端接受，安全模型同 hssh。
-    this.term.parser.registerOscHandler(HIMAGE_OSC, (data) => {
+    // lioimage 内建命令（OSC 1731）：仅本地终端接受，安全模型同 liossh。
+    this.term.parser.registerOscHandler(LIOIMAGE_OSC, (data) => {
       try {
         if (this.isLocal) {
           const f: Record<string, string> = {};
@@ -324,7 +324,7 @@ export class Pane {
             if (i > 0) f[kv.slice(0, i)] = kv.slice(i + 1);
           }
           const tok = b64utf8(f.tok ?? "");
-          if (tok && tok === this.hsshToken) {
+          if (tok && tok === this.liosshToken) {
             const raw = b64utf8(f.paths ?? "");
             const paths = raw.split("\n").map((s) => s.trim()).filter(Boolean);
             if (paths.length > 0) this.onHimage?.(paths, (f.w ?? "0") === "1", this);
@@ -336,8 +336,8 @@ export class Pane {
       return true;
     });
 
-    // hfile 内建命令（OSC 1732）：仅本地终端接受，安全模型同 hssh。
-    this.term.parser.registerOscHandler(HFILE_OSC, (data) => {
+    // liofile 内建命令（OSC 1732）：仅本地终端接受，安全模型同 liossh。
+    this.term.parser.registerOscHandler(LIOFILE_OSC, (data) => {
       try {
         if (this.isLocal) {
           const f: Record<string, string> = {};
@@ -346,7 +346,7 @@ export class Pane {
             if (i > 0) f[kv.slice(0, i)] = kv.slice(i + 1);
           }
           const tok = b64utf8(f.tok ?? "");
-          if (tok && tok === this.hsshToken) {
+          if (tok && tok === this.liosshToken) {
             this.onHfile?.(
               {
                 withShell: (f.w ?? "0") === "1",
@@ -363,9 +363,9 @@ export class Pane {
       return true;
     });
 
-    // hssh 控制面（OSC 1734）：仅本地终端接受，安全模型同 hssh——令牌校验防伪造。
-    // 与 1729 分开的理由见 HCTL_OSC 注释：控制面不建连，只查询/处置既有连接。
-    this.term.parser.registerOscHandler(HCTL_OSC, (data) => {
+    // liossh 控制面（OSC 1734）：仅本地终端接受，安全模型同 liossh——令牌校验防伪造。
+    // 与 1729 分开的理由见 LIOCTL_OSC 注释：控制面不建连，只查询/处置既有连接。
+    this.term.parser.registerOscHandler(LIOCTL_OSC, (data) => {
       try {
         if (this.isLocal) {
           const f: Record<string, string> = {};
@@ -376,7 +376,7 @@ export class Pane {
           const tok = b64utf8(f.tok ?? "");
           const out = b64utf8(f.out ?? "");
           // out 是脚本预先 mktemp 的路径；后端 guard_out_path 再做权威校验（此处只挡空值）
-          if (tok && tok === this.hsshToken && out) {
+          if (tok && tok === this.liosshToken && out) {
             if (f.mode === "listconn") {
               this.onHctl?.({ mode: "listconn", out, json: f.json === "1" }, this);
             } else if (f.mode === "killconn") {
@@ -795,7 +795,7 @@ export class Pane {
       // 起始目录一次性消费：首开继承源终端 cwd，之后重开（切换连接等）回默认 home
       const startCwd = this.initialCwd;
       this.initialCwd = null;
-      await api.paneOpenLocal(this.id, this.term.cols, this.term.rows, startCwd, this.hsshToken, ch);
+      await api.paneOpenLocal(this.id, this.term.cols, this.term.rows, startCwd, this.liosshToken, ch);
       return;
     }
     // 每次（重）打开远端 shell 都是新进程：PID 变、cwd 回到 home，需重新捕获追踪
@@ -862,12 +862,12 @@ export class Pane {
   }
 
   /**
-   * hssh park 模式：保留本地 PTY（bash 阻塞在 read），用临时子 ID 开 SSH 子任务。
+   * liossh park 模式：保留本地 PTY（bash 阻塞在 read），用临时子 ID 开 SSH 子任务。
    * 所有 paneInput/paneResize 路由到 activeBackendId（子 ID），本地 PTY 静默保留。
    * SSH 退出后调 unparkFromSsh 恢复本地 shell。
    */
   async parkForSsh(connId: string): Promise<void> {
-    const sshPaneId = this.id + "__hssh";
+    const sshPaneId = this.id + "__liossh";
     this.activeBackendId = sshPaneId;
     this.parked = true;
     this.connId = connId;
@@ -899,11 +899,11 @@ export class Pane {
 
   /**
    * SSH 退出后恢复本地 shell：关闭 SSH 子任务，重置路由到本地 PTY，
-   * 发换行符解锁 hssh 脚本的 read → 脚本 exit → bash 输出 prompt。
+   * 发换行符解锁 liossh 脚本的 read → 脚本 exit → bash 输出 prompt。
    */
   async unparkFromSsh(): Promise<void> {
     // 守卫不能在「parked=true 但 activeBackendId 为空」时提前返回：那是不一致态
-    // （子 pane 已被后端移除），偏偏最需要收尾——本地 shell 还阻塞在 hssh 脚本的 read 上。
+    // （子 pane 已被后端移除），偏偏最需要收尾——本地 shell 还阻塞在 liossh 脚本的 read 上。
     // 此时若 no-op，用户键盘永久无效，只能关标签页。下面所有 await 均已 catch，
     // 空 id 只是多发一次无害的 paneClose，因此对不一致态也照常走完收尾。
     if (!this.activeBackendId && !this.parked) return;
@@ -919,7 +919,7 @@ export class Pane {
     this.statCache.clear();
     this.term.reset();
     this.resetInputDead(); // 回本地终端：闩锁必须清掉，否则下次 park 后真实的失效不再触发收尾
-    // 解锁 hssh 脚本的 read，bash 回到 prompt
+    // 解锁 liossh 脚本的 read，bash 回到 prompt
     void api.paneInput(this.id, b64encode("\n")).catch(() => {});
   }
 

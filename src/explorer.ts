@@ -10,9 +10,9 @@ import { formatSize, IMAGE_MIME, showImageViewer, showMenu, toast } from "./ui";
 import type { LocalEntry } from "./types";
 
 /** 拖拽数据的自定义 MIME（区分应用内拖拽与 OS 文件拖入） */
-export const DND_MIME = "application/x-hetushell-paths";
+export const DND_MIME = "application/x-liquidio-paths";
 /** 从终端/远程面板 Ctrl+拖拽远端文件 → 下载意图 */
-export const DL_MIME = "application/x-hetushell-download";
+export const DL_MIME = "application/x-liquidio-download";
 
 /** 面板渲染所需的最小条目形状（本地/远端条目均满足） */
 export interface FsEntry {
@@ -48,7 +48,7 @@ export function localBackend(): ExplorerBackend {
 }
 
 type ViewMode = "list" | "tiles";
-const VIEW_KEY = "hetushell-explorer-view";
+const VIEW_KEY = "liquidio-explorer-view";
 
 /** webview 可直接解码的图片格式（可右键预览查看）；tiff 等浏览器不识别的不提供 */
 export const VIEWABLE_IMG = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i;

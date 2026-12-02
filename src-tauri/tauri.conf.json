@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "HetuShell",
-  "version": "3.5.2",
-  "identifier": "dev.hetushell.app",
+  "productName": "LiquidIO",
+  "version": "0.0.1",
+  "identifier": "dev.liquidio.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "HetuShell",
+        "title": "LiquidIO",
         "width": 1280,
         "height": 820,
         "minWidth": 640,

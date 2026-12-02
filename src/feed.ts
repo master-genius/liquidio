@@ -6,8 +6,8 @@
  * - 通过 pane.readyPromise 探测 shell 就绪（首次输出 = prompt 已显示）
  * - exit $? 使 shell 以最后一条命令的退出码退出，PaneEvent::Exit 据此正确传递
  *
- * 与 hssh --exec/--file/--stdin/--exit 的协作链路：
- *   hssh 脚本 → 命令写入临时文件 → OSC 1729 携带路径 → 前端建连
+ * 与 liossh --exec/--file/--stdin/--exit 的协作链路：
+ *   liossh 脚本 → 命令写入临时文件 → OSC 1729 携带路径 → 前端建连
  *   → read_feed_file 读回内容 → feedPane 喂入 PTY → exit $? 保留退出码
  */
 
@@ -29,7 +29,7 @@ function waitForShellReady(pane: Pane, timeoutMs = 5000): Promise<void> {
  * 向已连接的 pane 喂入命令文本。
  *
  * @param pane      目标 pane（已通过 switchConnection 建立连接）
- * @param content   命令文本（\n 分隔，来自 hssh 临时文件）
+ * @param content   命令文本（\n 分隔，来自 liossh 临时文件）
  * @param exitAfter 为 true 时追加 `exit $?`，使 shell 以最后一条命令的退出码退出；
  *                  PaneEvent::Exit 携带正确退出码，终端显示 `[进程已退出，状态码 N]`，
  *                  随后 PaneEvent::Closed(exited=true) 触发 onClose 退回本地终端。

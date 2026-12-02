@@ -35,7 +35,7 @@ const CJK_FONTS = [
 
 // ---------- 关于弹窗 ----------
 
-const REPO_URL = "https://github.com/master-genius/hetu";
+const REPO_URL = "https://github.com/master-genius/liquidio";
 
 /** 标题栏「？」：软件简要信息（版本 / 开发者 / 许可证 / 仓库，仓库地址点击复制） */
 export function showAboutDialog(): void {
@@ -43,9 +43,9 @@ export function showAboutDialog(): void {
   overlay.className = "modal-overlay";
   overlay.innerHTML = `
     <div class="modal small about">
-      <h3>HetuShell · 河图</h3>
+      <h3>LiquidIO</h3>
       <div class="about-body">
-        <p class="about-desc">河图终端：终端 + AI/工具链的融合体验，原生支持自实现 SSH。</p>
+        <p class="about-desc">LiquidIO：终端 + AI/工具链的融合体验，原生支持自实现 SSH。</p>
         <div class="about-grid">
           <span>版本</span><b class="about-version">—</b>
           <span>开发者</span><b>BraveWang</b>
@@ -83,7 +83,7 @@ export function showAboutDialog(): void {
 
 // ---------- 连接对话框 ----------
 
-/** 打开连接窗时的预填意图（供 hssh 等场景复用）：选中已保存连接项，或临时主机。 */
+/** 打开连接窗时的预填意图（供 liossh 等场景复用）：选中已保存连接项，或临时主机。 */
 export type ConnPrefill =
   | { kind: "profile"; profile: Profile }
   | { kind: "adhoc"; host: string; user?: string; port?: number };
@@ -342,7 +342,7 @@ export function showConnectDialog(
     resetForm();
   });
 
-  // 预填（hssh 无密码时复用）：填好字段并聚焦密码/口令框，让用户直接输入后回车连接。
+  // 预填（liossh 无密码时复用）：填好字段并聚焦密码/口令框，让用户直接输入后回车连接。
   if (prefill?.kind === "profile") {
     fillForm(prefill.profile);
     // 若 profile 未存密码且主方式是密码 → 聚焦密码；否则若密钥 tab → 聚焦口令
@@ -1136,7 +1136,7 @@ function makeThemeCard(
   // 提示符 + 命令样例，用前景/绿/蓝色呈现，直观看出对比度
   preview.innerHTML =
     `<span style="color:${c.green ?? c.foreground}">➜</span> ` +
-    `<span style="color:${c.blue ?? c.foreground}">~/hetu</span> ` +
+    `<span style="color:${c.blue ?? c.foreground}">~/lio</span> ` +
     `<span style="color:${c.foreground}">ls</span>`;
 
   const chips = document.createElement("div");

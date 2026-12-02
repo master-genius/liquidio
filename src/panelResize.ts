@@ -32,7 +32,7 @@ function load(key: string): Ratios {
 }
 
 export function initPanelResize(panel: HTMLElement, side: Side): void {
-  const key = `hetushell-panel-${side}`;
+  const key = `liquidio-panel-${side}`;
   const ratios = load(key);
   // 定位基准（#content-wrap，position:relative）；退化时用 body 兜底
   const container = (): HTMLElement => (panel.offsetParent as HTMLElement) ?? document.body;

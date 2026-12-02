@@ -1,4 +1,4 @@
-/* HetuShell 全局样式：透明窗口 + 主题变量驱动
+/* LiquidIO 全局样式：透明窗口 + 主题变量驱动
  * 背景效果分两层，能力不同，不可混用（详见「覆盖层材质」段）：
  *   终端主体 —— 只有底色不透明度 + 磨砂颗粒（背后是窗口外桌面，采样不到）
  *   覆盖层   —— 可做真实模糊/玻璃（背后是应用自己绘制的终端内容）
@@ -220,7 +220,7 @@ body {
    overflow 取 visible/hidden 时圆角区逐像素差为 0（加它防不了"毛边"），
    而一旦写 overflow 就会盖掉 .modal{overflow:auto} —— 那是设置弹窗唯一的滚动机制。
    各浮层是否需要裁剪，由自己的规则决定。 */
-:is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .hfile-overlay) {
+:is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   background-color: var(--mat-tint);
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
@@ -234,9 +234,9 @@ body {
      各浮层是否需要裁剪，仍由自己的规则决定。 */
 }
 
-/* 液态玻璃：边缘光路 + 材料厚度（3.5.2 按 Apple 原始定义重做）。
+/* 液态玻璃：边缘光路 + 材料厚度（HetuShell 3.5.2 按 Apple 原始定义重做）。
  *
- * ⚠ 3.5.2 之前的实现有一处**模型性错误**，本次修正，改动理由记录在此以免回退：
+ * ⚠ HetuShell 3.5.2 之前的实现有一处**模型性错误**，本次修正，改动理由记录在此以免回退：
  *
  * 上一版把高光写成「1px 硬线 + 三档柔带」，暗色下 alpha 达 0.494，实测 1px
  * 亮度 173 而底色 19（9.1 倍，相邻 1 像素掉 110）。那不是玻璃，是**白色描边**
@@ -269,7 +269,7 @@ body {
  * 玻璃叠玻璃」的分层原则一致。
  */
 :root[data-overlay-mat="liquid"]
-  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .hfile-overlay) {
+  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   /* 刻意不设 background-image：光由下面的 inset 阴影画在边缘，不铺面。
      （曾在此写过 linear-gradient 面纱，已移除，理由见段首实测剖面。） */
 
@@ -301,7 +301,7 @@ body {
 
 /* 无材质：不要任何模糊残留，底色拉满保证可读 */
 :root[data-overlay-mat="none"]
-  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .hfile-overlay) {
+  :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -2039,20 +2039,20 @@ input[type="checkbox"] {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- himage 图片查看器（多图导航 + 最大化） ---------- */
+/* ---------- lioimage 图片查看器（多图导航 + 最大化） ---------- */
 
-.himage-viewer {
+.lioimage-viewer {
   width: 80vw;
   max-width: 80vw;
 }
 
-.himage-content {
+.lioimage-content {
   display: flex;
   flex: 1;
   min-height: 0;
 }
 
-.himage-thumbs {
+.lioimage-thumbs {
   width: 140px;
   flex: none;
   overflow-y: auto;
@@ -2064,15 +2064,15 @@ input[type="checkbox"] {
   gap: 6px;
 }
 
-.himage-thumbs[hidden] {
+.lioimage-thumbs[hidden] {
   display: none;
 }
 
-.himage-viewer .preview-body {
+.lioimage-viewer .preview-body {
   flex: 1;
 }
 
-.himage-thumb {
+.lioimage-thumb {
   width: 100%;
   height: 90px;
   flex-shrink: 0;
@@ -2086,22 +2086,22 @@ input[type="checkbox"] {
   transition: border-color 0.15s;
 }
 
-.himage-thumb:hover {
+.lioimage-thumb:hover {
   border-color: color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
-.himage-thumb.active {
+.lioimage-thumb.active {
   border-color: var(--accent);
 }
 
-.himage-thumb img {
+.lioimage-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.himage-thumb-placeholder {
+.lioimage-thumb-placeholder {
   font-size: 16px;
   opacity: 0.3;
 }
@@ -2112,12 +2112,12 @@ input[type="checkbox"] {
   line-height: 1.5;
 }
 
-.himage-viewer .preview-body {
+.lioimage-viewer .preview-body {
   height: 80vh;
   max-height: 80vh;
 }
 
-.himage-viewer.iv-maximized {
+.lioimage-viewer.iv-maximized {
   width: 100vw;
   max-width: 100vw;
   height: 100vh;
@@ -2127,18 +2127,18 @@ input[type="checkbox"] {
   overflow: hidden;
 }
 
-.himage-viewer.iv-maximized .preview-body {
+.lioimage-viewer.iv-maximized .preview-body {
   height: calc(100vh - 51px);
   max-height: none;
 }
 
-.himage-viewer.iv-anchored {
+.lioimage-viewer.iv-anchored {
   position: fixed;
   border-radius: var(--radius);
   z-index: 200;
 }
 
-.himage-viewer.iv-anchored .preview-body {
+.lioimage-viewer.iv-anchored .preview-body {
   height: auto;
   max-height: none;
   flex: 1;
@@ -2150,7 +2150,7 @@ input[type="checkbox"] {
   padding: 6px 10px;
 }
 .iv-compact .iv-tools .btn,
-.iv-compact .himage-left .btn {
+.iv-compact .lioimage-left .btn {
   padding: 2px 8px;
   font-size: 12px;
 }
@@ -2168,7 +2168,7 @@ input[type="checkbox"] {
   line-height: 1.5;
 }
 
-.himage-left {
+.lioimage-left {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2571,12 +2571,12 @@ input[type="checkbox"] {
 /* 亮色主题下覆盖层阴影更轻：交给 --mat-shadow 令牌，由 themes.ts 按明暗基调决定。
    （原先在此硬编码 box-shadow，会覆盖材质令牌，已移除） */
 
-/* ---------- hfile 浮动覆盖层（-w 模式，跟随终端分屏定位） ---------- */
+/* ---------- liofile 浮动覆盖层（-w 模式，跟随终端分屏定位） ---------- */
 
-.hfile-overlay {
+.liofile-overlay {
   position: fixed;
   z-index: 200;
-  /* 材质由覆盖层材质分组规则统一提供（hfile -w 浮动覆盖层同样属于弹出层） */
+  /* 材质由覆盖层材质分组规则统一提供（liofile -w 浮动覆盖层同样属于弹出层） */
   border: 1px solid var(--mat-rim);
   border-radius: var(--radius);
   overflow: hidden;

@@ -1,4 +1,4 @@
-/** HetuShell 前端入口：装配标签页、事件路由、上传下载、快捷键 */
+/** LiquidIO 前端入口：装配标签页、事件路由、上传下载、快捷键 */
 
 import "@xterm/xterm/css/xterm.css";
 import "./fonts.css";
@@ -9,7 +9,7 @@ import { availableMonitors, getCurrentWindow } from "@tauri-apps/api/window";
 import { api, events, b64encode } from "./ipc";
 import { loadSettings, getSettings, onSettingsChange, activeTheme, fontStack, computeMcr, sanitizeScrollback } from "./settings";
 import { TabManager, type Tab } from "./tabs";
-import { Pane, type HsshSpec, type HfileSpec, type HctlSpec } from "./pane";
+import { Pane, type LiosshSpec, type HfileSpec, type HctlSpec } from "./pane";
 import {
   DND_MIME,
   DL_MIME,
@@ -37,7 +37,7 @@ const PREVIEW_MAX_BYTES = 512 * 1024;
 
 async function bootstrap() {
   await loadSettings();
-  // 多实例 slot 分配：每个 hetushell 进程拿独立 slot，session 按 slot 分片持久化。
+  // 多实例 slot 分配：每个 liquidio 进程拿独立 slot，session 按 slot 分片持久化。
   // 失败不阻塞启动（退化为本进程不持久化，不影响其它实例）。
   await api.sessionAcquire().catch(() => {});
 
@@ -93,7 +93,7 @@ async function bootstrap() {
       return tabs.createTab(connId, params, order);
     } catch (err) {
       // 建 tab 失败必须把刚建立的连接断掉：否则后端留一条没人引用的连接，用户既看不见
-      // 也关不掉（连接面板按 connMeta 列，故元信息一起清）。与 hssh 1729 路径的
+      // 也关不掉（连接面板按 connMeta 列，故元信息一起清）。与 liossh 1729 路径的
       // catch → sshDisconnect 同构。
       connMeta.delete(connId);
       void api.sshDisconnect(connId).catch(() => {});
@@ -154,13 +154,13 @@ async function bootstrap() {
   });
 
   /**
-   * 内建 hssh 命令入口（仅本地终端经 OSC 触发）。就地替换当前 pane 的连接（与右键
+   * 内建 liossh 命令入口（仅本地终端经 OSC 触发）。就地替换当前 pane 的连接（与右键
    * 「切换连接」/连接图标弹窗同路径，走 switchPaneConnection，不新建标签页）：
    * - profile：密钥认证直连；密码认证不存密码 → 弹预填窗要密码。
    * - adhoc：给了密码/密钥则直连；都没给 → 弹预填窗询问。
    * 稳定优先：任何异常仅 toast，不影响既有终端；pane 已关闭则降级提示不做任何操作。
    */
-  const handleHssh = async (spec: HsshSpec, pane: Pane) => {
+  const handleLiossh = async (spec: LiosshSpec, pane: Pane) => {
     try {
       // -l/--list：读取已保存连接项，格式化输出到终端
       // 脚本 emit OSC 后阻塞在 read 等待信号，前端写完列表后发换行符解锁脚本，
@@ -183,13 +183,13 @@ async function bootstrap() {
           }
           pane.term.write(out);
         }
-        // 解锁 hssh 脚本的 read，PTY echo 的 \r\n 自然分隔列表和 prompt
+        // 解锁 liossh 脚本的 read，PTY echo 的 \r\n 自然分隔列表和 prompt
         void api.paneInput(pane.id, b64encode("\n")).catch(() => {});
         return;
       }
       const found = tabs.findPane(pane.id);
       if (!found) {
-        toast("hssh：当前终端已关闭", true);
+        toast("liossh：当前终端已关闭", true);
         void api.paneInput(pane.id, b64encode("\n")).catch(() => {});
         return;
       }
@@ -208,7 +208,7 @@ async function bootstrap() {
             tab.title = params.name;
             if (tab.layout.panes().length === 1) tab.connId = connId;
             tabs.setLabel(tab, params.name);
-            tab.pendingHssh = null;
+            tab.pendingLiossh = null;
             tabs.gcConnections([oldConn]);
             tabs.onLayoutChange?.();
           } else {
@@ -218,23 +218,23 @@ async function bootstrap() {
           void api.sshDisconnect(connId).catch(() => {});
           throw err;
         }
-        // hssh --debug：进程退出时在终端输出状态码提示
+        // liossh --debug：进程退出时在终端输出状态码提示
         pane.debugExit = !!spec.debug;
         // 自动化喂入：连接成功后读取临时文件，喂入命令到新 pane
         if (spec.feedPath) {
           try {
             const content = await api.readFeedFile(spec.feedPath);
             void feedPane(pane, content, spec.exitAfter).catch((e) =>
-              toast(`hssh：喂入命令失败: ${e}`, true),
+              toast(`liossh：喂入命令失败: ${e}`, true),
             );
           } catch (err) {
-            toast(`hssh：读取喂入文件失败: ${err}`, true);
+            toast(`liossh：读取喂入文件失败: ${err}`, true);
           }
         }
       };
       const onLocal = async () => {
         if (pane.isLocal) {
-          // hssh from local shell, 用户取消 → 解锁脚本 read
+          // liossh from local shell, 用户取消 → 解锁脚本 read
           void api.paneInput(pane.id, b64encode("\n")).catch(() => {});
         } else {
           await tabs.switchPaneConnection(tab, pane, "local", "本地终端");
@@ -245,7 +245,7 @@ async function bootstrap() {
         const profiles = await api.profilesList().catch(() => [] as Profile[]);
         const p = profiles.find((x) => x.name === spec.name);
         if (!p) {
-          toast(`hssh：未找到连接项「${spec.name}」`, true);
+          toast(`liossh：未找到连接项「${spec.name}」`, true);
           void api.paneInput(pane.id, b64encode("\n")).catch(() => {});
           return;
         }
@@ -279,7 +279,7 @@ async function bootstrap() {
       }
     } catch (err) {
       toast(String(err), true);
-      // 连接失败/取消：解锁 hssh 脚本的 read，让 bash 回到 prompt
+      // 连接失败/取消：解锁 liossh 脚本的 read，让 bash 回到 prompt
       // 仅在 pane 仍为 local（park 未进入或已退出）时发送
       if (pane.isLocal && !pane.parked) {
         void api.paneInput(pane.id, b64encode("\n")).catch(() => {});
@@ -307,7 +307,7 @@ async function bootstrap() {
     ]);
   };
 
-  // himage：在终端内弹出图片查看器（多图可切换、缩放/旋转/底色复用现有组件）
+  // lioimage：在终端内弹出图片查看器（多图可切换、缩放/旋转/底色复用现有组件）
   const handleHimage = (paths: string[], withShell: boolean, pane: Pane) => {
     const items = paths.map((p) => {
       const ext = p.split(".").pop()?.toLowerCase() ?? "png";
@@ -350,7 +350,7 @@ async function bootstrap() {
   };
 
   /**
-   * hssh 控制面（OSC 1734）。三种模式都**不建连、不 park**。
+   * liossh 控制面（OSC 1734）。三种模式都**不建连、不 park**。
    * 结果写进脚本预先 mktemp 的响应文件：**首行是退出码、第 2 行起是正文**（状态按位置传，
    * 不看正文内容），所以既不回发送换行解锁 read（stdin 被重定向时 read 立刻 EOF，会让
    * 脚本提前读到空文件），也不会把「首行恰好像错误标记」的正常 dump 正文误判成失败。
@@ -381,7 +381,7 @@ async function bootstrap() {
                 tabs.setLabel(tab, "本地终端");
               }
               if (tab.layout.panes().length === 1) tab.connId = "local";
-              tab.pendingHssh = null;
+              tab.pendingLiossh = null;
             } else {
               await tabs.switchPaneConnection(tab, p, "local", "本地终端");
             }
@@ -392,7 +392,7 @@ async function bootstrap() {
         // 发信号 / 发起回收都不等于终止完成（gcConnections 内部是 void tryDisconnect），
         // 所以确认过才写「已终止」；确认不到就如实写「仍在收尾」并以非零码退出。
         const gone = await waitGone(res.id);
-        await api.hsshReply(
+        await api.liosshReply(
           spec.out,
           `${gone ? "已终止" : "已请求终止，对端仍在收尾"} ${res.id.slice(0, 8)}（${what}）\n`,
           gone ? 0 : 1,
@@ -406,35 +406,35 @@ async function bootstrap() {
         const profiles = await api.profilesList().catch(() => [] as Profile[]);
         const p = profiles.find((x) => x.name === spec.name);
         if (!p) {
-          await api.hsshReply(spec.out, "hssh: 未找到该连接项\n", 1);
+          await api.liosshReply(spec.out, "liossh: 未找到该连接项\n", 1);
           return;
         }
         // 只挡「需要交互输入凭据」这一个子情形：新标签页里没人能应答弹窗，脚本会白等满 10s。
         // 免密项照常可用 —— 不是把 --new 整类禁用。
         if (p.auth === "password" ? !p.password : !(p.keyData || p.keyPath)) {
-          await api.hsshReply(spec.out, "hssh: 该连接项需要交互输入凭据，请去掉 --new 在当前终端建连\n", 1);
+          await api.liosshReply(spec.out, "liossh: 该连接项需要交互输入凭据，请去掉 --new 在当前终端建连\n", 1);
           return;
         }
         const tab = await connectAndOpenTab({ ...profileToParams(p), by: spec.by, originPane: pane.id }, p.id);
         // 回文只带机器生成的 id，不回显任何用户可控字符串（名称可能含 ESC）
-        await api.hsshReply(spec.out, `已在新标签页打开（id ${tab.connId.slice(0, 8)}）\n`, 0);
+        await api.liosshReply(spec.out, `已在新标签页打开（id ${tab.connId.slice(0, 8)}）\n`, 0);
         return;
       }
-      await api.hsshReply(spec.out, screenText(pane, spec.lines, spec.all), 0);
+      await api.liosshReply(spec.out, screenText(pane, spec.lines, spec.all), 0);
     } catch (err) {
       // 失败必须让脚本立刻脱困并拿到非零退出码：状态走旁路文件，与正文内容无关
-      toast(`hssh：${String(err)}`, true);
-      void api.hsshReply(spec.out, `hssh: ${String(err)}\n`, 1).catch(() => {});
+      toast(`liossh：${String(err)}`, true);
+      void api.liosshReply(spec.out, `liossh: ${String(err)}\n`, 1).catch(() => {});
     }
   };
 
-  // hfile：在终端内打开文件管理器面板
+  // liofile：在终端内打开文件管理器面板
   const handleHfile = async (spec: HfileSpec, pane: Pane) => {
     // -w 模式：浮动覆盖层（独立 DOM，非独占，ESC 关闭）
     if (spec.withShell) {
       const rect = pane.element.getBoundingClientRect();
       const overlay = document.createElement("div");
-      overlay.className = "hfile-overlay";
+      overlay.className = "liofile-overlay";
       overlay.style.left = `${rect.left}px`;
       overlay.style.top = `${rect.top}px`;
       overlay.style.width = `${rect.width}px`;
@@ -467,7 +467,7 @@ async function bootstrap() {
       const closeOverlay = () => {
         overlay.remove();
         window.removeEventListener("keydown", onEsc, true);
-        // hfile -r 自动创建的连接，关闭时若无 pane 在用则断开回收
+        // liofile -r 自动创建的连接，关闭时若无 pane 在用则断开回收
         if (connCreated && uploadConnId && tabs.panesByConn(uploadConnId).length === 0) {
           void api.sshDisconnect(uploadConnId).catch(() => {});
           connMeta.delete(uploadConnId);
@@ -625,28 +625,28 @@ async function bootstrap() {
     };
     // 终端聚焦时的按键先经全局快捷键分发（命中则不透传给 shell）
     pane.onAppKey = (e) => dispatchShortcut(e, pane);
-    // 内建 hssh 命令（仅本地终端，Pane 内已按 isLocal 门控）
-    pane.onHssh = (spec, p) => void handleHssh(spec, p);
-    // 内建 hexit 命令：跳过确认，保存会话后直接 destroy（会话下次启动恢复）
+    // 内建 liossh 命令（仅本地终端，Pane 内已按 isLocal 门控）
+    pane.onLiossh = (spec, p) => void handleLiossh(spec, p);
+    // 内建 lioexit 命令：跳过确认，保存会话后直接 destroy（会话下次启动恢复）
     pane.onHexit = () => void performHexit();
-    // 内建 himage 命令：弹出图片查看器
+    // 内建 lioimage 命令：弹出图片查看器
     pane.onHimage = (paths, withShell, p) => handleHimage(paths, withShell, p);
-    // 内建 hfile 命令：打开文件管理器面板
+    // 内建 liofile 命令：打开文件管理器面板
     pane.onHfile = (spec, p) => handleHfile(spec, p);
-    // hssh 控制面命令（listconn）：查合并视图并写响应文件
+    // liossh 控制面命令（listconn）：查合并视图并写响应文件
     pane.onHctl = (spec, p) => void handleHctl(spec, p);
     // pane channel 关闭：shell 正常退出→切回本地/关 pane；channel 被关但连接还在→原地重开；
     // 连接断开→保留等待重连（由 conn-state 事件驱动）。
     pane.onClose = (exited, resumable) => {
       if (exited) {
         if (pane.parked) {
-          // hssh park 模式：SSH 退出 → unpark 回到原 shell
+          // liossh park 模式：SSH 退出 → unpark 回到原 shell
           const oldConn = pane.connId;
           void pane.unparkFromSsh().then(() => {
             tab.title = "本地终端";
             if (tab.layout.panes().length === 1) tab.connId = "local";
             tabs.setLabel(tab, "本地终端");
-            tab.pendingHssh = null;
+            tab.pendingLiossh = null;
             tabs.gcConnections([oldConn]);
             tabs.onLayoutChange?.();
           }).catch(() => {});
@@ -668,7 +668,7 @@ async function bootstrap() {
       // 终端从此静默不动、无任何提示，用户唯一出路是关标签页。
       if (resumable) void resumeChannel(pane);
     };
-    // park 期间输入通路已失效（SSH 子 pane 不在了，本地 shell 阻塞在 hssh 脚本的 read 上）：
+    // park 期间输入通路已失效（SSH 子 pane 不在了，本地 shell 阻塞在 liossh 脚本的 read 上）：
     // 走与「SSH 退出」完全相同的 unpark 收尾，把控制权交还本地终端。
     // 不加这一步，键盘输入会被 paneInput 静默丢弃，用户唯一出路是关标签页。
     pane.onInputDead = () => {
@@ -677,7 +677,7 @@ async function bootstrap() {
       const oldConn = pane.connId;
       void pane.unparkFromSsh().then(() => {
         if (tab.layout.panes().length === 1) tab.connId = "local";
-        tab.pendingHssh = null;
+        tab.pendingLiossh = null;
         tabs.gcConnections([oldConn]);
         syncPaneTitle(tab, pane);
         tabs.onLayoutChange?.();
@@ -883,14 +883,14 @@ async function bootstrap() {
           if (pane.activeBackendId) {
             await pane.reopenParkedSsh();
           } else {
-            // parked 但没有子 pane = 状态已不一致（本地 PTY 仍阻塞在 hssh 脚本的 read 上）。
+            // parked 但没有子 pane = 状态已不一致（本地 PTY 仍阻塞在 liossh 脚本的 read 上）。
             // 此时绝不能走 pane.open()：那会在本地 pane id 上开 SSH channel，把本地 PTY 顶掉。
             // 直接 unpark，把控制权还给本地终端。tab 现场查（pane 可能已被换到别的 tab）。
             await pane.unparkFromSsh();
             const owner = tabs.findPane(pane.id)?.tab;
             if (owner) {
               if (owner.layout.panes().length === 1) owner.connId = "local";
-              owner.pendingHssh = null;
+              owner.pendingLiossh = null;
               syncPaneTitle(owner, pane);
             }
             tabs.onLayoutChange?.();
@@ -920,7 +920,7 @@ async function bootstrap() {
       if (pane.disposed) return;
       try {
         if (pane.parked) {
-          // parked 但没有子 pane = 状态已不一致（本地 PTY 仍阻塞在 hssh 脚本的 read 上）。
+          // parked 但没有子 pane = 状态已不一致（本地 PTY 仍阻塞在 liossh 脚本的 read 上）。
           // 绝不能落到 pane.open()：那会在本地 pane id 上开 SSH channel 把本地 PTY 顶掉。
           // 与 resumeChannel 同口径：直接 unpark，把控制权还给本地终端。
           if (pane.activeBackendId) {
@@ -930,7 +930,7 @@ async function bootstrap() {
             const owner = tabs.findPane(pane.id)?.tab;
             if (owner) {
               if (owner.layout.panes().length === 1) owner.connId = "local";
-              owner.pendingHssh = null;
+              owner.pendingLiossh = null;
               syncPaneTitle(owner, pane);
             }
             tabs.onLayoutChange?.();
@@ -1721,12 +1721,12 @@ async function bootstrap() {
     const profiles = await api.profilesList().catch(() => [] as Profile[]);
     const p = profiles.find((x) => x.name === name);
     if (!p) {
-      toast(`hfile：未找到连接项「${name}」`, true);
+      toast(`liofile：未找到连接项「${name}」`, true);
       return null;
     }
     const hasKey = !!(p.keyData || p.keyPath);
     if (!hasKey && !p.password) {
-      toast(`hfile：连接「${name}」缺少凭据，请先通过 hssh 连接`, true);
+      toast(`liofile：连接「${name}」缺少凭据，请先通过 liossh 连接`, true);
       return null;
     }
     try {
@@ -1735,14 +1735,14 @@ async function bootstrap() {
       recordConn(connId, params, p.id);
       return { connId, created: true };
     } catch (err) {
-      toast(`hfile：连接「${name}」失败：${err}`, true);
+      toast(`liofile：连接「${name}」失败：${err}`, true);
       return null;
     }
   };
 
   /** revealDir=true（用户显式点击打开）时，定位到聚焦终端的实时 cwd；
    *  被动同步（切焦点/切标签）不打断用户正在浏览的目录。
-   *  overrideConnId 由 hfile -r 传入，跳过 focusedConnId 直接指定连接 */
+   *  overrideConnId 由 liofile -r 传入，跳过 focusedConnId 直接指定连接 */
   const syncRemotePanel = (revealDir = false, overrideConnId?: string) => {
     const tab = tabs.active;
     const connId = overrideConnId ?? focusedConnId();
@@ -1834,30 +1834,30 @@ async function bootstrap() {
       b: await snapLayout(n.b),
     };
   };
-  /** hssh 自动恢复连续失败上限：超过此值视为连接项已失效，放弃重试 */
-  const HSSH_MAX_RETRIES = 12;
+  /** liossh 自动恢复连续失败上限：超过此值视为连接项已失效，放弃重试 */
+  const LIOSSH_MAX_RETRIES = 12;
   const snapshotSession = async (): Promise<void> => {
     // 未开启「记住最后的会话」时不写盘：既避免无谓写入，也不覆盖上次保存的会话
     if (restoring || !getSettings().restoreSession) return;
     const snap = await Promise.all(tabs.tabs.map(async (tab) => {
       const first = tab.layout.panes()[0];
       const pane = first;
-      // park 模式：本质是本地终端 + hssh 进入的连接，存为 local + hsshProfile
+      // park 模式：本质是本地终端 + liossh 进入的连接，存为 local + liosshProfile
       if (pane?.parked) {
         const info = first ? connMeta.get(first.connId) : undefined;
         const layout = tab.layout.root.type === "split" ? await snapLayout(tab.layout.root) : undefined;
         const cwd = await api.localCwd(pane.id).catch(() => null);
-        return { local: true, name: "本地终端", layout, cwd, hsshProfile: info?.profileId ?? null };
+        return { local: true, name: "本地终端", layout, cwd, liosshProfile: info?.profileId ?? null };
       }
-      // hssh 恢复失败但未超阈值：保留 profileId 供下次启动重试，递增 retries
-      if (tab.pendingHssh && tab.pendingHssh.retries < HSSH_MAX_RETRIES) {
+      // liossh 恢复失败但未超阈值：保留 profileId 供下次启动重试，递增 retries
+      if (tab.pendingLiossh && tab.pendingLiossh.retries < LIOSSH_MAX_RETRIES) {
         const info = first ? connMeta.get(first.connId) : undefined;
         const layout = tab.layout.root.type === "split" ? await snapLayout(tab.layout.root) : undefined;
         const cwd = (!info || info.local) ? await first?.resolveLocalCwd() : null;
         return {
           local: true, name: info?.name ?? "本地终端", layout, cwd,
-          hsshProfile: tab.pendingHssh.profileId,
-          hsshRetries: tab.pendingHssh.retries,
+          liosshProfile: tab.pendingLiossh.profileId,
+          liosshRetries: tab.pendingLiossh.retries,
         };
       }
       const info = first ? connMeta.get(first.connId) : undefined;
@@ -1898,8 +1898,8 @@ async function bootstrap() {
     closing = true;
     const busy = tabs.tabs.some((t) => tabs.hasBusyPane(t));
     const ok = await confirmDialog(
-      "退出 HetuShell",
-      busy ? "有标签页中可能有程序正在运行，确定退出吗？" : "确定要退出 HetuShell 吗？",
+      "退出 LiquidIO",
+      busy ? "有标签页中可能有程序正在运行，确定退出吗？" : "确定要退出 LiquidIO 吗？",
     );
     if (!ok) { closing = false; return; } // 用户取消，窗口保持
     // flush 待保存的 session：取消 debounce 定时器，立即写一次并等其落盘
@@ -1913,7 +1913,7 @@ async function bootstrap() {
     await win.destroy().catch(() => { closing = false; });
   };
 
-  // hexit：跳过确认，保存会话后直接 destroy（会话下次启动恢复）。
+  // lioexit：跳过确认，保存会话后直接 destroy（会话下次启动恢复）。
   // 复用 closing flag 防重入——若 performClose 已在进行中则不再触发。
   const performHexit = async (): Promise<void> => {
     if (closing) return;
@@ -2178,7 +2178,7 @@ async function bootstrap() {
   const dispatchShortcut = (e: KeyboardEvent, pane?: Pane): boolean => {
     // 去重：同一 KeyboardEvent 可能既经 pane.onAppKey（终端聚焦）又冒泡到 window 兜底，
     // 两条路径共享同一事件对象，打标记确保一次按键只执行一次动作（修复分屏被创建两次）。
-    if ((e as { __hetuHandled?: boolean }).__hetuHandled) return false;
+    if ((e as { __lioHandled?: boolean }).__lioHandled) return false;
     // 忽略操作系统按键自动重复：一次长按不应连开多个标签页/多次切分/多次切换
     // （修复「快捷键容易连续出现 2 个标签页」——按住 Ctrl+Shift+T 稍久即触发多次 keydown）
     if (e.repeat) return false;
@@ -2186,7 +2186,7 @@ async function bootstrap() {
     if (document.querySelector(".modal-overlay")) return false;
     const action = matchAction(e, resolveBindings(getSettings().keybindings));
     if (!action) return false;
-    (e as { __hetuHandled?: boolean }).__hetuHandled = true;
+    (e as { __lioHandled?: boolean }).__lioHandled = true;
     e.preventDefault();
     runAction(action, pane);
     return true;
@@ -2336,18 +2336,18 @@ async function bootstrap() {
       if (st.local) {
         pending.push(openLocalTab(order, st.cwd ?? null).then(async (tab) => {
           await applySessionLayout(tab, st.layout);
-          // hssh park 模式恢复：本地终端就绪后自动重连 SSH
-          if (st.hsshProfile) {
-            // 超过失败上限：放弃重试，清除 hssh 记录
-            const retries = st.hsshRetries ?? 0;
-            if (retries >= HSSH_MAX_RETRIES) {
-              toast(`hssh 连接「${st.hsshProfile}」连续 ${retries} 次恢复失败，已放弃`, true);
+          // liossh park 模式恢复：本地终端就绪后自动重连 SSH
+          if (st.liosshProfile) {
+            // 超过失败上限：放弃重试，清除 liossh 记录
+            const retries = st.liosshRetries ?? 0;
+            if (retries >= LIOSSH_MAX_RETRIES) {
+              toast(`liossh 连接「${st.liosshProfile}」连续 ${retries} 次恢复失败，已放弃`, true);
               return;
             }
             let connId: string | null = null;
             try {
               const hProfiles = await api.profilesList().catch(() => [] as Profile[]);
-              const hp = hProfiles.find((x) => x.id === st.hsshProfile);
+              const hp = hProfiles.find((x) => x.id === st.liosshProfile);
               if (!hp || (!(hp.keyData || hp.keyPath) && !hp.password)) return;
               const pane = tab.layout.panes()[0];
               if (!pane || pane.disposed || !pane.isLocal) return;
@@ -2362,14 +2362,14 @@ async function bootstrap() {
               if (tab.layout.panes().length === 1) tab.connId = connId;
               tabs.setLabel(tab, hp.name);
               tabs.onLayoutChange?.();
-              // 恢复成功：清除 pendingHssh（snapshotSession 写盘时不再带 retries）
-              tab.pendingHssh = null;
+              // 恢复成功：清除 pendingLiossh（snapshotSession 写盘时不再带 retries）
+              tab.pendingLiossh = null;
             } catch (err) {
               // parkForSsh 失败时 SSH 连接已建立但无 pane 引用，需断开防泄漏
               if (connId) void api.sshDisconnect(connId).catch(() => {});
               // 恢复失败：暂存 profileId + 递增 retries，snapshotSession 会保留到 session
-              tab.pendingHssh = { profileId: st.hsshProfile, retries: retries + 1 };
-              toast(`恢复 hssh 连接「${st.hsshProfile}」失败（第 ${retries + 1} 次）: ${err}`, true);
+              tab.pendingLiossh = { profileId: st.liosshProfile, retries: retries + 1 };
+              toast(`恢复 liossh 连接「${st.liosshProfile}」失败（第 ${retries + 1} 次）: ${err}`, true);
             }
           }
         }));

@@ -1,7 +1,7 @@
-//! hsshx 活跃连接租约：跨进程可见的「谁还活着」登记表。
+//! liosshx 活跃连接租约：跨进程可见的「谁还活着」登记表。
 //!
-//! 为什么需要：hsshx 是独立二进制，它的连接不进 Tauri 进程的 AppState.conns，
-//! GUI 侧完全看不见 → `hssh listconn` 只能看到半个宇宙，也杀不到 CLI 那半边。
+//! 为什么需要：liosshx 是独立二进制，它的连接不进 Tauri 进程的 AppState.conns，
+//! GUI 侧完全看不见 → `liossh listconn` 只能看到半个宇宙，也杀不到 CLI 那半边。
 //!
 //! 存活判定复用 `slot.rs` 已验证的同一条内核语义：租约持有 `<id>.lock` 的 flock 到进程
 //! 退出，崩溃/`kill -9` 由内核自动释放，因此不需要心跳、也不会残留脏账。
@@ -24,7 +24,7 @@ pub struct Lease {
     pub id: String,
     /// 持有进程 pid。终止 CLI 连接即对该 pid 发信号
     pub pid: u32,
-    /// "gui" | "interactive" | "exec"（仅 `hsshx --track`）| "get" | "put" | "cp"
+    /// "gui" | "interactive" | "exec"（仅 `liosshx --track`）| "get" | "put" | "cp"
     pub kind: String,
     pub profile: String,
     pub host: String,
@@ -34,7 +34,7 @@ pub struct Lease {
     /// 发起方标记（`--by`）。None = 人在终端手敲
     #[serde(default)]
     pub by: Option<String>,
-    /// 持有这条租约的进程所在 pane（来自注入的 `$HSSH_PANE`）。
+    /// 持有这条租约的进程所在 pane（来自注入的 `$LIOSSH_PANE`）。
     /// 「本 pane 发起 → 免确认直杀」这条判据要用它；`serde(default)` 让 3.3.3 写下的
     /// 旧租约（无此字段）照样能读出来，只是退化成「必须 --by + --force」。
     #[serde(default)]
@@ -82,7 +82,7 @@ pub struct KillCtx<'a> {
 ///
 /// 规则（开发者拍板）两条，顺序即优先级：
 /// ① **本 pane 的** → 直接可终止，不需要任何确认。「本 pane」取两种归属之一：
-///    - 目标记录的发起 pane 就是请求方（hssh 在该 pane 发起，park 后仍成立）；
+///    - 目标记录的发起 pane 就是请求方（liossh 在该 pane 发起，park 后仍成立）；
 ///    - 该连接当前正挂在这个 pane 里（面板点击建的连接没有发起 pane，靠这条认领）。
 /// ② 其余一律 `--force` **且** `--by` 与目标记录的标记一致——`--by` 省略即按「user」比对，
 ///    所以单给 `--force` 就能收到用户发起的连接，收 AI/脚本的则要连标记一起给。
@@ -113,7 +113,7 @@ pub fn kill_hint(by: &Option<String>) -> String {
 
 /// 对 CLI 持有者发 SIGINT —— 等价于用户在它终端里按 Ctrl-C。
 ///
-/// 为什么用 SIGINT 而非 SIGTERM：hsshx 的传输只在 SIGINT 上走 `watch_cancel` → 块边界退出
+/// 为什么用 SIGINT 而非 SIGTERM：liosshx 的传输只在 SIGINT 上走 `watch_cancel` → 块边界退出
 /// → 删远端半成品 → 回滚未存在的目录树（退出码 130）。SIGTERM 没装处理器，会直接终止进程、
 /// 把半成品留在远端。**绝不能用 SIGKILL**：那会跳过租约文件的自我清理（只能等下次 scan 回收）。
 #[cfg(unix)]
@@ -141,14 +141,14 @@ pub fn signal_int(pid: u32) -> Result<()> {
 #[cfg(not(unix))]
 pub fn signal_int(pid: u32) -> Result<()> {
     Err(Error::msg(format!(
-        "本平台无法向 hsshx 进程 {pid} 发信号（killconn 终止 CLI 连接依赖 POSIX 信号，仅 Unix 可用）"
+        "本平台无法向 liosshx 进程 {pid} 发信号（killconn 终止 CLI 连接依赖 POSIX 信号，仅 Unix 可用）"
     )))
 }
 
 /// detail 的净化：控制字符一律替换为 U+25A1 并限长 200 字符。
 ///
-/// 这不是装饰性校验：detail 会被 `hssh listconn` 原样 cat 到宿主终端，而它可以来自
-/// `hsshx web --get "$(printf 'a\033[2J')"` 这样的路径——不去控制字符就是转义序列注入入口。
+/// 这不是装饰性校验：detail 会被 `liossh listconn` 原样 cat 到宿主终端，而它可以来自
+/// `liosshx web --get "$(printf 'a\033[2J')"` 这样的路径——不去控制字符就是转义序列注入入口。
 pub fn sanitize(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(200));
     for ch in raw.chars() {
@@ -283,7 +283,7 @@ pub fn scan_in(dir: &Path) -> Result<Vec<Lease>> {
     let mut out = Vec::new();
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
-            // 目录不存在 = 从来没人跑过 hsshx，空视图即可，不是错误
+            // 目录不存在 = 从来没人跑过 liosshx，空视图即可，不是错误
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(Error::msg(format!("读取租约目录失败: {e}"))),
     };
@@ -435,7 +435,7 @@ mod tests {
     /// 每个用例独占一份目录：cargo test 并行执行，共用目录会让 A 用例的回收
     /// 撞上 B 用例的登记，flaky 且假阳。
     fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("hssh-lease-test-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("liossh-lease-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -657,7 +657,7 @@ mod tests {
 
     #[test]
     fn empty_dir_scan_is_ok_not_error() {
-        let dir = std::env::temp_dir().join("hssh-lease-test-absent-does-not-exist");
+        let dir = std::env::temp_dir().join("liossh-lease-test-absent-does-not-exist");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(scan_in(&dir).unwrap().is_empty(), "目录不存在应为空视图");
     }

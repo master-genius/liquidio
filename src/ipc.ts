@@ -36,7 +36,7 @@ export const api = {
    *  返回行数；路径校验与写入全在后端（webview 无 fs 权限，也不该有）。 */
   connsReport: (out: string, reqPane: string, json: boolean) =>
     invoke<number>("conns_report", { out, reqPane, json }),
-  /** killconn 授权判定。kind="cli" 时后端已对 hsshx 进程发 SIGINT；kind="gui" 时后端
+  /** killconn 授权判定。kind="cli" 时后端已对 liosshx 进程发 SIGINT；kind="gui" 时后端
    *  只判授权、不动手，必须由前端走既有断开链收尾（后端单断会让 pane 永久停在等待重连）。
    *  id 是后端解析后的完整 id（用户可给 listconn 表里的 8 位短 id）。
    *  claim/force 是命令行给的确认位（claim 空串按 user 归一），判定全在 lease::kill_allowed。 */
@@ -45,8 +45,8 @@ export const api = {
   /** 控制面唯一的文本写入口（killconn 结果与 dump 文本共用）；路径白名单在后端。
    *  code 作为响应文件的**首行**传给脚本当退出码——状态按位置走、不看正文内容，
    *  否则 dump 导出的屏幕文本若首行像错误标记就会被误判成失败。 */
-  hsshReply: (out: string, text: string, code: number) =>
-    invoke<void>("hssh_reply", { out, text, code }),
+  liosshReply: (out: string, text: string, code: number) =>
+    invoke<void>("liossh_reply", { out, text, code }),
   /** 连接是否仍存活（killconn 收尾确认用）：GUI 查本进程连接表、CLI 查租约锁，两宇宙同一判据 */
   connAlive: (connId: string) => invoke<boolean>("conn_alive", { connId }),
   /** 查询连接是否有进行中的传输（gcConnections 判断是否可安全断开） */
@@ -54,8 +54,8 @@ export const api = {
 
   paneOpen: (connId: string, paneId: string, cols: number, rows: number, onEvent: Channel<PaneEvent>) =>
     invoke<void>("pane_open", { connId, paneId, cols, rows, onEvent }),
-  paneOpenLocal: (paneId: string, cols: number, rows: number, cwd: string | null, hsshToken: string, onEvent: Channel<PaneEvent>) =>
-    invoke<void>("pane_open_local", { paneId, cols, rows, cwd: cwd ?? null, hsshToken, onEvent }),
+  paneOpenLocal: (paneId: string, cols: number, rows: number, cwd: string | null, liosshToken: string, onEvent: Channel<PaneEvent>) =>
+    invoke<void>("pane_open_local", { paneId, cols, rows, cwd: cwd ?? null, liosshToken, onEvent }),
   paneInput: (paneId: string, data: string) => invoke<void>("pane_input", { paneId, data }),
   paneResize: (paneId: string, cols: number, rows: number) =>
     invoke<void>("pane_resize", { paneId, cols, rows }),
@@ -92,7 +92,7 @@ export const api = {
   localTabInfo: (paneId: string) =>
     invoke<{ cwd: string; process: string }>("local_tab_info", { paneId }),
   readKeyFile: (path: string) => invoke<string>("read_key_file", { path }),
-  /** 读取 hssh 自动化喂入临时文件（读完即删） */
+  /** 读取 liossh 自动化喂入临时文件（读完即删） */
   readFeedFile: (path: string) => invoke<string>("read_feed_file", { path }),
   /** 用系统默认浏览器打开外部 http/https 链接 */
   openExternal: (url: string) => invoke<void>("open_external", { url }),

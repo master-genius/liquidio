@@ -110,10 +110,10 @@ export interface SessionTab {
   layout?: SessionLayout | null;
   /** 本地终端首个 pane 的起始工作目录（OSC7 上报），恢复时传给 shell 启动 */
   cwd?: string | null;
-  /** hssh park 模式的连接项 ID：本地终端 + hssh 进入的 SSH 连接，恢复时自动重连 */
-  hsshProfile?: string | null;
-  /** hssh 自动恢复连续失败次数；成功连接后归零，超过 12 次则放弃 */
-  hsshRetries?: number | null;
+  /** liossh park 模式的连接项 ID：本地终端 + liossh 进入的 SSH 连接，恢复时自动重连 */
+  liosshProfile?: string | null;
+  /** liossh 自动恢复连续失败次数；成功连接后归零，超过 12 次则放弃 */
+  liosshRetries?: number | null;
 }
 
 export interface ConnParams {
@@ -128,9 +128,9 @@ export interface ConnParams {
   passphrase?: string;
   keepalive?: number;
   timeout?: number;
-  /** 发起方标记（hssh/hsshx 的 --by）：缺省即 user 发起，供 listconn 区分归属 */
+  /** 发起方标记（liossh/liosshx 的 --by）：缺省即 user 发起，供 listconn 区分归属 */
   by?: string;
-  /** 发起该连接的本地 pane id（仅 hssh 路径有值），killconn 授权判据之一 */
+  /** 发起该连接的本地 pane id（仅 liossh 路径有值），killconn 授权判据之一 */
   originPane?: string;
 }
 

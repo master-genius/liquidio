@@ -1,4 +1,4 @@
-//! hsshx 专用文件搬运（--get / --put / --cp）。
+//! liosshx 专用文件搬运（--get / --put / --cp）。
 //!
 //! 为什么不与 `super::sftp` 共用传输入口：`download`/`upload`/`copy_remote` 的签名要求
 //! `&AppHandle`（进度经 `transfer-progress` 事件广播给前端），独立 bin 没有 tauri 运行时，
@@ -79,8 +79,8 @@ fn transfer_tag() -> String {
 
 // ---------- 进度输出 ----------
 
-/// 进度输出器：**只写诊断通道**（默认 stderr；hsshx `--machine` 时为调用方打开的 fd 3）。
-/// stdout 纯净是 hsshx 面向脚本/AI 的既有契约
+/// 进度输出器：**只写诊断通道**（默认 stderr；liosshx `--machine` 时为调用方打开的 fd 3）。
+/// stdout 纯净是 liosshx 面向脚本/AI 的既有契约
 /// （exec 模式下 stdout 是远程命令的输出，混入进度会让调用方无法解析）。
 ///
 /// TTY 下整个任务只占一行：`desc` 与字节数/百分比/速率一起原地重绘，任务结束才换行——
@@ -727,7 +727,7 @@ pub fn dir_prefixes(dir: &str) -> Vec<String> {
 }
 
 /// 逐级创建远端目录（`--put -p` 的语义）。刻意不并入 [`put`]：`put` 有 14 处调用点
-/// （含 tests/xfer_e2e.rs 的 13 处），加参数属侵入既有签名；本函数由 hsshx 在 put **之前**
+/// （含 tests/xfer_e2e.rs 的 13 处），加参数属侵入既有签名；本函数由 liosshx 在 put **之前**
 /// 按需调用，不带 `-p` 时一次都不执行，原有正常路径逐字节不变。
 ///
 /// 成本：先探整条路径，已存在即返回（常态只 1 个 RTT）；确认缺失才从最短前缀逐级探+建。
@@ -1242,7 +1242,7 @@ mod tests {
     /// local_is_dir 对不存在的路径必须返回 false（不能把「不存在」误判成「是文件」）。
     #[test]
     fn local_is_dir_handles_absent_path() {
-        assert!(!local_is_dir("/nonexistent-path-for-hsshx-test"));
+        assert!(!local_is_dir("/nonexistent-path-for-liosshx-test"));
         assert!(local_is_dir(env!("CARGO_MANIFEST_DIR")));
     }
 

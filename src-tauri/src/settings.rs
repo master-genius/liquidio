@@ -277,18 +277,18 @@ pub struct SessionTab {
     /// 本地终端首个 pane 的起始工作目录，恢复时传给 shell 启动
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// hssh park 模式的连接项 ID：本地终端 + hssh 进入的 SSH 连接，恢复时自动重连
+    /// liossh park 模式的连接项 ID：本地终端 + liossh 进入的 SSH 连接，恢复时自动重连
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hssh_profile: Option<String>,
-    /// hssh 自动恢复连续失败次数；成功连接后归零，超过阈值（12）则放弃重试
+    pub liossh_profile: Option<String>,
+    /// liossh 自动恢复连续失败次数；成功连接后归零，超过阈值（12）则放弃重试
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hssh_retries: Option<u32>,
+    pub liossh_retries: Option<u32>,
 }
 
 pub(crate) fn config_dir() -> Result<PathBuf> {
     let dir = dirs::config_dir()
         .ok_or_else(|| Error::msg("无法定位系统配置目录"))?
-        .join("hetushell");
+        .join("liquidio");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -316,11 +316,11 @@ pub fn known_hosts_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("known_hosts.json"))
 }
 
-/// hsshx 活跃连接的租约目录（跨进程可见）。
+/// liosshx 活跃连接的租约目录（跨进程可见）。
 ///
-/// 为什么需要：hsshx 是独立二进制，它的连接不进 Tauri 进程的 AppState.conns，GUI 侧
-/// 看不见，也就无法被 `hssh listconn` 列出或被终止。此目录把「GUI 连接」与「CLI 连接」
-/// 两个宇宙拼成一张视图。pub 是因为 hsshx bin 只能通过库 crate 访问路径。
+/// 为什么需要：liosshx 是独立二进制，它的连接不进 Tauri 进程的 AppState.conns，GUI 侧
+/// 看不见，也就无法被 `liossh listconn` 列出或被终止。此目录把「GUI 连接」与「CLI 连接」
+/// 两个宇宙拼成一张视图。pub 是因为 liosshx bin 只能通过库 crate 访问路径。
 pub fn conns_dir() -> Result<PathBuf> {
     let dir = config_dir()?.join("conns");
     std::fs::create_dir_all(&dir)?;
@@ -334,7 +334,7 @@ pub fn conns_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 随应用注入本地 shell 的辅助命令目录（config/hetushell/bin），如 hssh。
+/// 随应用注入本地 shell 的辅助命令目录（config/liquidio/bin），如 liossh。
 /// 仅本地终端会把它追加到 PATH 末尾；远程连接不注入。目录置 0700，避免他人写入植入可执行。
 pub fn bin_dir() -> Result<PathBuf> {
     let dir = config_dir()?.join("bin");
@@ -686,8 +686,8 @@ mod tests {
     /// 故模块内其余用例一律是纯函数/serde，不读配置目录。
     #[test]
     fn legacy_file_migrates_and_persists() {
-        let tmp = std::env::temp_dir().join(format!("hetu-mig-{}", std::process::id()));
-        let dir = tmp.join("hetushell");
+        let tmp = std::env::temp_dir().join(format!("lio-mig-{}", std::process::id()));
+        let dir = tmp.join("liquidio");
         std::fs::create_dir_all(&dir).expect("建临时配置目录");
         let path = dir.join("settings.json");
         std::fs::write(&path, r#"{"opacity":0.83,"blur":true,"blurAmount":82.0,

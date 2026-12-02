@@ -1,17 +1,17 @@
-//! hsshx — HetuShell SSH exec + 文件传输 CLI
-//! 复用 hetushell_lib 的 SSH/SFTP 栈，按 profiles.json 连接项执行远程命令与文件搬运。
+//! liosshx — LiquidIO SSH exec + 文件传输 CLI
+//! 复用 liquidio_lib 的 SSH/SFTP 栈，按 profiles.json 连接项执行远程命令与文件搬运。
 //!
 //! 命令类（三种）：
-//! - exec 模式：hsshx <连接项> <命令...>  → 执行命令，纯净输出，退出码跟随远程命令
-//! - file 模式：hsshx <连接项> -f <文件> → 从文件读取命令执行
-//! - 交互模式：hsshx <连接项>            → 进入远程 shell，退出即回本地 shell
+//! - exec 模式：liosshx <连接项> <命令...>  → 执行命令，纯净输出，退出码跟随远程命令
+//! - file 模式：liosshx <连接项> -f <文件> → 从文件读取命令执行
+//! - 交互模式：liosshx <连接项>            → 进入远程 shell，退出即回本地 shell
 //!
 //! 文件类（五种，搬运循环见 ssh::xfer）：
-//! - hsshx <连接项> --get <远端> [本地]      下载文件或目录
-//! - hsshx <连接项> --put <本地> <远端目录>  上传文件或目录
-//! - hsshx <连接项> --cp <远端源> <目标>     远端复制（目标带「连接项:」则跨机）
-//! - hsshx <连接项> --ls [远端目录]          列远端目录
-//! - hsshx <连接项> --stat <远端路径>        远端元数据 JSON
+//! - liosshx <连接项> --get <远端> [本地]      下载文件或目录
+//! - liosshx <连接项> --put <本地> <远端目录>  上传文件或目录
+//! - liosshx <连接项> --cp <远端源> <目标>     远端复制（目标带「连接项:」则跨机）
+//! - liosshx <连接项> --ls [远端目录]          列远端目录
+//! - liosshx <连接项> --stat <远端路径>        远端元数据 JSON
 //!
 //! stdin 管道有数据时自动读取为命令（exec 模式），与无命令+终端场景区分。
 //! stdout 只放结果数据，进度与错误一律走 stderr——脚本可用 2>/dev/null 静音。
@@ -24,13 +24,13 @@ use russh::{ChannelMsg, Disconnect};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use hetushell_lib::error::Error;
-use hetushell_lib::settings::{load_profiles, Profile};
-use hetushell_lib::ssh::conn::{establish, valid_tag, ConnParams, Connection};
-use hetushell_lib::ssh::lease::{self, Holder};
-use hetushell_lib::ssh::sftp;
-use hetushell_lib::ssh::xfer::{self, Cancel};
-use hetushell_lib::{diag, dprintln};
+use liquidio_lib::error::Error;
+use liquidio_lib::settings::{load_profiles, Profile};
+use liquidio_lib::ssh::conn::{establish, valid_tag, ConnParams, Connection};
+use liquidio_lib::ssh::lease::{self, Holder};
+use liquidio_lib::ssh::sftp;
+use liquidio_lib::ssh::xfer::{self, Cancel};
+use liquidio_lib::{diag, dprintln};
 
 /// 同步入口：唯一的作用是在**任何异步运行时建立之前**固化 fd 3 的可用状态。
 /// `#[tokio::main]` 展开后会先建运行时再跑函数体，而运行时会占用低位 fd——
@@ -57,9 +57,9 @@ async fn real_main() -> ExitCode {
     }
 
     // 免连接的本地子命令：只读本地数据，不开 SSH、不建连。
-    // `list` 与 hssh 同一分派（裸词子命令 + `-l`/`--list` 两种写法等价）：判据只看 args[1]，
+    // `list` 与 liossh 同一分派（裸词子命令 + `-l`/`--list` 两种写法等价）：判据只看 args[1]，
     // 尾参数交给子命令自己解析。此前用 `args.len() == 2` 约束，多给一个参数就整条分支跳过，
-    // 于是 `hsshx --list --json` 会把 `--list` 本身当成连接项名去 profiles 里找。
+    // 于是 `liosshx --list --json` 会把 `--list` 本身当成连接项名去 profiles 里找。
     if matches!(args.get(1).map(String::as_str), Some("list") | Some("-l") | Some("--list")) {
         return list_profiles(&args[2..]);
     }
@@ -79,7 +79,7 @@ async fn real_main() -> ExitCode {
     let spec = match parse_args(&args) {
         Ok(s) => s,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             usage();
             return ExitCode::from(2);
         }
@@ -90,7 +90,7 @@ async fn real_main() -> ExitCode {
     // 只能报在 stderr；此时若也写进 fd 3 就是往没打开的 fd 上写，等于把错误弄丢。
     if spec.machine {
         if let Err(e) = diag::adopt() {
-            eprintln!("hsshx: {e}");
+            eprintln!("liosshx: {e}");
             return ExitCode::from(2);
         }
     }
@@ -98,7 +98,7 @@ async fn real_main() -> ExitCode {
     let profile = match find_profile(&spec.name) {
         Some(p) => p,
         None => {
-            dprintln!("hsshx: 未找到连接项「{}」", spec.name);
+            dprintln!("liosshx: 未找到连接项「{}」", spec.name);
             return ExitCode::from(2);
         }
     };
@@ -118,7 +118,7 @@ struct Spec {
     by: Option<String>,
     /// `-p/--mkdir`：`--put` 的远端目录缺失时逐级创建。默认 false = 沿用「必须已存在」。
     mkdir: bool,
-    /// `--machine`：把 hsshx 自身的诊断改投调用方打开的 fd 3，于是 stdout/stderr 只装
+    /// `--machine`：把 liosshx 自身的诊断改投调用方打开的 fd 3，于是 stdout/stderr 只装
     /// 远端命令的两条流。默认 false = 诊断照旧走 stderr（人的手动用法逐字节不变）。
     machine: bool,
     /// `--track`：给这条 exec 登记租约，让它出现在 `listconn` 里、可被 `killconn` 终止。
@@ -148,9 +148,9 @@ fn is_job_flag(a: &str) -> bool {
     matches!(a, "--get" | "--put" | "--cp" | "--ls" | "--stat")
 }
 
-/// hsshx 自有选项。出现在操作数位置时**不能**当路径取走——
+/// liosshx 自有选项。出现在操作数位置时**不能**当路径取走——
 /// 否则 `--get --force /x` 会把 `--force` 静默当成远端路径发给服务器。
-fn is_hsshx_option(a: &str) -> bool {
+fn is_liosshx_option(a: &str) -> bool {
     is_job_flag(a)
         || matches!(
             a,
@@ -177,10 +177,10 @@ fn cli_tag(raw: &str) -> Result<String, String> {
 ///
 /// 兼容性规则：
 /// - 第一个未被选项消费的参数恒为连接项名（与原来一致，未知 `-x` 仍视作名字）；
-/// - 所有 hsshx 自有选项（`-f`/`--force`/传输类）只在 `flags_open` 时识别——即远程命令
+/// - 所有 liosshx 自有选项（`-f`/`--force`/传输类）只在 `flags_open` 时识别——即远程命令
 ///   的第一个位置参数一旦出现，其后全部按原样交给远程命令，不会被选项解析吞掉；
 /// - `-f/--file` 在连接项名之后仍然可用（原 `parsing_flags` 语义：置 false 只发生在收集
-///   到第二个位置参数时，故 `hsshx web -f s.sh` 成立）；
+///   到第二个位置参数时，故 `liosshx web -f s.sh` 成立）；
 /// - 传输类选项要求已见过连接项名，命中后按该操作的元数取走操作数，不再拼进远程命令。
 fn parse_args(args: &[String]) -> Result<Spec, String> {
     let mut name: Option<String> = None;
@@ -204,8 +204,8 @@ fn parse_args(args: &[String]) -> Result<Spec, String> {
             continue;
         }
 
-        // --machine：hsshx 自身的话改投调用方打开的 fd 3，于是 stdout/stderr 只剩远端两条流。
-        // 纯开关、不取值，故也刻意不关 flags_open：`hsshx web --machine --ls /tmp` 仍要认得 --ls。
+        // --machine：liosshx 自身的话改投调用方打开的 fd 3，于是 stdout/stderr 只剩远端两条流。
+        // 纯开关、不取值，故也刻意不关 flags_open：`liosshx web --machine --ls /tmp` 仍要认得 --ls。
         if flags_open && arg == "--machine" {
             machine = true;
             i += 1;
@@ -234,9 +234,9 @@ fn parse_args(args: &[String]) -> Result<Spec, String> {
             continue;
         }
 
-        // -n/--name：显式指定连接项，与 hssh 的 -n 同一取向——给自动化一条不受位置参数语义
-        // 影响的精确入口。刻意不关 flags_open：`hsshx -n cy2 --put a b` 仍要认得传输选项；
-        // 而之后的裸参数因 name 已是 Some 会自然落进远程命令，正合 `hsshx -n cy2 ls -la`。
+        // -n/--name：显式指定连接项，与 liossh 的 -n 同一取向——给自动化一条不受位置参数语义
+        // 影响的精确入口。刻意不关 flags_open：`liosshx -n cy2 --put a b` 仍要认得传输选项；
+        // 而之后的裸参数因 name 已是 Some 会自然落进远程命令，正合 `liosshx -n cy2 ls -la`。
         if flags_open && (arg == "-n" || arg == "--name") {
             let Some(v) = args.get(i + 1) else {
                 return Err(format!("选项 {arg} 缺少参数"));
@@ -278,7 +278,7 @@ fn parse_args(args: &[String]) -> Result<Spec, String> {
         i += 1;
     }
 
-    let name = name.ok_or("缺少连接项名（hsshx -l 查看已保存的连接项）")?;
+    let name = name.ok_or("缺少连接项名（liosshx -l 查看已保存的连接项）")?;
     // 必须在 resolve_command 之前判定：后者会读 stdin，误用时报错不该先卡在读输入上
     if force && job.is_none() {
         return Err("--force 仅对 --get/--put/--cp 有意义（当前没有传输操作）".to_string());
@@ -318,7 +318,7 @@ fn parse_args(args: &[String]) -> Result<Spec, String> {
 /// `--get` 的落点默认当前目录，`--ls` 的路径默认远端 home。
 fn take_job(flag: &str, args: &[String], i: &mut usize) -> Result<Job, String> {
     let mut take = || match args.get(*i) {
-        Some(a) if is_hsshx_option(a) => None,
+        Some(a) if is_liosshx_option(a) => None,
         Some(a) => {
             *i += 1;
             Some(a.clone())
@@ -384,7 +384,7 @@ fn conn_params(profile: &Profile, by: Option<String>) -> ConnParams {
         keepalive: profile.keepalive,
         timeout: profile.timeout,
         by,
-        // hsshx 是独立进程，没有 pane 归属概念：它的终止授权凭据是租约里的 pid（见 ssh::lease）
+        // liosshx 是独立进程，没有 pane 归属概念：它的终止授权凭据是租约里的 pid（见 ssh::lease）
         origin_pane: None,
     }
 }
@@ -406,7 +406,7 @@ async fn run_exec(
     let handle = match establish(&params).await {
         Ok(h) => h,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             return ExitCode::from(255);
         }
     };
@@ -435,27 +435,27 @@ async fn run_exec(
     ExitCode::from(code)
 }
 
-/// `hsshx listconn [--json]`：只列 **CLI 侧**活跃连接（读租约目录），免连接、纯本地。
+/// `liosshx listconn [--json]`：只列 **CLI 侧**活跃连接（读租约目录），免连接、纯本地。
 ///
-/// 与 `hssh listconn` 的差别必须说清：后者由 GUI 应答，能同时看到面板建的连接；本命令
-/// 读不到别的进程的内存，只覆盖 hsshx 自己登记的租约。好处是不依赖宿主在跑、stdout 直接
+/// 与 `liossh listconn` 的差别必须说清：后者由 GUI 应答，能同时看到面板建的连接；本命令
+/// 读不到别的进程的内存，只覆盖 liosshx 自己登记的租约。好处是不依赖宿主在跑、stdout 直接
 /// 可被脚本与 AI 捕获。
 fn list_connections(rest: &[String]) -> ExitCode {
     // 只认 --json。两个 exec 专用开关在这里显式拒绝而不是静默忽略：listconn 既不转发
     // 远端流、也不登记租约，收下它们等于让调用方以为「分流/登记已生效」——假承诺。
     if let Some(bad) = rest.iter().find(|a| *a == "--machine" || *a == "--track") {
-        dprintln!("hsshx: listconn 不支持 {bad}（--machine/--track 只对执行命令有效）");
+        dprintln!("liosshx: listconn 不支持 {bad}（--machine/--track 只对执行命令有效）");
         return ExitCode::from(2);
     }
     let leases = match lease::scan() {
         Ok(v) => v,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             return ExitCode::from(1);
         }
     };
     // 本进程的 pane 归属：与 GUI 侧共用 lease::kill_allowed 的同一条「本 pane 直杀」判据，
-    // 不在这里复制规则；读不到 $HSSH_PANE 时为 None，判据①自然不成立。
+    // 不在这里复制规则；读不到 $LIOSSH_PANE 时为 None，判据①自然不成立。
     let own = self_pane();
     if rest.iter().any(|a| a == "--json") {
         // 每行附带 killable：授权规则只在 lease::kill_allowed 一处，不让调用方自己复制
@@ -485,13 +485,13 @@ fn list_connections(rest: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                dprintln!("hsshx: 序列化失败: {e}");
+                dprintln!("liosshx: 序列化失败: {e}");
                 ExitCode::from(1)
             }
         }
     } else {
         if leases.is_empty() {
-            println!("（没有由 hsshx 发起的活跃连接；GUI 面板建的连接请用 hssh listconn 查看）");
+            println!("（没有由 liosshx 发起的活跃连接；GUI 面板建的连接请用 liossh listconn 查看）");
             return ExitCode::SUCCESS;
         }
         let now = std::time::SystemTime::now()
@@ -538,7 +538,7 @@ fn list_connections(rest: &[String]) -> ExitCode {
     }
 }
 
-/// `hsshx killconn <id>`：终止一条由 hsshx 发起的传输（发 SIGINT，等价于用户按 Ctrl-C）。
+/// `liosshx killconn <id>`：终止一条由 liosshx 发起的传输（发 SIGINT，等价于用户按 Ctrl-C）。
 ///
 /// 三道约束：
 /// 1. 目标必须来自 `lease::scan()`（锁仍被持有 = 那个 pid 就是当时登记人），否则残留条目里
@@ -565,24 +565,24 @@ fn kill_connection(rest: &[String]) -> ExitCode {
                     match cli_tag(v) {
                         Ok(t) => claim = Some(t),
                         Err(e) => {
-                            dprintln!("hsshx: {e}");
+                            dprintln!("liosshx: {e}");
                             return ExitCode::from(2);
                         }
                     }
                     idx += 1; // --by 的值不再当 id 看
                 }
                 None => {
-                    dprintln!("hsshx: 选项 --by 缺少参数");
+                    dprintln!("liosshx: 选项 --by 缺少参数");
                     return ExitCode::from(2);
                 }
             },
             _ if a.starts_with('-') => {
-                dprintln!("hsshx: killconn 收到未知选项 {a}");
+                dprintln!("liosshx: killconn 收到未知选项 {a}");
                 return ExitCode::from(2);
             }
             _ => {
                 if target.is_some() {
-                    dprintln!("hsshx: killconn 只接受一个目标 id，多余参数 {a}");
+                    dprintln!("liosshx: killconn 只接受一个目标 id，多余参数 {a}");
                     return ExitCode::from(2);
                 }
                 target = Some(a);
@@ -591,13 +591,13 @@ fn kill_connection(rest: &[String]) -> ExitCode {
         idx += 1;
     }
     let Some(target) = target else {
-        dprintln!("hsshx: killconn 需要目标 id（hsshx listconn 查看）");
+        dprintln!("liosshx: killconn 需要目标 id（liosshx listconn 查看）");
         return ExitCode::from(2);
     };
     let l = match lease::find_kill_target(target) {
         Ok(v) => v,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             return ExitCode::from(1);
         }
     };
@@ -612,7 +612,7 @@ fn kill_connection(rest: &[String]) -> ExitCode {
         force,
     }) {
         dprintln!(
-            "hsshx: 拒绝终止 {}（{}）：它不是本终端发起的连接。确认要强杀请补 {}",
+            "liosshx: 拒绝终止 {}（{}）：它不是本终端发起的连接。确认要强杀请补 {}",
             lease::short_id(&l.id),
             l.profile,
             lease::kill_hint(&l.by)
@@ -620,11 +620,11 @@ fn kill_connection(rest: &[String]) -> ExitCode {
         return ExitCode::from(1);
     }
     if let Err(e) = lease::signal_int(l.pid) {
-        dprintln!("hsshx: {e}");
+        dprintln!("liosshx: {e}");
         return ExitCode::from(1);
     }
     dprintln!(
-        "hsshx: 已向 {}（{} pid {}）发 SIGINT",
+        "liosshx: 已向 {}（{} pid {}）发 SIGINT",
         lease::short_id(&l.id),
         l.kind,
         l.pid
@@ -641,7 +641,7 @@ fn kill_connection(rest: &[String]) -> ExitCode {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     dprintln!(
-        "hsshx: 租约仍在（{}）——对方可能在等网络超时做回滚清理，可用 listconn 再确认",
+        "liosshx: 租约仍在（{}）——对方可能在等网络超时做回滚清理，可用 listconn 再确认",
         lease::short_id(&l.id)
     );
     ExitCode::from(1)
@@ -657,17 +657,17 @@ fn pad(v: &str, n: usize) -> String {
     }
 }
 
-/// 本 hsshx 进程所在的 HetuShell pane（后端注入的 `$HSSH_PANE`）。
-/// 不在 HetuShell 本地终端里时为 None —— 此时「本 pane 直杀」这条判据自动不成立，
+/// 本 liosshx 进程所在的 LiquidIO pane（后端注入的 `$LIOSSH_PANE`）。
+/// 不在 LiquidIO 本地终端里时为 None —— 此时「本 pane 直杀」这条判据自动不成立，
 /// 只剩 `--by` + `--force` 一条路，不存在「读不到就当放行」的放宽。
 fn self_pane() -> Option<String> {
-    std::env::var("HSSH_PANE").ok().filter(|v| !v.is_empty())
+    std::env::var("LIOSSH_PANE").ok().filter(|v| !v.is_empty())
 }
 
-/// 登记跨进程租约，让 GUI 侧的 `hssh listconn` 能看见并终止这条 CLI 连接。
+/// 登记跨进程租约，让 GUI 侧的 `liossh listconn` 能看见并终止这条 CLI 连接。
 ///
 /// **登记失败绝不阻断本次操作**：只 warn 到 stderr 并返回 None。租约是可观测性附加层，
-/// 传输成败不该取决于它（与 `install_hssh` 的「安装失败即跳过」同一取向）。
+/// 传输成败不该取决于它（与 `install_liossh` 的「安装失败即跳过」同一取向）。
 /// 返回的 `Holder` 靠调用方持有到函数结束，drop 时自动释放 flock 并清理文件。
 fn register_lease(
     profile: &Profile,
@@ -691,7 +691,7 @@ fn register_lease(
     match lease::acquire(&mut lease) {
         Ok(h) => Some(h),
         Err(e) => {
-            dprintln!("hsshx: 租约登记失败（不影响本次操作）: {e}");
+            dprintln!("liosshx: 租约登记失败（不影响本次操作）: {e}");
             None
         }
     }
@@ -722,7 +722,7 @@ async fn run_job(
     let src_conn = match attach(conn_params(&profile, by.clone())).await {
         Ok(c) => c,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             return ExitCode::from(255);
         }
     };
@@ -740,14 +740,14 @@ async fn run_job(
             None => None,
             Some(n) => match find_profile(&n) {
                 None => {
-                    dprintln!("hsshx: 未找到连接项「{n}」");
+                    dprintln!("liosshx: 未找到连接项「{n}」");
                     close(&src_conn).await;
                     return ExitCode::from(2);
                 }
                 Some(p) => match attach(conn_params(&p, by.clone())).await {
                     Ok(c) => Some(c),
                     Err(e) => {
-                        dprintln!("hsshx: {e}");
+                        dprintln!("liosshx: {e}");
                         close(&src_conn).await;
                         return ExitCode::from(255);
                     }
@@ -769,7 +769,7 @@ async fn run_job(
                     xfer::mkdir_p(&src_conn, remote_dir).await?;
                 }
                 let root = xfer::put(&src_conn, local, remote_dir, force, &cancel).await?;
-                // 结果路径走 stderr：stdout 纯净是 hsshx 面向脚本/AI 的既有契约
+                // 结果路径走 stderr：stdout 纯净是 liosshx 面向脚本/AI 的既有契约
                 dprintln!("→ {root}");
                 Ok(())
             }
@@ -804,7 +804,7 @@ async fn run_job(
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             // 130 = 128+SIGINT，Unix 惯例：让脚本能把「人为中断」和「传输失败」分开处理
             match e {
                 Error::Cancelled => ExitCode::from(130),
@@ -885,13 +885,13 @@ async fn list_dir(conn: &Arc<Connection>, path: Option<&str>) -> Result<String, 
 /// stdin 管道数据自动转发到远端 channel（Unix 管道哲学），读完发 EOF；
 /// 终端 stdin 不转发，直接发 EOF 防止读 stdin 的命令挂死。
 async fn exec_mode(
-    handle: &russh::client::Handle<hetushell_lib::ssh::conn::ClientHandler>,
+    handle: &russh::client::Handle<liquidio_lib::ssh::conn::ClientHandler>,
     command: String,
 ) -> u8 {
     let channel = match handle.channel_open_session().await {
         Ok(c) => c,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             return 255;
         }
     };
@@ -902,7 +902,7 @@ async fn exec_mode(
     let full_command = format!("bash --login -c {quoted}");
 
     if let Err(e) = channel.exec(true, full_command.as_str()).await {
-        dprintln!("hsshx: {e}");
+        dprintln!("liosshx: {e}");
         return 255;
     }
 
@@ -1018,9 +1018,9 @@ async fn exec_mode(
                     );
                     if diag::target().is_some() {
                         if confirmed {
-                            dprintln!("hsshx: 已取消（TERM 已发往远端）");
+                            dprintln!("liosshx: 已取消（TERM 已发往远端）");
                         } else {
-                            dprintln!("hsshx: 已取消（TERM 未确认送达，远端可能仍在运行）");
+                            dprintln!("liosshx: 已取消（TERM 未确认送达，远端可能仍在运行）");
                         }
                     }
                     // 130 = 128+SIGINT，Unix 惯例：让上层脚本把「被信号终止」与远端退出码分开
@@ -1053,9 +1053,9 @@ enum ExecCmd {
 /// 实测本地 SIGTERM 之后远端 `sleep 18` 仍在跑，命令成了孤儿继续占 GPU/磁盘。
 ///
 /// 覆盖范围（实测，非推测）：单命令与复合命令都能杀掉。
-/// - 单命令：`hsshx cy2 'sleep 6'` TERM 后远端进程消失（`bash --login -c` 已 exec 掉自己，
+/// - 单命令：`liosshx cy2 'sleep 6'` TERM 后远端进程消失（`bash --login -c` 已 exec 掉自己，
 ///   实测 sleep 的父进程直接是 `sshd: …@notty`）。
-/// - 复合命令：`hsshx cy2 'sleep 20; echo > marker'`，TERM 后 3s 查得 `NO_SLEEP_ALIVE` +
+/// - 复合命令：`liosshx cy2 'sleep 20; echo > marker'`，TERM 后 3s 查得 `NO_SLEEP_ALIVE` +
 ///   无 marker（距该 sleep 自然结束还有 15s，不可能是「跑完了才看不见」）。
 ///   原因是 sshd 把 channel signal 投给整个**会话进程组**，不是只给直接子进程——
 ///   我最初写成「只杀得掉 bash，孙进程仍可能存活」是错的，实测把它推翻了。
@@ -1123,7 +1123,7 @@ fn watch_exec_cancel(
 /// 退出时恢复终端属性，退出码跟随远程 shell。
 #[cfg(unix)]
 async fn interactive_mode(
-    handle: &russh::client::Handle<hetushell_lib::ssh::conn::ClientHandler>,
+    handle: &russh::client::Handle<liquidio_lib::ssh::conn::ClientHandler>,
 ) -> u8 {
     use std::os::fd::AsRawFd;
 
@@ -1133,7 +1133,7 @@ async fn interactive_mode(
     let orig_termios = match enable_raw_mode(stdin_fd) {
         Ok(t) => t,
         Err(e) => {
-            dprintln!("hsshx: 无法设置终端 raw 模式: {e}");
+            dprintln!("liosshx: 无法设置终端 raw 模式: {e}");
             return 255;
         }
     };
@@ -1141,7 +1141,7 @@ async fn interactive_mode(
     let channel = match handle.channel_open_session().await {
         Ok(c) => c,
         Err(e) => {
-            dprintln!("hsshx: {e}");
+            dprintln!("liosshx: {e}");
             restore_termios(stdin_fd, &orig_termios);
             return 255;
         }
@@ -1151,13 +1151,13 @@ async fn interactive_mode(
         .request_pty(false, "xterm-256color", cols, rows, 0, 0, &[])
         .await
     {
-        dprintln!("hsshx: 请求 PTY 失败: {e}");
+        dprintln!("liosshx: 请求 PTY 失败: {e}");
         restore_termios(stdin_fd, &orig_termios);
         return 255;
     }
 
     if let Err(e) = channel.request_shell(false).await {
-        dprintln!("hsshx: 请求 shell 失败: {e}");
+        dprintln!("liosshx: 请求 shell 失败: {e}");
         restore_termios(stdin_fd, &orig_termios);
         return 255;
     }
@@ -1227,7 +1227,7 @@ async fn interactive_mode(
     let mut stderr = std::io::stderr().lock();
     let mut code: u8 = 0;
 
-    // 外部 SIGINT（hsshx killconn 或用户手动 kill -INT）必须先恢复 termios 再退出：
+    // 外部 SIGINT（liosshx killconn 或用户手动 kill -INT）必须先恢复 termios 再退出：
     // enable_raw_mode 关掉了 ISIG，键盘 Ctrl-C 不会变成信号（它照常发给远端 shell），
     // 所以这个分支只接外部信号。而默认动作终止进程会把本地终端留在 raw 状态
     // （回显与行缓冲全丢），等于毁掉发起者的终端——那是本模块的真实缺陷，不只是 killconn 的前置。
@@ -1257,7 +1257,7 @@ async fn interactive_mode(
             _ => {}
         }
     }
-    // 外部 SIGINT（hssh killconn 或用户手动 kill -INT）：raw 模式关掉了 ISIG，键盘 Ctrl-C
+    // 外部 SIGINT（liossh killconn 或用户手动 kill -INT）：raw 模式关掉了 ISIG，键盘 Ctrl-C
     // 不会变成信号（照常发给远端 shell），所以这个分支只接外部信号。
     // 恢复 termios 后必须直接结束进程，不能回到正常的 disconnect + 运行时 Drop 路径：
     // stdin 读取在 spawn_blocking 线程里阻塞等本地终端输入，Drop 会等它，而被杀的会话
@@ -1277,9 +1277,9 @@ async fn interactive_mode(
 
 #[cfg(not(unix))]
 async fn interactive_mode(
-    _handle: &russh::client::Handle<hetushell_lib::ssh::conn::ClientHandler>,
+    _handle: &russh::client::Handle<liquidio_lib::ssh::conn::ClientHandler>,
 ) -> u8 {
-    dprintln!("hsshx: 交互模式仅支持 Unix 系统");
+    dprintln!("liosshx: 交互模式仅支持 Unix 系统");
     255
 }
 
@@ -1318,72 +1318,72 @@ fn restore_termios(fd: i32, orig: &libc::termios) {
 
 fn usage() {
     dprintln!("用法:");
-    dprintln!("  hsshx <连接项>                     交互模式（进入远程 shell，退出即回本地）");
-    dprintln!("  hsshx <连接项> <命令...>           执行命令并退出");
-    dprintln!("  hsshx <连接项> -f <脚本文件>       从文件读取命令执行");
-    dprintln!("  hsshx <连接项> | command           从 stdin 管道读取命令执行");
-    dprintln!("  hsshx <连接项> --get <远端> [本地]  下载文件或目录（本地默认当前目录）");
-    dprintln!("  hsshx <连接项> --put <本地> <远端目录>  上传文件或目录");
-    dprintln!("  hsshx <连接项> --cp <远端源> <目标>  远端复制（目标写「连接项:目录」则跨机）");
-    dprintln!("  hsshx <连接项> --ls [远端目录]     列远端目录（默认 home）");
-    dprintln!("  hsshx <连接项> --stat <远端路径>   取远端元数据（JSON）");
-    dprintln!("  hsshx <连接项> ... --force         允许覆盖已存在的目标");
-    dprintln!("  hsshx <连接项> ... --by <标记>     标注发起方（AI/脚本自命名，供 listconn 区分归属）");
-    dprintln!("  hsshx <连接项> ... --machine        自身诊断改投 fd 3：stdout/stderr 只剩远端两条流");
-    dprintln!("                                     （需调用方开 fd 3，如 3>/tmp/hsshx.diag；未开则报错）");
-    dprintln!("  hsshx <连接项> ... --track          登记租约：长 exec 可被 listconn 看见、killconn 终止");
-    dprintln!("  hsshx <连接项> --put <本地> <目录> -p  远端目录缺失时逐级自动创建（--mkdir 同义）");
-    dprintln!("  hsshx listconn [--json]            列出活跃的 hsshx 连接（免连接，只读租约）");
-    dprintln!("  hsshx killconn <id>                终止一条带 --by 标记的 hsshx 连接");
-    dprintln!("  hsshx list [--json]                列出已保存的连接项（-l/--list 同义，免连接）");
-    dprintln!("  hsshx -h                           显示简要帮助");
-    dprintln!("  hsshx --doc                        显示完整文档（含示例，适合人与 AI 参考）");
+    dprintln!("  liosshx <连接项>                     交互模式（进入远程 shell，退出即回本地）");
+    dprintln!("  liosshx <连接项> <命令...>           执行命令并退出");
+    dprintln!("  liosshx <连接项> -f <脚本文件>       从文件读取命令执行");
+    dprintln!("  liosshx <连接项> | command           从 stdin 管道读取命令执行");
+    dprintln!("  liosshx <连接项> --get <远端> [本地]  下载文件或目录（本地默认当前目录）");
+    dprintln!("  liosshx <连接项> --put <本地> <远端目录>  上传文件或目录");
+    dprintln!("  liosshx <连接项> --cp <远端源> <目标>  远端复制（目标写「连接项:目录」则跨机）");
+    dprintln!("  liosshx <连接项> --ls [远端目录]     列远端目录（默认 home）");
+    dprintln!("  liosshx <连接项> --stat <远端路径>   取远端元数据（JSON）");
+    dprintln!("  liosshx <连接项> ... --force         允许覆盖已存在的目标");
+    dprintln!("  liosshx <连接项> ... --by <标记>     标注发起方（AI/脚本自命名，供 listconn 区分归属）");
+    dprintln!("  liosshx <连接项> ... --machine        自身诊断改投 fd 3：stdout/stderr 只剩远端两条流");
+    dprintln!("                                     （需调用方开 fd 3，如 3>/tmp/liosshx.diag；未开则报错）");
+    dprintln!("  liosshx <连接项> ... --track          登记租约：长 exec 可被 listconn 看见、killconn 终止");
+    dprintln!("  liosshx <连接项> --put <本地> <目录> -p  远端目录缺失时逐级自动创建（--mkdir 同义）");
+    dprintln!("  liosshx listconn [--json]            列出活跃的 liosshx 连接（免连接，只读租约）");
+    dprintln!("  liosshx killconn <id>                终止一条带 --by 标记的 liosshx 连接");
+    dprintln!("  liosshx list [--json]                列出已保存的连接项（-l/--list 同义，免连接）");
+    dprintln!("  liosshx -h                           显示简要帮助");
+    dprintln!("  liosshx --doc                        显示完整文档（含示例，适合人与 AI 参考）");
 }
 
 /// 完整文档：结构化说明 + 基本/进阶示例。输出到 stdout，可直接管道给
-/// 人阅读或 AI 参考（如 `hsshx --doc | llm`）。
+/// 人阅读或 AI 参考（如 `liosshx --doc | llm`）。
 fn print_doc() {
-    println!("hsshx — HetuShell SSH 命令行工具（SSH exec + 文件传输 CLI）");
+    println!("liosshx — LiquidIO SSH 命令行工具（SSH exec + 文件传输 CLI）");
     println!("====================================================");
     println!();
     println!("概述");
     println!("----");
-    println!("复用 HetuShell 的 SSH/SFTP 栈（russh + russh-sftp），按连接项（profiles.json）");
-    println!("执行远程命令与文件搬运。与交互式终端不同，hsshx 面向脚本化/自动化场景：");
+    println!("复用 LiquidIO 的 SSH/SFTP 栈（russh + russh-sftp），按连接项（profiles.json）");
+    println!("执行远程命令与文件搬运。与交互式终端不同，liosshx 面向脚本化/自动化场景：");
     println!("非交互执行、纯净输出、退出码可判别。认证信息（私钥/口令）来自已保存的连接项，");
     println!("命令行不出现任何凭据。");
     println!();
     println!("运行模式");
     println!("--------");
     println!("A. 命令类（连接项后不带传输选项）");
-    println!("  1. exec 模式（默认）: hsshx <连接项> <命令...>");
+    println!("  1. exec 模式（默认）: liosshx <连接项> <命令...>");
     println!("     非交互执行命令，stdout/stderr 分离输出，退出码跟随远程命令（0-255）。");
     println!("     长任务加 --track 就能被 listconn 看见、被 killconn 终止（含远端一起收拾）。");
-    println!("  2. file 模式: hsshx <连接项> -f <脚本文件>");
+    println!("  2. file 模式: liosshx <连接项> -f <脚本文件>");
     println!("     从本地文件读取命令内容后按 exec 模式执行（适合多行脚本）。");
-    println!("  3. 交互模式: hsshx <连接项>");
+    println!("  3. 交互模式: liosshx <连接项>");
     println!("     请求远程 PTY + shell，完整交互能力（sudo 密码、apt 确认、vi 等）。");
     println!("     退出即返回本地 shell。");
     println!();
     println!("B. 文件类（连接项后带 --get/--put/--cp/--ls/--stat）");
-    println!("  4. 下载: hsshx <连接项> --get <远端路径> [本地落点]");
-    println!("  5. 上传: hsshx <连接项> --put <本地路径> <远端目录>");
-    println!("  6. 远端复制: hsshx <连接项> --cp <远端源> <目标>");
-    println!("  7. 列目录: hsshx <连接项> --ls [远端目录]");
-    println!("  8. 取元数据: hsshx <连接项> --stat <远端路径>");
+    println!("  4. 下载: liosshx <连接项> --get <远端路径> [本地落点]");
+    println!("  5. 上传: liosshx <连接项> --put <本地路径> <远端目录>");
+    println!("  6. 远端复制: liosshx <连接项> --cp <远端源> <目标>");
+    println!("  7. 列目录: liosshx <连接项> --ls [远端目录]");
+    println!("  8. 取元数据: liosshx <连接项> --stat <远端路径>");
     println!();
     println!("C. 免连接的本地子命令（不开 SSH：listconn/killconn 只操作租约目录，list 只读 profiles）");
-    println!("  9.  看连接: hsshx listconn [--json]");
-    println!("      只列 hsshx 自己发起的活跃连接：交互会话、进行中的传输，以及带 --track");
-    println!("      的长时 exec。GUI 面板/终端 hssh 建的连接不在此列——它们在另一个进程的");
-    println!("      记忆体里，要用 `hssh listconn` 看（那份是合并视图，需 HetuShell 正在运行）。");
-    println!("  10. 终止连接: hsshx killconn <id>");
+    println!("  9.  看连接: liosshx listconn [--json]");
+    println!("      只列 liosshx 自己发起的活跃连接：交互会话、进行中的传输，以及带 --track");
+    println!("      的长时 exec。GUI 面板/终端 liossh 建的连接不在此列——它们在另一个进程的");
+    println!("      记忆体里，要用 `liossh listconn` 看（那份是合并视图，需 LiquidIO 正在运行）。");
+    println!("  10. 终止连接: liosshx killconn <id>");
     println!("      id 取 listconn 的短 ID（唯一前缀即可）。授权规则：本终端自己发起的连接直接");
     println!("      终止；其余须 --force，且此时 --by 要与目标的发起标记一致——所以用户手敲的");
     println!("      会话不会被脚本随手杀。给目标进程发 SIGINT，对方按既有路径收尾（exec 会把");
     println!("      TERM 传到远端、传输会回滚清理）并自删租约。");
-    println!("  11. 看连接项: hsshx list [--json]");
-    println!("      列出 profiles.json 里已保存的连接项（`-l`/`--list` 同义，与终端 `hssh list`");
+    println!("  11. 看连接项: liosshx list [--json]");
+    println!("      列出 profiles.json 里已保存的连接项（`-l`/`--list` 同义，与终端 `liossh list`");
     println!("      同一分派）。`--json` 是白名单视图，只含定位与认证方式（id/name/host/port/");
     println!("      user/auth/source/note/keepalive/timeout）——私钥内容与密码不出现在这份输出里；");
     println!("      凭据类字段不进任何机读流，这是硬约束。");
@@ -1394,7 +1394,7 @@ fn print_doc() {
     println!();
     println!("参数说明");
     println!("--------");
-    println!("  <连接项>             profiles.json 中的连接项名称（hsshx -l 查看）");
+    println!("  <连接项>             profiles.json 中的连接项名称（liosshx -l 查看）");
     println!("  -n, --name <连接项>  显式指定连接项：不受「裸名+命令」的位置语义影响，自动化首选");
     println!("  <命令...>            要执行的命令（多参数自动空格连接）");
     println!("  -f, --file <文件>    从文件读取命令内容");
@@ -1418,9 +1418,9 @@ fn print_doc() {
     println!();
     println!("选项识别边界");
     println!("------------");
-    println!("hsshx 自有选项只在「远程命令的第一个位置参数出现之前」识别。命令一旦开始");
+    println!("liosshx 自有选项只在「远程命令的第一个位置参数出现之前」识别。命令一旦开始");
     println!("收集，其后全部原样交给远端，不会被解析吞掉：");
-    println!("  hsshx web uptime -f all   → 远端收到 \"uptime -f all\"");
+    println!("  liosshx web uptime -f all   → 远端收到 \"uptime -f all\"");
     println!();
     println!("文件传输语义");
     println!("------------");
@@ -1458,19 +1458,19 @@ fn print_doc() {
     println!();
     println!("三条流分离（--machine，给 AI/脚本）");
     println!("--------------------------------");
-    println!("默认约定里 stderr 同时装了两件事：远端程序的 stderr，以及 hsshx 自己的话");
+    println!("默认约定里 stderr 同时装了两件事：远端程序的 stderr，以及 liosshx 自己的话");
     println!("（连不上、认证失败、进度、落点路径）。调用方拿到一行 stderr 时无从判断是谁说的，");
     println!("而 rc=255 既可能是远端命令返回 255、也可能是压根没连上——只能猜。");
     println!();
-    println!("加 --machine 并把 fd 3 打开，hsshx 自己的话就整体改投 fd 3，三条流互不污染：");
+    println!("加 --machine 并把 fd 3 打开，liosshx 自己的话就整体改投 fd 3，三条流互不污染：");
     println!("  stdout = 远端程序的 stdout（结果数据）");
-    println!("  stderr = 远端程序的 stderr（不掺任何 hsshx 自身信息）");
-    println!("  fd 3   = hsshx 自己的诊断（错误/进度/落点路径）");
+    println!("  stderr = 远端程序的 stderr（不掺任何 liosshx 自身信息）");
+    println!("  fd 3   = liosshx 自己的诊断（错误/进度/落点路径）");
     println!();
-    println!("  hsshx web --machine \"make\" 3>/tmp/hsshx.diag 2>/tmp/remote.err");
-    println!("  hsshx web --machine --put ./build srv:/opt 3>/tmp/hsshx.diag");
+    println!("  liosshx web --machine \"make\" 3>/tmp/liosshx.diag 2>/tmp/remote.err");
+    println!("  liosshx web --machine --put ./build srv:/opt 3>/tmp/liosshx.diag");
     println!();
-    println!("判读规则：fd 3 有内容 = hsshx 自身说过话（失败或进度）；fd 3 空而 rc!=0 = 远端");
+    println!("判读规则：fd 3 有内容 = liosshx 自身说过话（失败或进度）；fd 3 空而 rc!=0 = 远端");
     println!("命令自己的退出码。不加 --machine 时一切照旧（诊断仍在 stderr），人的手动用法不变。");
     println!("fd 3 未打开时 --machine 直接报错退出 2，不会静默回落到 stderr——那会让调用方");
     println!("误以为已经拿到三条纯净流。仅支持 Unix。");
@@ -1480,9 +1480,9 @@ fn print_doc() {
     println!("exec 模式下，stdin 管道数据自动转发到远程命令（Unix 管道哲学），");
     println!("读完发送 EOF。典型用法：");
     println!();
-    println!("  echo \"data\" | hsshx server \"cat\"");
-    println!("  echo \"password\" | hsshx server \"sudo -S apt update\"");
-    println!("  yes | hsshx server \"apt install pkg\"");
+    println!("  echo \"data\" | liosshx server \"cat\"");
+    println!("  echo \"password\" | liosshx server \"sudo -S apt update\"");
+    println!("  yes | liosshx server \"apt install pkg\"");
     println!();
     println!("注意：sudo/apt 等交互命令在 exec 模式（无 PTY）下无法直接交互，");
     println!("应使用其非交互参数（sudo -S、apt -y、yes |），或改用交互模式。");
@@ -1499,39 +1499,39 @@ fn print_doc() {
     println!("  255   SSH 连接或 channel 建立失败");
     println!("  注意 1-255 与上面这些自有含义天然重叠（远程命令自己就能返回 1/2/130/255），");
     println!("  单看退出码无法区分「远端返回 255」和「压根没连上」。要判别就用 --machine：");
-    println!("  fd 3 有内容即 hsshx 自身说过话，fd 3 空而 rc!=0 才是远端命令自己的退出码。");
+    println!("  fd 3 有内容即 liosshx 自身说过话，fd 3 空而 rc!=0 才是远端命令自己的退出码。");
     println!();
     println!("示例");
     println!("----");
     println!("  # 基本");
-    println!("  hsshx web \"uptime\"");
-    println!("  hsshx web \"df -h && free -m\"");
-    println!("  hsshx -l");
-    println!("  hsshx list --json");
+    println!("  liosshx web \"uptime\"");
+    println!("  liosshx web \"df -h && free -m\"");
+    println!("  liosshx -l");
+    println!("  liosshx list --json");
     println!();
     println!("  # 文件脚本");
-    println!("  hsshx web -f deploy.sh");
+    println!("  liosshx web -f deploy.sh");
     println!();
     println!("  # 管道（sudo/自动化）");
-    println!("  echo \"password\" | hsshx web \"sudo -S systemctl restart nginx\"");
-    println!("  yes | hsshx web \"apt install -y git\"");
-    println!("  curl -s https://example.com/install.sh | hsshx web \"bash\"");
+    println!("  echo \"password\" | liosshx web \"sudo -S systemctl restart nginx\"");
+    println!("  yes | liosshx web \"apt install -y git\"");
+    println!("  curl -s https://example.com/install.sh | liosshx web \"bash\"");
     println!();
     println!("  # 上传/下载（目录自动递归）");
-    println!("  hsshx web --put ./build server:/opt/app      # → stderr 打印 /opt/app/build");
-    println!("  hsshx web --get /var/log/app.log ./logs      # 落 ./logs/app.log");
-    println!("  hsshx web --get /var/log/app.log /tmp/a.log  # 指定目标文件名");
-    println!("  hsshx web --put ./site server:/srv           # 整棵目录树上传");
-    println!("  hsshx web --put ./f server:/srv --force      # 覆盖已存在的目标");
+    println!("  liosshx web --put ./build server:/opt/app      # → stderr 打印 /opt/app/build");
+    println!("  liosshx web --get /var/log/app.log ./logs      # 落 ./logs/app.log");
+    println!("  liosshx web --get /var/log/app.log /tmp/a.log  # 指定目标文件名");
+    println!("  liosshx web --put ./site server:/srv           # 整棵目录树上传");
+    println!("  liosshx web --put ./f server:/srv --force      # 覆盖已存在的目标");
     println!();
     println!("  # 远端之间搬运（不经过本地磁盘）");
-    println!("  hsshx web --cp /data/ckpt gpu:/models        # 跨连接：客户端流式中转");
-    println!("  hsshx web --cp /data/ckpt /backup            # 同连接：服务器内 cp -a");
+    println!("  liosshx web --cp /data/ckpt gpu:/models        # 跨连接：客户端流式中转");
+    println!("  liosshx web --cp /data/ckpt /backup            # 同连接：服务器内 cp -a");
     println!();
     println!("  # 探查（脚本/AI 友好）");
-    println!("  hsshx web --ls /var/log");
-    println!("  hsshx web --stat /var/log/app.log | jq .size");
-    println!("  hsshx web --ls /tmp 2>/dev/null | head      # 只要数据，丢弃进度");
+    println!("  liosshx web --ls /var/log");
+    println!("  liosshx web --stat /var/log/app.log | jq .size");
+    println!("  liosshx web --ls /tmp 2>/dev/null | head      # 只要数据，丢弃进度");
     println!();
     println!("已知限制");
     println!("--------");
@@ -1547,17 +1547,17 @@ fn print_doc() {
     println!("  这是「既有文件不会被传输出错损坏」的代价，空间紧张时可能 ENOSPC。");
     println!("- 目录的权限位不保留（下载目录用本地 umask，上传目录用远端默认），");
     println!("  只有文件保留 0o777 位——与 GUI 行为一致。");
-    println!("- 取消能传到远端的范围：exec 通道无 PTY，sshd 不会因断连发 SIGHUP，故 hsshx");
+    println!("- 取消能传到远端的范围：exec 通道无 PTY，sshd 不会因断连发 SIGHUP，故 liosshx");
     println!("  收到 SIGINT/SIGTERM 时改用 SSH 协议层的 signal(TERM)，它作用于远端的整个会话");
     println!("  进程组（单命令与 `a; b` 复合命令实测都能杀掉）。但远端命令若自己脱离会话");
     println!("  （setsid / nohup ... & / 双 fork 守护化），那部分进程不受 SSH 管辖，杀不到。");
     println!("- exec 默认不进 listconn（一次性命令秒级完成，登记只是高频创删锁文件）；");
     println!("  长跑的任务要显式加 --track 才可见、才可被 killconn 终止。");
-    println!("- --track 的落盘只有租约目录 ~/.config/hetushell/conns/（目录 0700），每条连接");
+    println!("- --track 的落盘只有租约目录 ~/.config/liquidio/conns/（目录 0700），每条连接");
     println!("  <uuid>.json + <uuid>.lock 两个文件（文件 0600），不碰 profiles.json 等配置。");
     println!("  命令结束（含取消）即删；被 kill -9 或第二次信号强退时留下的残留，会在下次");
-    println!("  `hsshx listconn` / `hssh listconn` 扫描时自动回收（含只剩 .lock 的孤立锁）。");
-    println!("  手工核对：grep -l '\"kind\":\"exec\"' ~/.config/hetushell/conns/*.json");
+    println!("  `liosshx listconn` / `liossh listconn` 扫描时自动回收（含只剩 .lock 的孤立锁）。");
+    println!("  手工核对：grep -l '\"kind\":\"exec\"' ~/.config/liquidio/conns/*.json");
     println!();
     println!("安全提示");
     println!("--------");
@@ -1567,7 +1567,7 @@ fn print_doc() {
     println!("- 主机指纹为 TOFU（首次信任）：指纹变更即拒绝连接，防中间人。");
 }
 
-/// `hsshx list [--json]`（`-l`/`--list` 同义）：列出已保存的连接项，免连接、纯本地读 profiles。
+/// `liosshx list [--json]`（`-l`/`--list` 同义）：列出已保存的连接项，免连接、纯本地读 profiles。
 ///
 /// `--json` 逐字段手工构造，**不走** `serde_json::to_value(profile)`：`Profile` 整体带
 /// `Serialize`，直接序列化会把 `keyData`（PEM 私钥）与 `password` 一起打进 stdout，
@@ -1577,7 +1577,7 @@ fn list_profiles(rest: &[String]) -> ExitCode {
     // 登记租约，收下 --track/--machine 等于让调用方以为「已生效」，那是假承诺。
     // 判据排在读盘之前：非法输入不该先去碰用户配置。
     if let Some(bad) = rest.iter().find(|a| *a != "--json") {
-        dprintln!("hsshx: list 不支持 {bad}（只支持 --json）");
+        dprintln!("liosshx: list 不支持 {bad}（只支持 --json）");
         return ExitCode::from(2);
     }
     let profiles = load_profiles();
@@ -1590,7 +1590,7 @@ fn list_profiles(rest: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                dprintln!("hsshx: 序列化失败: {e}");
+                dprintln!("liosshx: 序列化失败: {e}");
                 ExitCode::from(1)
             }
         };
@@ -1635,7 +1635,7 @@ mod tests {
     /// 每个用例独占一份脚本文件。共用同一路径会 flaky：cargo test 并行执行时，
     /// 另一用例的 std::fs::write（O_TRUNC）可能正撞在本用例读取的瞬间，读到空内容。
     fn temp_script(tag: &str) -> String {
-        let dir = std::env::temp_dir().join(format!("hsshx-parse-tests-{tag}"));
+        let dir = std::env::temp_dir().join(format!("liosshx-parse-tests-{tag}"));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.sh");
         std::fs::write(&path, "uptime\n").unwrap();
@@ -1703,7 +1703,7 @@ mod tests {
     /// `--by <tag>` 在连接项名之后、命令之前被识别，且不影响命令收集。
     #[test]
     fn by_tag_is_captured_without_disturbing_the_command() {
-        let spec = parse(&["hsshx", "web", "--by", "qwen", "uptime"]).unwrap();
+        let spec = parse(&["liosshx", "web", "--by", "qwen", "uptime"]).unwrap();
         assert_eq!(spec.name, "web");
         assert_eq!(spec.by.as_deref(), Some("qwen"));
         assert_eq!(exec_command(&spec), Some("uptime"));
@@ -1713,7 +1713,7 @@ mod tests {
     /// 且命令解析与带 tag 时完全一致——新选项不得动到既有路径。
     #[test]
     fn absent_by_tag_stays_none_and_command_is_untouched() {
-        let spec = parse(&["hsshx", "web", "uptime", "-f", "all"]).unwrap();
+        let spec = parse(&["liosshx", "web", "uptime", "-f", "all"]).unwrap();
         assert_eq!(spec.by, None, "缺省即 user 发起，不能凭空补 tag");
         assert_eq!(exec_command(&spec), Some("uptime -f all"));
     }
@@ -1723,24 +1723,24 @@ mod tests {
     #[test]
     fn machine_flag_defaults_off_and_captures_on() {
         assert!(
-            !parse(&["hsshx", "web", "uptime"]).unwrap().machine,
+            !parse(&["liosshx", "web", "uptime"]).unwrap().machine,
             "不带 --machine 必须走 stderr（既有行为）"
         );
-        let spec = parse(&["hsshx", "web", "--machine", "uptime"]).unwrap();
+        let spec = parse(&["liosshx", "web", "--machine", "uptime"]).unwrap();
         assert!(spec.machine, "--machine 必须被识别");
         assert_eq!(spec.name, "web");
         assert_eq!(exec_command(&spec), Some("uptime"), "开关不得吞掉远端命令");
     }
 
-    /// `--machine` 是纯开关，刻意不关 flags_open：`hsshx web --machine --ls /tmp` 里
+    /// `--machine` 是纯开关，刻意不关 flags_open：`liosshx web --machine --ls /tmp` 里
     /// `--ls` 仍要认得。反过来，命令开始收集后的 `--machine` 属于远端，不得被吃掉。
     #[test]
     fn machine_keeps_flags_open_and_stays_unparsed_after_command() {
-        match parse(&["hsshx", "web", "--machine", "--ls", "/tmp"]).unwrap().mode {
+        match parse(&["liosshx", "web", "--machine", "--ls", "/tmp"]).unwrap().mode {
             Mode::Job(Job::Ls { path }) => assert_eq!(path.as_deref(), Some("/tmp")),
             other => panic!("--machine 之后的 --ls 仍应是传输模式，实际: {other:?}"),
         }
-        let spec = parse(&["hsshx", "web", "grep", "--machine", "x"]).unwrap();
+        let spec = parse(&["liosshx", "web", "grep", "--machine", "x"]).unwrap();
         assert!(
             !spec.machine,
             "命令里的 --machine 属远端参数，不得被 CLI 吃掉"
@@ -1748,11 +1748,11 @@ mod tests {
         assert_eq!(exec_command(&spec), Some("grep --machine x"));
     }
 
-    /// `--machine` 已登记进 is_hsshx_option，否则 `--get --machine /x` 会把开关
+    /// `--machine` 已登记进 is_liosshx_option，否则 `--get --machine /x` 会把开关
     /// 静默当成远端路径发给服务器（与 --force/--by 同一失效模式）。
     #[test]
     fn machine_is_never_taken_as_a_transfer_operand() {
-        match parse(&["hsshx", "web", "--machine", "--get", "/r/a.log"])
+        match parse(&["liosshx", "web", "--machine", "--get", "/r/a.log"])
             .unwrap()
             .mode
         {
@@ -1767,15 +1767,15 @@ mod tests {
     /// `--track` 与 `--machine` 是两个正交开关，互不影响；命令收集后的 `--track` 属远端。
     #[test]
     fn track_flag_defaults_off_and_coexists_with_machine() {
-        let spec = parse(&["hsshx", "web", "--track", "make"]).unwrap();
+        let spec = parse(&["liosshx", "web", "--track", "make"]).unwrap();
         assert!(spec.track, "--track 必须被识别");
         assert!(!spec.machine, "--track 不得顺手打开 machine");
         assert_eq!(exec_command(&spec), Some("make"));
 
-        let both = parse(&["hsshx", "web", "--machine", "--track", "make"]).unwrap();
+        let both = parse(&["liosshx", "web", "--machine", "--track", "make"]).unwrap();
         assert!(both.machine && both.track, "两个开关应可同时生效");
 
-        let off = parse(&["hsshx", "web", "grep", "--track", "x"]).unwrap();
+        let off = parse(&["liosshx", "web", "grep", "--track", "x"]).unwrap();
         assert!(!off.track, "命令里的 --track 属远端参数，不得被吃掉");
         assert_eq!(exec_command(&off), Some("grep --track x"));
     }
@@ -1784,18 +1784,18 @@ mod tests {
     /// 该校验刻意放在 `resolve_command` **之前**，否则误用时先卡在读 stdin 上。
     #[test]
     fn track_rejected_for_transfer_jobs() {
-        let err = parse(&["hsshx", "web", "--track", "--get", "/r/a.log"])
+        let err = parse(&["liosshx", "web", "--track", "--get", "/r/a.log"])
             .err()
             .expect("--track 配传输操作必须报错");
         assert!(err.contains("--track"), "报错应指向 --track，实际: {err}");
     }
 
-    /// tag 会被 `hssh listconn` 原样 cat 到宿主终端，含 ESC/CR 即转义序列注入入口，
+    /// tag 会被 `liossh listconn` 原样 cat 到宿主终端，含 ESC/CR 即转义序列注入入口，
     /// 必须在 CLI 边界拒绝——这条锁住的是 valid_tag 的白名单本身。
     #[test]
     fn by_tag_rejects_terminal_injection_payloads() {
         for bad in ["qwen\u{1b}[2J", "a\nb", "a b", "--force", "中文", "", &"x".repeat(33)] {
-            let err = parse(&["hsshx", "web", "--by", bad, "uptime"])
+            let err = parse(&["liosshx", "web", "--by", bad, "uptime"])
                 .err()
                 .unwrap_or_else(|| panic!("非法 tag {bad:?} 必须被拒绝"));
             assert!(err.contains("--by"), "报错应指向 --by，实际: {err}");
@@ -1805,15 +1805,15 @@ mod tests {
     /// `--by` 缺值必须直接报错，不能把下一个 token（可能是远端命令）当 tag 吞掉。
     #[test]
     fn by_tag_without_value_is_an_error() {
-        let err = parse(&["hsshx", "web", "--by"]).err().expect("--by 缺值必须报错");
+        let err = parse(&["liosshx", "web", "--by"]).err().expect("--by 缺值必须报错");
         assert!(err.contains("缺少参数"), "实际: {err}");
     }
 
-    /// 传输模式下 tag 同样可用：`--by` 已登记进 is_hsshx_option，
+    /// 传输模式下 tag 同样可用：`--by` 已登记进 is_liosshx_option，
     /// 否则会被 take_job 当成远端路径静默发给服务器。
     #[test]
     fn by_tag_coexists_with_transfer_jobs() {
-        match parse(&["hsshx", "web", "--by", "ci", "--get", "/r/a.log"]).unwrap().mode {
+        match parse(&["liosshx", "web", "--by", "ci", "--get", "/r/a.log"]).unwrap().mode {
             Mode::Job(Job::Get { remote, local }) => {
                 assert_eq!(remote, "/r/a.log");
                 assert_eq!(local, ".");
@@ -1826,7 +1826,7 @@ mod tests {
     #[test]
     fn by_tag_accepts_common_tool_names() {
         for ok in ["qwen-code", "claude.code", "ci:runner", "ha1/+@:_"] {
-            let spec = parse(&["hsshx", "web", "--by", ok, "uptime"]).unwrap();
+            let spec = parse(&["liosshx", "web", "--by", ok, "uptime"]).unwrap();
             assert_eq!(spec.by.as_deref(), Some(ok), "{ok} 应被放行");
         }
     }
@@ -1835,7 +1835,7 @@ mod tests {
     /// 所以 `--put ./a /srv -p` 是合法写法（与 --force 的既有用法同形）。
     #[test]
     fn mkdir_flag_after_operands_is_still_parsed() {
-        let spec = parse(&["hsshx", "web", "--put", "./a", "/srv/in", "-p"]).unwrap();
+        let spec = parse(&["liosshx", "web", "--put", "./a", "/srv/in", "-p"]).unwrap();
         assert!(spec.mkdir, "--put 后置 -p 必须生效");
         match spec.mode {
             Mode::Job(Job::Put { ref local, ref remote_dir }) => {
@@ -1849,7 +1849,7 @@ mod tests {
     /// 长写法等价，且 -p 在 job 之前也能识别。
     #[test]
     fn mkdir_long_form_and_leading_position() {
-        let s = parse(&["hsshx", "web", "--mkdir", "--put", "./a", "/srv"]).unwrap();
+        let s = parse(&["liosshx", "web", "--mkdir", "--put", "./a", "/srv"]).unwrap();
         assert!(s.mkdir);
         assert!(matches!(s.mode, Mode::Job(Job::Put { .. })));
     }
@@ -1858,9 +1858,9 @@ mod tests {
     /// 会在所有人身上失效，静默往远端建目录。
     #[test]
     fn mkdir_defaults_off_and_put_untouched() {
-        let s = parse(&["hsshx", "web", "--put", "./a", "/srv"]).unwrap();
+        let s = parse(&["liosshx", "web", "--put", "./a", "/srv"]).unwrap();
         assert!(!s.mkdir, "缺省不得自动建目录");
-        let e = parse(&["hsshx", "web", "uptime"]).unwrap();
+        let e = parse(&["liosshx", "web", "uptime"]).unwrap();
         assert!(!e.mkdir);
     }
 
@@ -1868,10 +1868,10 @@ mod tests {
     #[test]
     fn mkdir_rejected_for_other_jobs() {
         for argv in [
-            &["hsshx", "web", "--get", "/r/a.log", "-p"][..],
-            &["hsshx", "web", "--cp", "/a", "/b", "-p"][..],
-            &["hsshx", "web", "--ls", "/tmp", "-p"][..],
-            &["hsshx", "web", "uptime", "-p"][..],
+            &["liosshx", "web", "--get", "/r/a.log", "-p"][..],
+            &["liosshx", "web", "--cp", "/a", "/b", "-p"][..],
+            &["liosshx", "web", "--ls", "/tmp", "-p"][..],
+            &["liosshx", "web", "uptime", "-p"][..],
         ] {
             // 命令位之后的 -p 原样交给远端（uptime -p），那不是「误用的开关」
             let err = match parse(argv) {
@@ -1887,21 +1887,21 @@ mod tests {
         }
     }
 
-    /// `-p` 必须登记进 is_hsshx_option：否则 `--put -p /srv` 会把 `-p` 当本地路径取走，
+    /// `-p` 必须登记进 is_liosshx_option：否则 `--put -p /srv` 会把 `-p` 当本地路径取走，
     /// 真正危险的后果在 `--get --force -p x` 这类组合里——选项被静默当路径发给服务器。
     #[test]
     fn mkdir_option_is_never_taken_as_operand() {
-        assert!(is_hsshx_option("-p"));
-        assert!(is_hsshx_option("--mkdir"));
+        assert!(is_liosshx_option("-p"));
+        assert!(is_liosshx_option("--mkdir"));
         // --put 要求两个操作数，-p 占位时必须报错而不是把 -p 当路径
-        let err = parse(&["hsshx", "web", "--put", "-p", "/srv"]).err().unwrap();
+        let err = parse(&["liosshx", "web", "--put", "-p", "/srv"]).err().unwrap();
         assert!(err.contains("--put"), "实际: {err}");
     }
 
     /// `-p` 与 `--by` 可共存：AI 发起的自动建目录上传，两个元信息都要留下。
     #[test]
     fn mkdir_coexists_with_by_tag() {
-        let s = parse(&["hsshx", "web", "--by", "qwen", "--put", "./a", "/srv/in", "-p"]).unwrap();
+        let s = parse(&["liosshx", "web", "--by", "qwen", "--put", "./a", "/srv/in", "-p"]).unwrap();
         assert_eq!(s.by.as_deref(), Some("qwen"));
         assert!(s.mkdir);
     }
@@ -1912,7 +1912,7 @@ mod tests {
     #[test]
     fn file_option_after_name_is_still_parsed() {
         let script = temp_script("after-name");
-        let spec = parse(&["hsshx", "web", "-f", &script]).unwrap();
+        let spec = parse(&["liosshx", "web", "-f", &script]).unwrap();
         assert_eq!(spec.name, "web");
         assert_eq!(exec_command(&spec), Some("uptime\n"), "-f 文件内容应成为命令");
     }
@@ -1921,7 +1921,7 @@ mod tests {
     #[test]
     fn file_option_before_name_works_too() {
         let script = temp_script("before-name");
-        let spec = parse(&["hsshx", "-f", &script, "web"]).unwrap();
+        let spec = parse(&["liosshx", "-f", &script, "web"]).unwrap();
         assert_eq!(spec.name, "web");
         assert_eq!(exec_command(&spec), Some("uptime\n"));
     }
@@ -1929,21 +1929,21 @@ mod tests {
     #[test]
     fn positional_after_command_is_not_option_parsed() {
         // 命令参数一旦开始收集，后续内容原样交给远程命令
-        let spec = parse(&["hsshx", "web", "uptime", "-f", "all"]).unwrap();
+        let spec = parse(&["liosshx", "web", "uptime", "-f", "all"]).unwrap();
         assert_eq!(exec_command(&spec), Some("uptime -f all"));
         assert!(!spec.force);
     }
 
     #[test]
     fn job_flags_take_their_operands() {
-        match parse(&["hsshx", "web", "--get", "/r/a.log"]).unwrap().mode {
+        match parse(&["liosshx", "web", "--get", "/r/a.log"]).unwrap().mode {
             Mode::Job(Job::Get { remote, local }) => {
                 assert_eq!(remote, "/r/a.log");
                 assert_eq!(local, ".", "--get 缺省落点应为当前目录");
             }
             _ => panic!("应为 Get"),
         }
-        let spec = parse(&["hsshx", "web", "--put", "./a.sh", "/tmp", "--force"]).unwrap();
+        let spec = parse(&["liosshx", "web", "--put", "./a.sh", "/tmp", "--force"]).unwrap();
         assert!(spec.force, "--force 可在操作数之后");
         match spec.mode {
             Mode::Job(Job::Put { local, remote_dir }) => {
@@ -1952,11 +1952,11 @@ mod tests {
             }
             _ => panic!("应为 Put"),
         }
-        match parse(&["hsshx", "web", "--ls"]).unwrap().mode {
+        match parse(&["liosshx", "web", "--ls"]).unwrap().mode {
             Mode::Job(Job::Ls { path }) => assert!(path.is_none(), "--ls 缺省列 home"),
             _ => panic!("应为 Ls"),
         }
-        match parse(&["hsshx", "web", "--cp", "/a", "other:/b"]).unwrap().mode {
+        match parse(&["liosshx", "web", "--cp", "/a", "other:/b"]).unwrap().mode {
             Mode::Job(Job::Cp { src, dst }) => {
                 assert_eq!(src, "/a");
                 assert_eq!(dst, "other:/b", "跨机前缀留给执行期按连接项表判定");
@@ -1968,45 +1968,45 @@ mod tests {
     /// 传输模式不得吞掉远程命令里的同类字符串。
     #[test]
     fn job_flag_inside_command_is_not_swallowed() {
-        let spec = parse(&["hsshx", "web", "echo --put /a /b"]).unwrap();
+        let spec = parse(&["liosshx", "web", "echo --put /a /b"]).unwrap();
         assert_eq!(exec_command(&spec), Some("echo --put /a /b"));
     }
 
     #[test]
     fn missing_or_excess_operands_are_errors() {
-        assert!(parse(&["hsshx", "web", "--put", "only"]).is_err(), "--put 需要两个操作数");
-        assert!(parse(&["hsshx", "web", "--stat"]).is_err(), "--stat 需要路径");
-        assert!(parse(&["hsshx", "web", "--get"]).is_err(), "--get 需要远端路径");
-        assert!(parse(&["hsshx", "web", "-f"]).is_err(), "-f 缺参数");
-        assert!(parse(&["hsshx", "web", "--ls", "a", "b"]).is_err(), "传输模式不接受多余参数");
-        assert!(parse(&["hsshx"]).is_err(), "缺连接项名");
+        assert!(parse(&["liosshx", "web", "--put", "only"]).is_err(), "--put 需要两个操作数");
+        assert!(parse(&["liosshx", "web", "--stat"]).is_err(), "--stat 需要路径");
+        assert!(parse(&["liosshx", "web", "--get"]).is_err(), "--get 需要远端路径");
+        assert!(parse(&["liosshx", "web", "-f"]).is_err(), "-f 缺参数");
+        assert!(parse(&["liosshx", "web", "--ls", "a", "b"]).is_err(), "传输模式不接受多余参数");
+        assert!(parse(&["liosshx"]).is_err(), "缺连接项名");
     }
 
     /// --force 脱离传输操作属于误用，且必须在读 stdin 之前就报错（故此处不会阻塞）。
     #[test]
     fn force_without_job_is_rejected() {
-        let err = parse(&["hsshx", "--force", "web"]).unwrap_err();
+        let err = parse(&["liosshx", "--force", "web"]).unwrap_err();
         assert!(err.contains("--force"), "实际错误: {err}");
     }
 
-    /// 回归锁：hsshx 自有选项绝不能被当成操作数取走。
+    /// 回归锁：liosshx 自有选项绝不能被当成操作数取走。
     /// 曾发生 `--get --force /x` 把字符串 "--force" 当作远端路径发给服务器（静默传错目标）。
     #[test]
     fn option_is_never_taken_as_operand() {
         assert!(
-            parse(&["hsshx", "web", "--get", "--force", "/x"]).is_err(),
+            parse(&["liosshx", "web", "--get", "--force", "/x"]).is_err(),
             "--force 不得被当成远端路径"
         );
         assert!(
-            parse(&["hsshx", "web", "--put", "./a", "--force"]).is_err(),
+            parse(&["liosshx", "web", "--put", "./a", "--force"]).is_err(),
             "--force 不得被当成远端目录"
         );
         assert!(
-            parse(&["hsshx", "web", "--stat", "--ls"]).is_err(),
+            parse(&["liosshx", "web", "--stat", "--ls"]).is_err(),
             "--ls 不得被当成 --stat 的路径"
         );
         // 以 -- 开头的真实路径仍要能用（它不等于任何自有选项）
-        match parse(&["hsshx", "web", "--get", "./--weird-name"]).unwrap().mode {
+        match parse(&["liosshx", "web", "--get", "./--weird-name"]).unwrap().mode {
             Mode::Job(Job::Get { remote, .. }) => assert_eq!(remote, "./--weird-name"),
             _ => panic!("应解析为 Get"),
         }

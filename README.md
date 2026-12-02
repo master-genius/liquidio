@@ -1,4 +1,4 @@
-# HetuShell 河图终端
+# LiquidIO 终端
 
 一款**创新的现代终端**：本质是「终端 +（AI、工具链等）」的融合体验，SSH 是它天然内建的能力。
 远程连接采用**自实现的 SSH 协议栈**（纯 Rust `russh`，不调用系统 `ssh` 命令），配合 Tauri WebUI，
@@ -35,9 +35,9 @@
 
 本地终端随包附带以下命令（安装到用户配置目录 `bin/` 下，追加到 PATH 末尾，不影响系统同名命令）：
 
-- **`hssh <连接项名称>`** / **`hssh 用户@主机 [选项]`** — 在应用内打开自实现 SSH 连接（带远程文件面板），等价于在连接面板点击。支持 `--prod` 模式（连接后自动执行命令并可选退出）、`--file`/`--stdin` 批量喂入、`hsshprod` 快捷别名。
-- **`hexit`** — 直接退出当前 HetuShell 窗口（跳过确认弹窗，仍保存会话快照，下次启动恢复）。不影响其他 HetuShell 实例。
-- **`himage <图片路径|目录> [...]`** — 在终端内弹出图片查看器。
+- **`liossh <连接项名称>`** / **`liossh 用户@主机 [选项]`** — 在应用内打开自实现 SSH 连接（带远程文件面板），等价于在连接面板点击。支持 `--prod` 模式（连接后自动执行命令并可选退出）、`--file`/`--stdin` 批量喂入、`liosshprod` 快捷别名。
+- **`lioexit`** — 直接退出当前 LiquidIO 窗口（跳过确认弹窗，仍保存会话快照，下次启动恢复）。不影响其他 LiquidIO 实例。
+- **`lioimage <图片路径|目录> [...]`** — 在终端内弹出图片查看器。
   - 图片文件直接打开；目录自动扫描图片（按名排序，上限 300 张）；多参数混合支持。
   - 80% 屏幕居中模态弹窗，毛玻璃透明背景，支持最大化/还原。
   - 缩放（滚轮/按钮）、旋转（90° 步进）、拖拽平移、适应窗口/100% 双击切换。
@@ -66,8 +66,8 @@ CI 会在 Linux / Windows / macOS(Intel+Apple Silicon) 四个环境自动构建�
 并把 deb/rpm/AppImage/msi/exe/dmg 全部上传到 Release 草稿：
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.0.1
+git push origin v0.0.1
 ```
 
 也可在 GitHub 页面 Actions → release → Run workflow 手动触发。CI 会在四个环境并行构建：
@@ -102,28 +102,28 @@ FUSE 3，导致 AppImage 启动失败，报错常被显示为"二进制文件不
 
 ```bash
 # A. 免 FUSE 直接解压运行（最省事）
-./HetuShell_0.1.0_amd64.AppImage --appimage-extract-and-run
+./LiquidIO_0.0.1_amd64.AppImage --appimage-extract-and-run
 
 # B. 安装 FUSE 2
 sudo apt install libfuse2        # Debian/Ubuntu
 sudo dnf install fuse-libs       # Fedora
 
 # C. 直接用 deb / rpm（不依赖 FUSE，推荐）
-sudo dpkg -i HetuShell_0.1.0_amd64.deb
+sudo dpkg -i LiquidIO_0.0.1_amd64.deb
 ```
 
 若怀疑文件在传输中被截断，可校验（构建时会随产物给出 sha256）：
-`sha256sum HetuShell_0.1.0_amd64.AppImage`。AppImage 是有效文件的话，前 12 字节为
+`sha256sum LiquidIO_0.0.1_amd64.AppImage`。AppImage 是有效文件的话，前 12 字节为
 `7f454c46 02010100 41490200`（ELF 头 + AppImage type-2 魔数 `AI\x02`）。
 
 ### 界面渲染异常（花屏 / 空白 / 卡顿）
 
-Linux 上 HetuShell 使用系统自带的 **WebKitGTK**（Tauri/WRY 的机制，见下）。个别显卡/驱动组合下
+Linux 上 LiquidIO 使用系统自带的 **WebKitGTK**（Tauri/WRY 的机制，见下）。个别显卡/驱动组合下
 可尝试禁用合成或 DMA-BUF 渲染：
 
 ```bash
-WEBKIT_DISABLE_DMABUF_RENDERER=1 ./HetuShell        # 常见花屏修复
-WEBKIT_DISABLE_COMPOSITING_MODE=1 ./HetuShell
+WEBKIT_DISABLE_DMABUF_RENDERER=1 ./LiquidIO        # 常见花屏修复
+WEBKIT_DISABLE_COMPOSITING_MODE=1 ./LiquidIO
 ```
 
 ### 终端文字乱码（字符显示错乱）
@@ -142,8 +142,8 @@ macOS 用 WKWebView——以换取几 MB 的极小体积。因此 Linux 上**不
 统一的 Chromium 内核，只能改用 Electron/CEF 技术栈重构，会牺牲体积优势。Servo/Verso 作为 WRY 的
 实验性后端仍不成熟，暂不适合生产。
 
-配置保存在每个用户各自的配置目录 `hetushell/` 下（Linux: `~/.config/hetushell/`，
-macOS: `~/Library/Application Support/hetushell/`，Windows: `%APPDATA%\hetushell\`），按用途分文件：
+配置保存在每个用户各自的配置目录 `liquidio/` 下（Linux: `~/.config/liquidio/`，
+macOS: `~/Library/Application Support/liquidio/`，Windows: `%APPDATA%\liquidio\`），按用途分文件：
 - `settings.json` — 界面与行为偏好
 - `profiles.json` — 连接项（名称、主机、认证方式、私钥内容、备注等；**不含密码/口令**，文件权限 0600）
 - `session.json` — 最后的会话（仅记录标签页来源的连接项 id，据此从 profiles.json 取回参数恢复；临时/手输或未保存凭据的连接不恢复）

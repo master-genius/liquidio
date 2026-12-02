@@ -1,18 +1,23 @@
-# Liquid 分支改造方案（设计分析稿）
+# LiquidIO 改造方案（设计分析稿）
 
-> 状态：**待评审**，未开始编码。
-> 基线：分支 `liquid`，HEAD `be7ecfb`（3.5.1）。
-> 本文所有「现状」条目均按代码核实并标注 文件:行，不是按计划记忆写的。
+> 状态：**待评审**，功能未开始编码（唯一例外见 §1.4 高光判据，已落进 `themes.ts`）。
+> **项目性质（2026-12-02）**：liquidio 是**独立项目**，不再是 hetushell 的分支；
+> git 历史已重开（仅 `first` 与 `add actions flow` 两个提交），故本文**所有历史 git 引用**
+> （分支 `liquid`、HEAD `be7ecfb`、3.5.1/3.5.2 等版本号）**在本仓均不存在**，应视为
+> 撰写当时的 HetuShell 侧记录，不是可复现坐标。当前版本 `0.0.1`。
+> 文中「master」一词一律指「改造前的基线行为」，非本仓分支。
+> 阶段 1（标识与配置域独立）**已落地**，见 §5 与 §9。
+> 本文其余「现状」条目均按代码核实并标注 文件:行，不是按计划记忆写的。
 
 ---
 
 ## 0. 一句话终态
 
-> 打开应用后不再常驻「标签栏」：tab 概念与数据结构**完全保留**，只是换成顶栏一个网格图标 + 快捷键唤出的**卡片式 tab 选择器**（每张卡片 = 原 tab 标题 + 该 tab 的色块热图）。tab 内部屏幕被一棵**网格布局树**铺满，每个格子要么挂着终端、要么挂着组件（hfile/himage/…）、要么是**空的待认领区域**；**左上角的主终端格是该 tab 的主区域，恒占宽高各 ≥50%**，且**同一 tab 内同类组件不重复出现**；组件含文件面板（升级为可写文件管理器）、待办、系统负载、资讯订阅；顶部有一层更实但仍透出的玻璃菜单。背景默认由**算法生成**（分形/超公式等，不内置图片，随主题配色）；
+> 打开应用后不再常驻「标签栏」：tab 概念与数据结构**完全保留**，只是换成顶栏一个网格图标 + 快捷键唤出的**卡片式 tab 选择器**（每张卡片 = 原 tab 标题 + 该 tab 的色块热图）。tab 内部屏幕被一棵**网格布局树**铺满，每个格子要么挂着终端、要么挂着组件（liofile/lioimage/…）、要么是**空的待认领区域**；**左上角的主终端格是该 tab 的主区域，恒占宽高各 ≥50%**，且**同一 tab 内同类组件不重复出现**；组件含文件面板（升级为可写文件管理器）、待办、系统负载、资讯订阅；顶部有一层更实但仍透出的玻璃菜单。背景默认由**算法生成**（分形/超公式等，不内置图片，随主题配色）；
 > 材料严格按 Apple 分层：**导航层才是玻璃**（顶栏/浮层/菜单/弹窗，含真折射 lensing），
 > **内容层不做玻璃**（终端/列表/图表用薄填充透出壁纸），禁止玻璃叠玻璃（§1.3）。
 
-与 master 的关系：**共享后端能力，前端 UI 主干分叉**。`src-tauri/src/ssh/*`、`local.rs` 的 SSH/PTY/传输栈与 `ipc.ts` 现有 48 条命令语义不动；
+与改造前基线的关系：**后端能力全量继承，前端 UI 主干分叉**。`src-tauri/src/ssh/*`、`local.rs` 的 SSH/PTY/传输栈与 `ipc.ts` 现有 48 条命令语义不动；
 本次唯一新增命令面是文件面板的写操作（§4.6.1，+6 条 `fs_*`），因为现状后端**完全没有文件系统写能力**。
 
 ---
@@ -415,8 +420,8 @@ export const registry = new Map<WidgetKind, WidgetDef>();
 | 组件 | 现状 | 迁移 | 成本 |
 |---|---|---|---|
 | 本地/远程文件管理器 | `Explorer`（`explorer.ts:114`）已完全自包含：只依赖 `ExplorerBackend{list,home}` 接口（`explorer.ts:29-37`），`main.ts` 里现成有 `localBackend()` / `remoteBackend(connId)`（`main.ts:1691`） | 进格子只需包适配器；**但「升级」要补 6 类写操作**（§4.6） | 适配器低 / 升级中~高 |
-| hfile 浮动层 | `main.ts:432-486`：手工建 `.hfile-overlay` div，按 `pane.element.getBoundingClientRect()` 定 size，挂 body，capture 阶段拦 ESC | 变成「挂进 slot」，**删掉整段 fixed 定位与 ESC 拦截代码**（这是本次改造里少见的「直接删代码」的收益） | **低（净简化）** |
-| himage 查看器 | `handleHimage`（`main.ts:311-325`）已经支持 `mount` 到 `tab.layout.container` | 同上，mount 目标换成 slot | 低 |
+| liofile 浮动层 | `main.ts:432-486`：手工建 `.liofile-overlay` div，按 `pane.element.getBoundingClientRect()` 定 size，挂 body，capture 阶段拦 ESC | 变成「挂进 slot」，**删掉整段 fixed 定位与 ESC 拦截代码**（这是本次改造里少见的「直接删代码」的收益） | **低（净简化）** |
+| lioimage 查看器 | `handleHimage`（`main.ts:311-325`）已经支持 `mount` 到 `tab.layout.container` | 同上，mount 目标换成 slot | 低 |
 | 左右侧边栏面板 | `#remote-panel` / `#explorer-panel`（`index.html:61-63`）+ `panelResize.ts`（比例存 localStorage） | 删除；浮动能力改由统一宿主协议承担（§4.6.3） | 低（净删 ~256 行） |
 | 传输面板 | `transfers.ts` 状态机（begin/update/complete/fail + armRetry） | 保留为全局浮层（不属于任何格子，跨 tab） | 低 |
 
@@ -440,15 +445,15 @@ export const registry = new Map<WidgetKind, WidgetDef>();
 
 **唯一真正的语义损失**：现状能「全屏终端 + 临时掀开文件树看一眼 + 立刻滑走」，这个动作不需要重排布局、
 不打断当前视线焦点。收进网格后，「临时看一眼」变成一次结构性操作（切格子 / 开新格）。
-`hfile`（无 `-w`）那个「等同再点一次图标」的开关手感会退化。
+`liofile`（无 `-w`）那个「等同再点一次图标」的开关手感会退化。
 
 **推荐：方案 C —— 网格为主，保留「临时预览浮层」这一能力（但不保留侧栏实现）。**
-1. 主路径：文件管理器作为 `hfile` 组件进网格；两个固定 `aside` 与 `panelResize.ts` 下线
+1. 主路径：文件管理器作为 `liofile` 组件进网格；两个固定 `aside` 与 `panelResize.ts` 下线
    （净减 96 行 + `main.ts:1639-1799` 约 160 行面板同步逻辑）。
-2. 「临时掀开」的手感交给**已有的** `hfile -w` 浮动层（`main.ts:432-486`）承担 —— 它本来就是为
+2. 「临时掀开」的手感交给**已有的** `liofile -w` 浮动层（`main.ts:432-486`）承担 —— 它本来就是为
    「不重排布局地看一眼」设计的。于是该能力从「侧栏专属」变成「任意组件通用」，覆盖面反而更大。
 3. 即：**侧栏只是 `-w` 浮动层的一个退化特例**。删掉它不丢能力，只丢一个键位；
-   把 `hfile`（无参）从「开关侧栏」改映射为「在当前格旁切出一个 hfile 子格」。
+   把 `liofile`（无参）从「开关侧栏」改映射为「在当前格旁切出一个 liofile 子格」。
 
 三个诉求同时满足：网格是唯一组织范式、`panelResize` 这类补丁代码消失、「临时看一眼」手感更强。
 
@@ -532,7 +537,7 @@ Grid 退化为单个 primary cell 并重建终端区（对齐现状「最后一�
 
 把 I2（primary ≤50%×50%）与内层 `MAX_SPLIT_DEPTH=5` 相乘，在 1280×820 下：
 
-| | master（现状） | liquid（本方案） |
+| | 改造前基线（现状） | liquidio（本方案） |
 |---|---|---|
 | 终端可占空间 | 整窗 1280×820 | primary = **640×410**（I2 的上界即此） |
 | 叠满 4 次 0.5 切分后最窄 | 1280×0.5⁴ = **80px ≈ 10 列** | 640×0.5⁴ = **40px ≈ 5 列** |
@@ -627,7 +632,7 @@ export class WidgetIndex {
 
 > 「文件面板等仍然有弹出浮动的功能」
 
-即浮动层与格子**两种宿主共存**，`hfile -w` 的既有语义不变（不重排布局地看一眼）。做法是**统一宿主协议**：
+即浮动层与格子**两种宿主共存**，`liofile -w` 的既有语义不变（不重排布局地看一眼）。做法是**统一宿主协议**：
 
 ```ts
 // widgets.ts
@@ -637,10 +642,10 @@ interface FloatingHost { element: HTMLElement; bounds: DOMRect; close(): void; }
 ```
 `Explorer` 等组件**只认 `mount: HTMLElement`**，不关心它是 slot 还是浮层容器。于是：
 - 进格子 → mount 到 `slot.el`
-- 浮层 → mount 到 `.hfile-overlay`（现有 DOM 结构不动）
+- 浮层 → mount 到 `.liofile-overlay`（现有 DOM 结构不动）
 - **同一实例不能同时两处**：`widget.host` 单一所有权，打开浮层时若该组件已在格子里 → 浮层不新建实例，
   而是把格子实例"摘出-挂到浮层"，关闭时挂回原 slot。避免两个 Explorer 实例对同一目录并发刷新的竞态。
-- 浮层要**跟随格子尺寸**：现状 `hfile -w` 是一次性取 `getBoundingClientRect()`（`main.ts:435-441`），
+- 浮层要**跟随格子尺寸**：现状 `liofile -w` 是一次性取 `getBoundingClientRect()`（`main.ts:435-441`），
   格子 resize 后浮层就错位了。改成挂 ResizeObserver（`pane.ts` 已有同款用法可循）。
 - ESC 关闭的 capture 拦截（`main.ts:476`）保留，但要**只在浮层有焦点时拦**，否则会吞掉格子里终端的 ESC。
 
@@ -710,7 +715,7 @@ interface TodoImage {
 
 `marked` 输出直接进 `innerHTML` = 存储型 XSS。现状全仓 27 处 `innerHTML`（`ui.ts`/`dialogs.ts`/`explorer.ts`）
 **输入都是应用自己生成的字符串**，唯一例外是 `showFileTooltip` 把文件名塞进 DOM —— 而项目对不可信输入的
-既有态度非常明确（`local.rs:296`：hssh 脚本的存在就是为防「恶意文件名伪造 OSC」）。所以：
+既有态度非常明确（`local.rs:296`：liossh 脚本的存在就是为防「恶意文件名伪造 OSC」）。所以：
 
 1. **CSP 现在是 `null`**（`tauri.conf.json:27`）—— 无脚本限制。`markdown` 组件一上就必须补 CSP，
    至少 `script-src 'self'`。这是**新引入的攻击面**，不能省。
@@ -824,80 +829,100 @@ function resolveLoadTarget(primarySlot: Slot | null, tab: Tab): LoadTarget {
 
 ---
 
-## 5. 配置目录迁移 `~/.config/liquidio`
+## 5. 标识与配置域独立 `~/.config/liquidio`（✅ 已落地 2026-12-02）
 
-### 5.1 后端路径的唯一收敛点（好消息）
+> **本节性质已变更**：原写作「配置目录迁移」，前提是 liquid 为 hetushell 的分支、需从旧目录搬迁。
+> 该前提已作废 —— **liquidio 是独立软件，与 HetuShell 此后互不相关**，
+> 故本节记录的是**已落地的独立化事实**，不存在迁移，也**不继承 HetuShell 的任何数据**。
+> 下文 `master` 一词均指改造前的基线行为（原 HetuShell 主干），非本仓分支。
 
-`src-tauri/src/settings.rs:288-294` 的 `config_dir()` 是**唯一的 join("hetushell") 源头**，其余全部派生：
+### 5.1 后端路径的唯一收敛点
+
+`src-tauri/src/settings.rs:289-294` 的 `config_dir()` 是**唯一的 `join("liquidio")` 源头**，其余全部派生：
 
 ```
 config_dir() → settings_path:297 / profiles_path:301 / session_path:306 / legacy_session_path:311
-            → known_hosts_path:316 / conns_dir:325 / bin_dir:340 → slot.rs:16 的 slots/
+            → known_hosts_path:316 / conns_dir:325 / bin_dir:339 → slot.rs:16 的 slots/
 ```
 
-### 5.2 但 `config_dir()` 之外还有 4 处硬编码（必须一起改，否则「半个应用在新目录」）
+### 5.2 `config_dir()` 之外的 4 处硬编码（已逐一收口）
 
-| 位置 | 内容 | 处理 |
+| 位置 | 内容 | 现状 |
 |---|---|---|
-| `cache.rs:46-48` | `dirs::cache_dir().join("hetushell")` 图片缓存 | → `liquidio` |
-| `lib.rs:1601` | `temp_dir().join("hetushell_cache")` 连接专属缓存 | → `liquidio_cache`（注意 `cache_dir` 命令在前端被用于远端图片路径） |
-| `bin/hsshx.rs:1556,1560` | 帮助文案里写死 `~/.config/hetushell/conns/` | 改为从 `conns_dir()` 取实际路径打印，别写死（否则 CLI 说不清自己落哪儿） |
-| `local.rs:205,643` + 内建脚本 | hssh/hfile 脚本的 PATH 注入与文案 | 路径来自 `bin_dir()` 自动跟随；只需复核脚本内字面量 |
+| `cache.rs:48` | `dirs::cache_dir().join("liquidio")` 图片缓存 | ✅ 已独立 |
+| `lib.rs:1601` | `temp_dir().join("liquidio_cache")` 连接专属缓存 | ✅ 已独立（`cache_dir` 命令在前端被用于远端图片路径） |
+| `bin/liosshx.rs:1556,1560` | 帮助文案里写死 `~/.config/liquidio/conns/` | ⚠ 字面量已随改名更新，但仍是**写死**；改为从 `conns_dir()` 取实际路径打印仍未做（否则 CLI 说不清自己落哪儿） |
+| `local.rs:205,643` + 内建脚本 | liossh/liofile 脚本的 PATH 注入与文案 | ✅ 路径来自 `bin_dir()` 自动跟随；脚本内字面量已复核 |
+| `settings.rs:690` | 单测里的临时配置目录 `tmp.join("liquidio")` | ✅ 必须与 `config_dir()` 同名，否则 `legacy_file_migrates_and_persists` 读不到自己写的文件 |
 
-### 5.3 ✅ 破坏性项已裁定（2026-12-01）：identifier + productName 全改
+### 5.3 ✅ 已落地（2026-12-02 全量改名，含 Cargo 包名）
 
 1. **`tauri.conf.json:5` → `dev.liquidio.app`；`:3`/`:16` `productName`/窗口标题 → `LiquidIO`。**
-   已知代价（不可逆）：应用被系统视为全新软件 —— 桌面图标 / WM_CLASS / 已授权限 / 自动更新链全部重置。
-   ⚠ WM_CLASS 变化会影响现有窗口管理规则（用户若配了 i3/Hyprland 针对 HetuShell 的规则需重建），提一句备忘。
-2. **Cargo 包名 / lib name 本次不改**：`hetushell` / `hetushell_lib`（`Cargo.toml:2,12`）、`bin/hsshx.rs:27-32` 的
-   `use hetushell_lib::…`、`main.rs:5`。改名牵动 `default-run` 与既有构建脚本/CI，而内部标识与外部配置目录无耦合。
-3. **改名会外溢到用户可见文案，共 4 类（已 grep 实数：全仓 `HetuShell|hetushell` 命中 local.rs 11 / main.ts 4 / tauri.conf 3 / explorer.ts 3 / themes.ts 2 / index.html 2 / pane.ts 1 / panelResize.ts 1 / dialogs.ts 1）**：
+   代价（不可逆）：应用被系统视为全新软件 —— 桌面图标 / WM_CLASS / 已授权限全部重置。
+   ⚠ WM_CLASS 变化会影响现有窗口管理规则（若配了 i3/Hyprland 针对 HetuShell 的规则需为新应用重建）。
+2. **Cargo 包名 / lib name 已一并改**（推翻 2026-12-01 的「本次不改」裁定）：
+   `Cargo.toml:2` `name = "liquidio"`、`:9` `default-run = "liquidio"`、`:12` `[lib] name = "liquidio_lib"`，
+   连带 `main.rs:5` 的 `liquidio_lib::run()`、`bin/liosshx.rs` 的 `use liquidio_lib::…`、
+   `Cargo.lock` 自身条目、`src-tauri/tests/*.rs` 的 5 处 `use liquidio_lib::…`。
+   理由：独立软件没有「怕牵动既有 CI」的顾虑（原裁定的唯一依据），内部标识留旧名只会成为长期负债。
+   二进制名 `hsshx` → `liosshx`（`[[bin]] name` 与文件 `src-tauri/src/bin/liosshx.rs` 同步改）。
+3. **内置命令改名规则 = 统一前缀 `h` → `lio`**（不止用户点名的 4 条，同一规则推导）：
+   `hssh→liossh`、`hsshx→liosshx`、`hfile→liofile`、`himage→lioimage`、
+   `hexit→lioexit`、`hsshprod→liosshprod`、`hctl→lioctl`。
+   连带内部标识符：`HSSH_TOKEN→LIOSSH_TOKEN`、`HSSH_TTY→LIOSSH_TTY`、`HSSH_PANE→LIOSSH_PANE`、
+   `HSSH_MAX_RETRIES→LIOSSH_MAX_RETRIES`、`hssh_out→liossh_out`、`hsshToken→liosshToken`、
+   `hsshProfile→liosshProfile`、`hsshRetries→liosshRetries`、`hsshReply→liosshReply`（含 IPC 命令名 `hssh_reply→liossh_reply`）。
+   ⚠ **`settings.json` 的存储键 `hsshProfile`/`hsshRetries` 已随之变为 `liosshProfile`/`liosshRetries`** ——
+   因配置域全新（§5.1）不存在旧键需兼容，故无需 serde 别名；若将来要读旧 HetuShell 配置才需要 `#[serde(alias)]`。
+4. **改名外溢到用户可见文案，共 4 类**：
 
 | 类别 | 位置 | 处理 |
 |---|---|---|
-| 内建脚本正文与帮助 | `local.rs:185,205-212,296,301,499,513,591,597`（「仅在 HetuShell 本地终端内有效」等） | 阶段 1 一起改，否则 `hssh`/`hexit` 报错文案与新品牌不符 |
-| 主题显示名 | `themes.ts:35,141`「HetuShell 暗色（默认）」 | 改；**主题 id `"dark"/"light"` 不动**（是 settings.json 的存储值，改了会让老配置的 theme 字段失配） |
+| 内建脚本正文与帮助 | `local.rs:185,205-212,296,301,499,513,591,597`（「仅在 LiquidIO 本地终端内有效」等） | ✅ 已随阶段 1 改完，否则 `liossh`/`lioexit` 报错文案与新品牌不符 |
+| 主题显示名 | `themes.ts:35,141`「LiquidIO 暗色（默认）」 | 改；**主题 id `"dark"/"light"` 不动**（是 settings.json 的存储值，改了会让老配置的 theme 字段失配） |
 | 窗口标题 / 关于框 / 退出确认 | `index.html:6,45`、`dialogs.ts:46`、`main.ts:1901-1902` | 改 |
-| **MIME 与 localStorage 键** | `explorer.ts:13,15` 的 `application/x-hetushell-*`、`explorer.ts:51` 的 `hetushell-explorer-view`、`panelResize.ts:38` 的 `hetushell-panel-*` | MIME 只在同一 webview 内自收发（拖放），改需 `explorer.ts` + `main.ts` 的 drop 判据同步，**建议本次不改**（无用户可见性，纯内部协议）；localStorage 键反正随 identifier 切换而重置，改不改都不迁移 |
-| `hfile`/`hssh` 脚本落地的 bin 目录 | 来自 `bin_dir()`，自动跟随 `config_dir()` | 无需单独处理 |
-4. **迁移策略**：首次启动时若 `~/.config/liquidio` 不存在且 `~/.config/hetushell` 存在 → **复制**
-   settings / profiles / known_hosts / `session-<slot>.json`（**不删源**，保证可回退 master）。
-   - session 继承**零成本**（§3.2 裁定后）：tab 概念没变，旧 `SessionTab[]` 直接可读，`layout` 二叉树原样有效，
-     leaf 缺 `widget` 即按 `"term"` 解释（§6）。**这是「保留核心功能」最直接的一环。**
-   - `conns/` 租约目录**不迁移**：那些 flock 属于正在运行的 master 进程，复制过来会让 liquid 误认「有活跃连接」。
-   - ⚠ slot 语义连带：`slot.rs:16` 的 `slots/<N>.lock` 在新目录下重新分配。若 master 正在跑且 liquid 同时起，
-     两者会各自拿到 slot 0、各写自己目录的 `session-0.json` —— 互不覆盖（目录已分家），这是**期望行为**，
-     但要确认「复制过来的 session-0.json 可能已被 master 更新」的时序：迁移只在目录不存在时做一次，之后各写各的。
+| **MIME 与 localStorage 键** | `explorer.ts:13,15` 的 `application/x-liquidio-*`、`explorer.ts:51` 的 `liquidio-explorer-view`、`panelResize.ts:35` 的 `liquidio-panel-*` | ✅ 已一并改。**实测无风险**：MIME 与 localStorage 键在收发两侧都走同一常量（`DND_MIME`/`DL_MIME` 由 `explorer.ts` 导出、`main.ts:14-15` 引入后用于 `types.includes`/`getData`），不存在第二处字面量需同步；localStorage 键随 identifier 切换自然清空，无需迁移 |
+| `liofile`/`liossh` 脚本落地的 bin 目录 | 来自 `bin_dir()`，自动跟随 `config_dir()` | 无需单独处理 |
+
+5. **不做任何数据迁移（2026-12-02 裁定）**：liquidio 与 HetuShell 是两个独立软件，此后互不相关。
+   - 配置域全新：`~/.config/liquidio` 从零开始，**不读、不复制、不删除** `~/.config/hetushell` 的任何字节。
+   - 因此 §5.3-3 提到的 serde 存储键改名无需 `#[serde(alias)]`；`conns/` 租约目录、slot 分配也天然各走各的。
+   - 用户若要沿用旧连接项，走既有入口 `profiles_list` 合并 `sshcfg::import()`（读 `~/.ssh/config`）重新导入，
+     而不是搬 `profiles.json`。
 
 ### 5.4 前端存储
 
 现状只有 3 处 `localStorage`（`explorer.ts:149,233` 视图模式、`panelResize.ts:25,85` 面板比例）。注意：**Tauri 的 localStorage 是按 identifier 隔离的**，改 identifier 后这些值自然清空，无需迁移。
 
-### 5.5 ✅ 「会不会影响 hetushell」—— 逐项核实结论（2026-12-02）
+### 5.5 ✅ 与 HetuShell 的关系：两个软件，此后互不相关（2026-12-02 定稿）
 
-结论：**数据面完全隔离，可双实例并跑；但有 3 个"独立"的定价要认。**
-
-**隔离得很干净的部分（都核实到实现）**：
+结论：**数据面完全隔离。这不是"分支间的兼容问题"，而是两个独立应用的天然边界。**
+下表保留的唯一价值，是证明**同一台机器上两者可共存而互不干扰**（老用户不必卸载 HetuShell 即可装 liquidio）。
 
 | 项 | 隔离依据 |
 |---|---|
-| settings/profiles/session/known_hosts/bin/slots | 全派生自 `settings.rs:288` 单点，无残留引用 |
+| settings/profiles/session/known_hosts/bin/slots | 全派生自 `settings.rs:289` 单点；liquidio 侧已全部改为 `liquidio`，无残留 `hetushell` 引用（已 grep 确认全仓零命中） |
 | **跨进程文件锁** | `update_locked`（`settings.rs:393`）的锁路径是 `path.with_extension("json.lock")` —— **锁跟数据文件走**，两应用不争锁 |
 | **slot 分配** | `slot.rs:16` 的 `slots/<N>.lock` 在各自目录下 → 两边都能拿 slot 0，各写各的 `session-0.json`，互不覆盖 |
-| 图片缓存清理 | `cache.rs:140` 的 `sweep()` 只扫自己的 `preview_dir()`，不会误删对方条目 |
-| 内建脚本 | `local.rs:711` 把 bin_dir **追加**（非前置）到本地 shell PATH，且脚本运行时才读 `$HSSH_TOKEN`；即便从 master 终端里起了 liquid，PATH 里残留的也是 master 自己的脚本，行为正确 |
+| 图片缓存清理 | `cache.rs` 的 `sweep()` 只扫自己的 `preview_dir()`，不会误删对方条目 |
+| 内建脚本 | `local.rs` 把 `bin_dir()` **追加**（非前置）到本地 shell PATH，脚本运行时才读 `$LIOSSH_TOKEN`；即便从 HetuShell 终端里起 liquidio，PATH 里残留的也是 HetuShell 自己的 `hssh` 系列脚本，各自正确 |
 | 已知边界 | `known_hosts.json.lock` 同理跟目录走（`conn.rs:377`），两边 TOFU 互不阻塞 |
 
-**3 个定价（不是 bug，但要有预期）**：
+**由此产生的三条既定后果（不是 bug，是独立软件的应有语义）**：
 
-1. **`hssh listconn` / `killconn` 跨应用彻底失效**。`lease.rs:206/274` 走 `conns_dir()`，分家后 liquid 看不见也杀不掉 master 建的连接（反之亦然）。后果：同一台服务器可能被两套连接同时占满而任何一边都看不到全局。共享 `conns/` 不是选项 —— flock 归属对方进程，共享只会误判死活。
-2. **profiles 复制后永久分叉**：`load_profiles()` 也在 config_dir 下，之后两边各改各的。补救入口现成 —— `profiles_list` 本就合并 `sshcfg::import()`（读 `~/.ssh/config`），重新导入永远可用。
-3. **known_hosts 是否继承 = 一笔安全账**（需你确认，见 §10-O）。`conn.rs:367` 的态度很硬：「指纹库损坏时不能清空后重新信任，那等于放行中间人」。继承等于让新代码路径接收一份它自己没验证过的信任集。
-   **我倾向继承**：不继承会让首次连接所有旧主机时批量弹 TOFU 警告，用户会练出"闭眼确认"的肌肉记忆 —— 那比继承信任库更危险。且 known_hosts 描述的是"这批服务器是谁"，本质是主机属性而非应用属性。
+1. **`liossh listconn` / `killconn` 看不见也管不了 HetuShell 的连接**。`lease.rs` 走 `conns_dir()`，各在自家目录下。
+   这是**期望行为**（两个软件本就不该互相处置进程），但要有预期：同一台服务器可能被两边各占若干连接，任何一边都看不到全局。
+   共享 `conns/` 不是选项 —— flock 归属对方进程，共享只会误判死活。
+2. **连接项各自独立维护**：不存在"复制后分叉"问题（本来就没复制）。要从头建 liquidio 的连接项，走
+   `profiles_list` 合并的 `sshcfg::import()`（读 `~/.ssh/config`）导入即可。
+3. **known_hosts 各自一份，互不继承**（§10-O 由此关闭）：liquidio 首次连接任何主机都会走一次 TOFU。
+   这是独立软件的正当安全姿态 —— 不接收另一份程序自己没验证过的信任集（`conn.rs:367`：
+   「指纹库损坏时不能清空后重新信任，那等于放行中间人」）。
+   ⚠ 代价是首次批量确认，操作纪律见 §10-O 的说明。
 
-**两处对我此前说法的纠正（已核实）**：
-- ❌ 我之前说"自动更新链重置"—— **项目没有 updater**（`Cargo.toml`/`tauri.conf.json` 均无）。真实影响是：`productName` 变更后 bundle 文件名变（`HetuShell.deb` → `LiquidIO.deb`），**包名不同 → 新旧两份会并存安装**，卸载需手动清旧；另外 `.github/workflows/release.yml` 的 `releaseName: "HetuShell ..."` 要同步改。
-- ⚠ 新增一处易漏点：`lib.rs:1658` 的窗口几何状态 `.window-state.json` 也在 config_dir 下（注释显示这里曾踩过 `app_config_dir()` 静默 ENOENT 的坑，`:1898`），随 `config_dir()` 自动迁移，但**迁移时要一并复制**，否则新实例首次启动会丢窗口位置。
+**两处对旧说法的纠正（已核实）**：
+- ❌ 原文写"自动更新链重置"—— **项目没有 updater**（`Cargo.toml`/`tauri.conf.json` 均无）。真实影响是 bundle 文件名随 `productName` 变（`HetuShell_*.deb` → `LiquidIO_*.deb`），**包名不同 → 与 HetuShell 并存安装**，卸载需手动清旧；`.github/workflows/release.yml` 的 `releaseName` 已同步改为 `LiquidIO`。
+- ⚠ 易漏点：`lib.rs:1658` 的窗口几何状态 `.window-state.json` 也在 `config_dir()` 下（此处曾踩过 `app_config_dir()` 静默 ENOENT 的坑，见 `:1898` 注释）。因不做迁移，liquidio 首次启动**必然丢窗口位置**（从零开始），这是全新配置域的正常表现，不是缺陷。
 
 ---
 
@@ -909,7 +934,7 @@ config_dir() → settings_path:297 / profiles_path:301 / session_path:306 / lega
 // types.ts:104 的 SessionTab —— 只增不改
 export interface SessionTab {
   local: boolean; name: string; profileId?: string | null;
-  cwd?: string | null; hsshProfile?: string | null; hsshRetries?: number | null;
+  cwd?: string | null; liosshProfile?: string | null; liosshRetries?: number | null;
   /** 终端区内部的分屏树：沿用现有 SessionLayout（types.ts:99），语义与格式一字不动 */
   layout?: SessionLayout | null;
   /** 新增：外层网格。缺省 = 旧会话，恢复成「单个 primary cell + 其内 layout 那棵树」 */
@@ -953,8 +978,8 @@ export interface SessionTab {
 | 全部 48 条 Tauri 命令的**语义**与 `ipc.ts` 契约 | `lib.rs` generate_handler ↔ `ipc.ts` api 一一对应；本次只**增**不减（+6 条 `fs_*`，§4.6.1），既有 48 条签名与行为一字不动 |
 | SSH 连接状态机、TOFU 指纹、重连退避 | `ssh/conn.rs`（a41efa8 刚重构完） |
 | per-pane Channel、读写半分离、park/unpark | `ssh/pane.rs`、`pane.ts` 的 `resumeChannel`/`unparkFromSsh`（`main.ts:862`） |
-| hsshx CLI 与 lease 跨进程可见性 | `ssh/xfer.rs`、`ssh/lease.rs::kill_allowed`（唯一实现点，不动） |
-| 五个 OSC（7/1729/1730/1731/1732/1734）+ 双重门控安全模型 | `pane.ts:277+`：`isLocal` + `hsshToken` 校验，**远程主机不得驱动客户端** —— 任何新组件必须复用这套门控 |
+| liosshx CLI 与 lease 跨进程可见性 | `ssh/xfer.rs`、`ssh/lease.rs::kill_allowed`（唯一实现点，不动） |
+| 五个 OSC（7/1729/1730/1731/1732/1734）+ 双重门控安全模型 | `pane.ts:277+`：`isLocal` + `liosshToken` 校验，**远程主机不得驱动客户端** —— 任何新组件必须复用这套门控 |
 | xterm 全部 monkey-patch | `pane.ts:629/664/729/759` 四个 patch 都是实测换来的乱码/闪烁修复 |
 | `refit()` 与 resize→SIGWINCH 链路 | `pane.ts:1071`。本次只在末尾**加**一道 MIN_COLS/MIN_ROWS 地板（§4.5.2b），既有判定与 clearSelection 逻辑不动 |
 | IME 修复 | `imeGuard.ts`（WebKitGTK CJK） |
@@ -963,7 +988,7 @@ export interface SessionTab {
 
 ### 8.2 OSC 内建命令的适配（✅ 语义全部不变，只换挂载点）
 
-**纠正本节前一版的说法**：我曾写「`hfile -w` 从浮动变进网格」—— 那与「终端能力不变」
+**纠正本节前一版的说法**：我曾写「`liofile -w` 从浮动变进网格」—— 那与「终端能力不变」
 和「保留弹出浮动」两条裁定直接冲突，作废。**五个 OSC（7/1729/1730/1731/1732/1734）的行为、
 脚本用法、门控安全模型一律不变**，`-w` 仍是浮动层。要改的只有「往哪儿挂」这一件事：
 
@@ -972,9 +997,9 @@ export interface SessionTab {
 | `handleHimage` 的 mount（`main.ts:323`） | `tabs.findPane(pane.id)?.tab.layout.container` | **不变** —— 终端区仍是那个 `Layout`，`layout.container` 照旧存在 | **零改动**（两棵树方案的直接红利） |
 | `handleHfile` 的 `-w`（`main.ts:432-486`） | 一次性取 `pane.element.getBoundingClientRect()` 定 fixed 尺寸 | 仍建浮层，但尺寸改挂 **ResizeObserver**（治既有错位缺陷），且走 `mountTo(host)`（§4.6.3） | 小改，顺带修 bug |
 | `handleHfile` 的**无参**（切侧栏那条路） | `tab.explorerOpen` + `syncExplorerPanel`（`main.ts:1639`） | 侧栏已删（裁定 C）→ 改为「在当前 tab 的**某个非 primary cell** 里挂 files 组件」；若全局已有本地 files 实例则**跳过去**（I3） | 唯一真正改变的一条，且改的是宿主不是命令 |
-| `hctl_call` / `hssh` / `hexit` / `dump` | 走 OSC 1734 + 响应文件，归属记 `pane.id` | 完全不动 | 零 —— 控制面在 `Layout`/`Pane` 层，与 Grid 无关 |
+| `lioctl_call` / `liossh` / `lioexit` / `dump` | 走 OSC 1734 + 响应文件，归属记 `pane.id` | 完全不动 | 零 —— 控制面在 `Layout`/`Pane` 层，与 Grid 无关 |
 
-⚠ 一个必须保留的安全前提：`hfile` 无参改映射到组件后，**`isLocal` + `hsshToken` 双重门控（`pane.ts:277+`）
+⚠ 一个必须保留的安全前提：`liofile` 无参改映射到组件后，**`isLocal` + `liosshToken` 双重门控（`pane.ts:277+`）
 一字不动** —— 组件挂载是宿主行为，远程主机仍不得驱动客户端打开任何浮层或组件。
 
 ---
@@ -987,17 +1012,17 @@ export interface SessionTab {
 | 阶段 | 目标 | 范围 | 验收标准 | 本次不做 |
 |---|---|---|---|---|
 | **0. 引擎探针** | 拿真实像素结论，不动主线 | scratch 独立 canary + 独立 WebKit profile | **P1/P2/P4/P5/P6/P7/P8** 七条各有「通过/不通过 + 截图/像素读数」（§1.6；P3 已随分层纠正消失）。顺序 P7→P1→P6→P8→P2/P4/P5 | 不碰主仓；GPU hang 会波及全局合成 ⇒ 独立进程 + ulimit |
-| **1. 配置目录迁移** | liquidio 独立配置域（§5） | `tauri.conf.json` identifier+productName、`settings.rs:288`、`cache.rs:46`、`lib.rs:1601`、**`lib.rs:1658` 的 `.window-state.json` 一并复制**、`hsshx.rs:1556,1560` 文案、`release.yml` releaseName、4 类可见文案改名（§5.3） | 新机器只建 liquidio；老机器配置可见且**原目录未被写坏**；**与 master 双实例并跑**无锁争用、各自 session-0 互不覆盖；hssh/hfile 脚本仍落地且可用 | 不改 Cargo 包名；不迁 conns/ |
-| **2a. 程序生成壁纸** | 默认背景立起来（无内置图片） | 新 `src/wallpaper.ts`（G1 fBm / G2 warp / G3 superformula / G6 voronoi，OKLab 配色，输出 canvas 纹理）、`types.ts`+Rust Settings（6 字段 §1.5.4）、`dialogs.ts`（壁纸 UI + 换种子）、`index.html` 壁纸层 | 4 个算法都能出图且**同种子同图**；生成耗时实测记录（P7）；换主题自动换配色；`solid` 档与 master 观感一致 | G5/G7 后置（高频/需持续算）；不做用户自定义公式 |
+| **1. 标识与配置域独立** ✅**已完成（2026-12-02）** | liquidio 独立配置域（§5） | `tauri.conf.json` identifier+productName+窗口标题、`settings.rs:289` `config_dir()`、`cache.rs:48`、`lib.rs:1601`、`lib.rs:1658` 的 `.window-state.json`（随 config_dir 自动跟随，不复制）、`liosshx.rs:1556,1560` 文案、`release.yml` releaseName、Cargo 包名与 lib name、二进制 `hsshx→liosshx`、内置命令 `h*→lio*` 全套（§5.3-3）、4 类可见文案改名 | 验收标准：代码/配置/CI 全仓 `grep -i 'hetushell\|河图'` 零命中（已确认；本文档内的说明性引用除外）；`cargo check --all-targets` exit 0、`tsc --noEmit` exit 0、`cargo test --lib --bins` 83/84（唯一失败为既有依赖语义缺陷，见 §11）；新机器只建 `~/.config/liquidio`；**`~/.config/hetushell` 未被读写任何字节** | 不做任何数据迁移（两个软件互不相关）；不迁 conns/ |
+| **2a. 程序生成壁纸** | 默认背景立起来（无内置图片） | 新 `src/wallpaper.ts`（G1 fBm / G2 warp / G3 superformula / G6 voronoi，OKLab 配色，输出 canvas 纹理）、`types.ts`+Rust Settings（6 字段 §1.5.4）、`dialogs.ts`（壁纸 UI + 换种子）、`index.html` 壁纸层 | 4 个算法都能出图且**同种子同图**；生成耗时实测记录（P7）；换主题自动换配色；`solid` 档与改造前基线观感一致 | G5/G7 后置（高频/需持续算）；不做用户自定义公式 |
 | **2b. 材料重做：分层 + lensing** | 修「强光线」，按 Apple 原始定义重做 | `styles.css`（导航层玻璃 vs 内容层薄填充**分离**，删掉终端侧玻璃设想）、`themes.ts`（作废 0.26/0.34 与 1.90/1.00/0.70/0.46 那批系数及推导注释，改 §1.4 新判据）、新 `src/lensing.ts`（SDF 位移场 + WebGL 采样）、Regular/Clear 两变体显式化 | **静息态边缘峰值 ≤ 底色×2.2**（暗色 ≤42，现为 173）；**圆角处亮于直边中段**（横向剖面实测）；交互时才内部发光；导航层有真折射（P6 通过）；内容层无 backdrop-filter | P6 不过则退回边缘光路但仍按新判据；**不做玻璃叠玻璃**（Apple 明令） |
-| **3. 两棵树：`grid.ts` + Widget 契约 + 全局唯一** | 外层网格立起来 | 新 `src/grid.ts`（~200 行，自带分割线拖拽）、新 `widgets.ts`（注册表 + `WidgetIndex` 全局索引 + `uniqueKey`/`ownsKeys`）、薄壳 `TermRegion`（转调现有 `Layout`/`Pane`，**`layout.ts` 与 `pane.ts` 零改动**）、Explorer/himage 适配器、`main.ts` 装配改双树、`types.ts` 的 `SessionTab` 加 `grid` | 空格子可点击认领；**primary 恒左上且任何拖拽后宽、高各 ≥50%**（拖破吸附回 50%）；非 primary cell 的「+」菜单里**看不到 term**；跨 tab 开第二个 todo 会被引导跳过去；重启后网格还原；`tsc --noEmit` 零 error | 不动 tab 呈现；`panelResize` 暂留；不做组件深度持久化 |
+| **3. 两棵树：`grid.ts` + Widget 契约 + 全局唯一** | 外层网格立起来 | 新 `src/grid.ts`（~200 行，自带分割线拖拽）、新 `widgets.ts`（注册表 + `WidgetIndex` 全局索引 + `uniqueKey`/`ownsKeys`）、薄壳 `TermRegion`（转调现有 `Layout`/`Pane`，**`layout.ts` 与 `pane.ts` 零改动**）、Explorer/lioimage 适配器、`main.ts` 装配改双树、`types.ts` 的 `SessionTab` 加 `grid` | 空格子可点击认领；**primary 恒左上且任何拖拽后宽、高各 ≥50%**（拖破吸附回 50%）；非 primary cell 的「+」菜单里**看不到 term**；跨 tab 开第二个 todo 会被引导跳过去；重启后网格还原；`tsc --noEmit` 零 error | 不动 tab 呈现；`panelResize` 暂留；不做组件深度持久化 |
 | **4a. 文件面板：后端写能力** | 补 6 类文件系统操作 | 新 `src-tauri/src/fs.rs`（`FsBackend` 统一 trait）+ 6 条新命令（`fs_mkdir`/`fs_rename`/`fs_remove`/`fs_chmod`/`fs_link`/`fs_mkdir_p`）、`ipc.ts`+`lib.rs` 注册、单测（覆盖 `setstat` 序列化那套既有测法 `sftp.rs:467`） | 本地与远程**同一套命令名**两侧都通；失败路径无残留（远端 rename 走临时名+rename）；递归删除有确认+深度/条目护栏 | 不做 `fs_watch`（inotify/远程无等价物） |
 | **4b. 文件面板：前端升级** | 目录树/批量/权限/虚拟滚动 | `explorer.ts`（`ExplorerBackend` 扩为 7 方法、树侧栏、面包屑、排序筛选、虚拟滚动、权限编辑器、拖拽 move）、`styles.css` | **同屏两个不同 backend 面板可互拖迁移文件**（本地↔远程）；5 万条目不卡（虚拟滚动）；新建/重命名/删除/chmod 全通 | 不做多标签式文件浏览 |
 | **5. Tab 卡片浮层** | 干掉常驻 tab 栏 | 新 `dock.ts`+`thumbnail.ts`（A2 热图，tab 级拼合 §3.2.1）、`tabs.ts`（摘 tab 头 DOM，拖拽迁浮层）、`index.html`（`#tab-bar`→网格图标）、`keybindings.ts`（+`showDock`）、格子编号徽标 ①②③ | 5 个并发输出终端下打开浮层，方向键导航 <16ms/帧，关闭无残留定时器；卡片含**原 tab 标题**；非终端格子画暗色空洞 | 不做 L2 下钻 |
-| **6. 顶栏菜单 + 侧栏退场 + CSP** | 收口 UI 范式与安全底线 | 顶栏重排（含「当前 tab」指示 §10-D'）、删 `panelResize.ts`(96) 与两个 `aside`、删 `main.ts:1639-1799`、**`tauri.conf.json:27` 补 CSP**、`hfile` 无参改映射子格、浮层双宿主统一（§4.6.3） | 文件面板只剩「格子」+「`-w` 浮层」两条路径且上传/下载/跟随 cwd 全通；`refreshPanels` 无残留调用点；**CSP 下现有全部 UI 仍正常**（marked/hljs 尚未接入，风险低） | — |
+| **6. 顶栏菜单 + 侧栏退场 + CSP** | 收口 UI 范式与安全底线 | 顶栏重排（含「当前 tab」指示 §10-D'）、删 `panelResize.ts`(96) 与两个 `aside`、删 `main.ts:1639-1799`、**`tauri.conf.json:27` 补 CSP**、`liofile` 无参改映射子格、浮层双宿主统一（§4.6.3） | 文件面板只剩「格子」+「`-w` 浮层」两条路径且上传/下载/跟随 cwd 全通；`refreshPanels` 无残留调用点；**CSP 下现有全部 UI 仍正常**（marked/hljs 尚未接入，风险低） | — |
 | **7. 待办组件 `todo`** | 第一个非文件类组件 | 新 `src-tauri/src/todo.rs` + `todos.json`(0600+update_locked) + `todo-img/`；前端 `todo.ts`；**接回 marked@18 + hljs@11 为正规 ESM import**；~60 行手写 sanitizer | 快速录入解析 `#分类 !优先级 @截止` 正确；图片可插入（文件面板拖入 / 粘贴 / 选文件）且不内联进 JSON；**sanitizer 拦得住 `<img onerror>` 类样本**（写用例）；j/k/Space 不冒泡到终端 | 不做 WYSIWYG（§4.7.2 理由：避开 contenteditable × WebKitGTK 输入法） |
 | **8. 负载组件 `load`** | 自适应远程/本地 | 新 `src-tauri/src/sysinfo.rs`（本机 `/proc` + 远程**一条**聚合脚本）、`exec_capture` 提 `pub(crate)` 复用（勿造第三份，§4.8.2）、`load.ts` 自绘 canvas | primary 为远程连接时自动显示该远程负载、本地时显示本机；切连接立刻重采样并清空历史；**面板不可见时完全停表**；采样失败进 60s 冷却不风暴 | 不做告警/阈值通知 |
-| **9. L2 格子导航 + 收尾** | 补齐第二层、做减法 | `dock.ts` 下钻态、`snapshotSession` 并发化（§6）、文档改写（`README`/`hfile-design.md` 增补网格语义）、版本号 | 键盘可从任意格子到任意格子；关窗 flush 不因格子数变多而变慢；全量 `cargo test` + `tsc --noEmit` | 不做格子拖拽换位 |
+| **9. L2 格子导航 + 收尾** | 补齐第二层、做减法 | `dock.ts` 下钻态、`snapshotSession` 并发化（§6）、文档改写（`README`/`liofile-design.md` 增补网格语义）、版本号 | 键盘可从任意格子到任意格子；关窗 flush 不因格子数变多而变慢；全量 `cargo test` + `tsc --noEmit` | 不做格子拖拽换位 |
 | **10.（后置）资讯订阅 `feed`** | 等 §4.9.2 三问拍板 | 只预留 `WidgetKind` 注册位 | — | TLS 后端选型、抓取路线 (a)~(d) 未定，**本轮不做** |
 
 **依赖关系（硬）**：`0 → 2a → 2b`（生成器先出图 → 才有纹理可供折射采样）；`3 → 4b/5/7/8`（两棵树与契约先于组件宿主）；`4a → 4b`（写能力先于 UI）；
@@ -1016,7 +1041,7 @@ export interface SessionTab {
 | # | 事项 | 结论 |
 |---|---|---|
 | **A** | tab 的组织方式 | **不引入工作区**；tab 概念与 `TabManager`/`Tab` 数据结构、session 格式全部保留，只把常驻 tab 栏换成「顶栏网格图标 + 快捷键唤出的卡片浮层」，卡片含**原 tab 标题（标记）** |
-| **B** | identifier / productName | **全改**：`dev.liquidio.app` + `LiquidIO`；Cargo 包名 `hetushell`/`hetushell_lib` 本次不动（纯内部标识，与配置目录无耦合） |
+| **B** | identifier / productName / Cargo 包名 | **全改（2026-12-02 已落地）**：`dev.liquidio.app` + `LiquidIO` + Cargo `liquidio`/`liquidio_lib` + `default-run` + 二进制 `liosshx`。<br>⚠ 本条原裁定为「Cargo 包名本次不动」，依据是「怕牵动既有构建脚本/CI」；liquidio 独立成库后该依据不成立，故推翻并一并改完（详见 §5.3-2） |
 | **V**（2026-12-02） | **默认壁纸 = 算法生成，不内置图片** | G1 fBm / G2 domain warp / G3 superformula / G6 voronoi 四个生成器；OKLab 主题派生配色；同种子同图；`solid` 档为性能兜底（§1.5） |
 | **W**（2026-12-02） | **材料按 Apple 分层原则重做** | 导航层（顶栏/浮层/菜单/弹窗）才是玻璃；**内容层（终端/文件列表/待办/图表）不做玻璃**，用薄填充+透明度；**禁止玻璃叠玻璃**。依据 WWDC25 官方原文（§1.3）。连带 P3 风险消失 |
 | **X**（2026-12-02） | **「强光线」判定为缺陷，非风格** | 现边缘峰值 173 / 底色 19 = 9.1×，1px 内掉 110 ⇒ 描边而非曲面反射。新判据：静息 ≤ 底色×2.2、圆角亮于直边、交互才内部发光（§1.4）。旧系数作废重定 |
@@ -1030,7 +1055,7 @@ export interface SessionTab {
 | **H**（2026-12-02） | **主区域硬约束** | primary slot 恒在左上、恒为 `term`、实测宽高各 ≥50%，拖破即吸附回 50%（§4.5.1 I1/I2） |
 | **I**（2026-12-02） | ~~组件唯一性 = `singleton` 布尔 + `uniqueKey`~~ | **已被 R 取代**：去掉 `singleton` 布尔，只留 `uniqueKey`，且作用域从 per-tab 升级为**整个应用**（见下 R）。保留本行只为记录这次收紧 |
 | **J**（2026-12-02） | 待办富文本技术路线 | Markdown 双栏 + **接回已在 `package.json` 的 marked@18 / hljs@11**（现为无人 import 的孤儿依赖），零新增前端依赖；WYSIWYG 本次不做 |
-| **P**（2026-12-02） | **终端能力不变** | 除 tab 呈现方式外，终端全部既有能力（分屏、park/unpark、hssh/hfile/himage/hexit/dump 控制面、连接回收）**原样保留**。实现上采用「两棵树」：`layout.ts` 240 行 + `pane.ts` 1367 行**零改动**，外面套一层 `grid.ts`（§3.3） |
+| **P**（2026-12-02） | **终端能力不变** | 除 tab 呈现方式外，终端全部既有能力（分屏、park/unpark、liossh/liofile/lioimage/lioexit/dump 控制面、连接回收）**原样保留**。实现上采用「两棵树」：`layout.ts` 240 行 + `pane.ts` 1367 行**零改动**，外面套一层 `grid.ts`（§3.3） |
 | **Q**（2026-12-02） | **I1：终端只占主区域** | 终端功能收敛到 primary cell；**其他 cell 一律不能选终端**，「+」菜单在非 primary cell 里不列 term（不是点击报错）。primary 是「角色」不是「类型」，将来主区域可换其他组件时 I1 仍成立 |
 | **R**（2026-12-02） | **唯一性作用域 = 整个应用** | 同 `uniqueKey` 全局仅一实例；`files` 按 backend 去重（不同连接可并存）、`image` 按路径集、`todo`/`load`/`feed` 全局单例；已占用时「+」菜单显示「已在 Tab N ①」并可**一键跳过去**（§4.5.3） |
 | **S**（2026-12-02） | **`MAX_GRID_DEPTH = 3`，0-based** | 外层网格：0 = 未分割，每选一次 +1 ⇒ 最多 4 cell。`Grid.depthOf` 必须自写 0-based 版、判定写成 `>=`，**不得照抄 `tabs.ts:387` 那对 1-based 的 `depthOf`/`>`**（§4.5.2） |
@@ -1042,7 +1067,7 @@ export interface SessionTab {
 |---|---|---|
 | **D'** | tab 栏消失后，「当前在哪个 tab」用什么常驻提示？① 顶栏中央显示当前 tab 标题 ② 顶栏小圆点序列（N 个 tab → N 个点） ③ 完全无提示（靠浮层确认） | **①+②**：顶栏左侧「网格图标 + 当前 tab 标题」，右侧紧贴窗口控制前放圆点序列。理由：①单独用看不出总共有几个 tab，②单独用没有可读标记（而你明确要保留标题这个标记位） |
 | **E'** | 快捷键：`showDock` 用哪个键位？候选 `` Ctrl+` ``（终端习惯但与 backquote 输入冲突风险）、`Alt+Tab`（系统抢占风险）、`Meta+Backquote` | 待你选；我先不绑，`keybindings.ts` 加动作但默认留空，避免与现有 18 个动作撞键 |
-| **O**（新） | **known_hosts 是否从 hetushell 继承到 liquidio**（§5.5 第 3 条安全账） | **继承**。不继承会让首次连接批量弹 TOFU，练出「闭眼确认」的肌肉记忆比继承信任库更危险；且它描述的是主机属性、不是应用属性。若你要更严的立场，替代方案是继承但**首次连接时每主机重新确认一次**（把库读成"已知"但 UI 仍提示） |
+| ~~**O**~~（已关闭） | ~~known_hosts 是否从 HetuShell 继承到 liquidio~~ | **已裁定：不继承**（2026-12-02，随「两个软件此后互不相关」一并定死）。liquidio 是全新配置域，首次连接任何主机都走一次 TOFU —— 这是独立软件的正当安全姿态，不接收另一份程序自己没验证过的信任集。⚠ 代价（首次批量确认）由用户自行承担，不做任何绕过；若日后觉得 TOFU 提示太吵，应改进**提示的信息量**（显示指纹与主机名，让人真读），而不是弱化校验 |
 | **T**（新） | 🔴 **终端区内部的分屏上限是否也跟着收到 3？** | 现按**不动、保持 `MAX_SPLIT_DEPTH=5`** 实现，依据是你确认的「终端目前具备的能力不变」。若要统一成 3，改动只是 `tabs.ts:379` 一个常量 + `:422` 一句文案，随时可切 —— 但需明说：**那是终端能力的一次收缩**（现在能叠到 5 层终端） |
 | **U**（新） | `splitRight`/`splitDown` 是否按焦点宿主分派（终端→Layout、组件→Grid）？ | **分派**（§3.4）：少记一套键、手感一致；代价是设置界面那两条说明要改成「切分（终端/选区按焦点）」。备选是新增 `gridSplitRight/Down` 两个独立动作，职责更清楚但要多记两键 |
 | **N**（新） | feed 的三个开放问题（§4.9.2：抓取路线 / 存储形态 / TLS 选型） | **本轮不做**，等 §4.9.2 逐条讨论；阶段 10 只占注册位。注意硬约束：**CSP 必须在阶段 6 落地**，否则 feed 无法安全上线 |
@@ -1050,6 +1075,39 @@ export interface SessionTab {
 另外两个我自己决定推进（除非你反对）：
 - 浮层**先只做 L1（tab 级）**，L2 格子下钻推到阶段 6 —— 因为阶段 4 就要用浮层替换 tab 栏，而格子导航不影响替换能否成立
 - `#tab-bar`（`index.html:59`）与 `styles.css:132-160`、`:304 .single` 一起删除，不做「可切回 tab 栏」的开关：两套呈现并存会让 `tabs.ts` 的 label 截断逻辑（`:99/:120/:328`）需要同时伺候两个宿主，长期是负债
+
+---
+
+## 11. ⚠ 测试基线：一个既有红灯（改名前就存在，非本次引入）
+
+`cargo test --lib --bins` 在 0.0.1 全量改名后为 **83 passed / 1 failed**，失败用例：
+
+```
+ssh::sftp::tests::dummy_default_would_truncate_file   src-tauri/src/ssh/sftp.rs:482
+  assert_eq!(attrs.size, Some(0));   ← 实际为 None
+```
+
+**判定：与本次改名无关，是既有缺陷。** 证据链（三条，均可复现）：
+
+1. `git diff src-tauri/src/ssh/sftp.rs` **为空** —— 该文件与失败用例本次一字未动；
+   被测函数 `serialize_flags`（`sftp.rs:446`）也在同一字节未变的文件内。
+2. 依赖源码 `russh-sftp-2.4.0/src/protocol/file_attrs.rs:192` 是
+   `#[derive(Debug, Default, Clone)]`，且 `:194` 为 `pub size: Option<u64>`
+   ⇒ `FileAttributes::default().size == None`，**不可能等于 `Some(0)`**。
+   （2.3.0 与 2.4.0 该字段定义相同，非版本升级引入。）
+3. 该用例的注释自陈是「判别力验证：错误的 Default 写法必须能捕获」——
+   作者假设 `Default` 会把 size 填成 `Some(0)`，这个假设本身不成立。
+
+**正确修法（另开一次改动，不夹带在改名里）**：这个用例想守的语义是
+「若哪天把 `attrs_with_mode_only` 写回 `..Default::default()`，SETSTAT 会带上多余标志而截断远端文件」。
+但既然 `Default` 的 size 是 `None`，`..Default::default()` **根本不会**触发 SIZE 标志 ——
+即该回归方向已由 `set_metadata_attrs_only_carries_permissions`（`sftp.rs:452`，断言 `attrs.size == None`）覆盖，
+`dummy_default_would_truncate_file` 是一条**守不住任何东西的假防线**。
+建议：删掉此用例，或改写为「显式构造 `size: Some(0)` 时 flags 必含 0x01」——
+后者才是真正有判别力的写法，且不依赖 `Default` 的内部细节。
+
+⚠ 另：`src-tauri/tests/*.rs` 两个 e2e 需本机 2222 端口 sshd，当前环境未跑（既有情况，见记忆条目）。
+故「本地全绿」从来不等于完备。
 
 ---
 

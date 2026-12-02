@@ -1,4 +1,4 @@
-//! 多进程 slot 分配：每个 hetushell 进程启动时 acquire 一个 slot，
+//! 多进程 slot 分配：每个 liquidio 进程启动时 acquire 一个 slot，
 //! 持有对应锁文件的 flock 到进程退出，崩溃内核自动释放。
 //! session 按 slot 分片持久化（session-<slot>.json），互不覆盖。
 
