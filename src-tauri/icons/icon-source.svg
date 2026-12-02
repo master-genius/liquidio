@@ -14,46 +14,30 @@
     </radialGradient>
   </defs>
 
-  <!-- 圆角方形终端底 -->
+  <!-- 圆角方形终端底（rx=228 ≈ 22%，沿用改造前基线的构图语法） -->
   <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
   <rect width="1024" height="1024" rx="228" fill="url(#glow)"/>
   <rect x="6" y="6" width="1012" height="1012" rx="222" fill="none"
         stroke="#88c0d0" stroke-opacity="0.16" stroke-width="4"/>
 
-  <!-- 河图星图：中心 + 八方，连线构成 * （河图黑白点，亦是 shell 通配符）。中心 y=440 -->
-  <g stroke="#88c0d0" stroke-opacity="0.5" stroke-width="7" stroke-linecap="round">
-    <!-- 四正连线（到白点/阳） -->
-    <line x1="512" y1="440" x2="512" y2="300"/>
-    <line x1="512" y1="440" x2="512" y2="580"/>
-    <line x1="512" y1="440" x2="372" y2="440"/>
-    <line x1="512" y1="440" x2="652" y2="440"/>
-    <!-- 四隅连线（到黑点/阴），略淡 -->
-    <g stroke-opacity="0.3">
-      <line x1="512" y1="440" x2="611" y2="341"/>
-      <line x1="512" y1="440" x2="413" y2="341"/>
-      <line x1="512" y1="440" x2="611" y2="539"/>
-      <line x1="512" y1="440" x2="413" y2="539"/>
-    </g>
+  <!-- 涟漪：一行输入落入这面终端，能量向外扩散。
+       两条同心「扁」椭圆 = 俯视液面的等能量环（扁率 93/150 ≈ 0.62 即透视压缩）。
+       环宽 30/26 是为 32px 实测定的：更细的环（v1 的 4 条 ≤7px 细环）在 32px 下完全消失。 -->
+  <g fill="none" stroke="#88c0d0" stroke-linecap="round">
+    <ellipse cx="512" cy="440" rx="252" ry="156" stroke-width="26" stroke-opacity="0.30"/>
+    <ellipse cx="512" cy="440" rx="150" ry="93" stroke-width="30" stroke-opacity="0.62"/>
   </g>
 
-  <!-- 四隅黑点（阴/偶）：空心圆，浅色描边确保深色背景可见 -->
-  <g fill="none" stroke="#a6c5d1" stroke-width="9">
-    <circle cx="611" cy="341" r="27"/>
-    <circle cx="413" cy="341" r="27"/>
-    <circle cx="611" cy="539" r="27"/>
-    <circle cx="413" cy="539" r="27"/>
-  </g>
+  <!-- 撞击点：中心即输入落定之处（沿用基线「中宫」的中心语义） -->
+  <circle cx="512" cy="440" r="58" fill="url(#yang)"/>
+  <!-- 液面镜面高光（偏心，与 yang 渐变同一光源方向） -->
+  <ellipse cx="495" cy="420" rx="19" ry="13" fill="#ffffff" fill-opacity="0.72"
+           transform="rotate(-24 495 420)"/>
+  <!-- 溅珠：一颗即可，承载「刚刚落下」的时间感；更多小珠在 32px 下会并成噪声 -->
+  <circle cx="608" cy="332" r="24" fill="url(#yang)"/>
 
-  <!-- 四正白点（阳/奇）+ 中宫，实心柔光 -->
-  <g fill="url(#yang)">
-    <circle cx="512" cy="300" r="33"/>
-    <circle cx="512" cy="580" r="33"/>
-    <circle cx="372" cy="440" r="33"/>
-    <circle cx="652" cy="440" r="33"/>
-    <circle cx="512" cy="440" r="42"/>
-  </g>
-
-  <!-- 终端提示符：青色尖括号 + 块光标，锚定「终端」身份 -->
+  <!-- 终端提示符：青色尖括号 + 块光标，锚定「终端」身份。
+       主体下缘 596 → 此处 700，留白 104px（与基线 87px 同级，不得粘连） -->
   <path d="M 402 700 L 470 744 L 402 788" fill="none" stroke="#88c0d0"
         stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
   <rect x="516" y="722" width="106" height="46" rx="9" fill="#88c0d0"/>
