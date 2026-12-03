@@ -383,7 +383,7 @@ body {
      这个 0 只在主题尚未下发时短暂存在。 */
   --mat-hi: 0;
   --mat-rim: color-mix(in srgb, var(--term-fg) 16%, transparent);
-  --mat-shadow: 0 14px 42px rgba(0, 0, 0, 0.42);
+  --mat-shadow: 0 2px 6px rgba(0, 0, 0, 0.42), 0 12px 34px rgba(0, 0, 0, 0.56);
 }
 
 /* 悬浮面板材质作用面：面板 / 菜单 / 弹窗 / 弹出层。
@@ -471,9 +471,9 @@ body {
     inset -1px -1px 0 rgba(0, 0, 0, 0.26),
     inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
     inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18),
-    /* 近影：贴边 1px 的实影，让材料「坐」在表面上而不是飘着 */
-    0 1px 2px rgba(0, 0, 0, 0.34),
-    /* 远影：由 --mat-shadow 按明暗基调给出，保持原有单层大投影的观感 */
+    /* 外阴影（近影 + 远影双层）全部由 --mat-shadow 给出，按明暗基调分档。
+       ⚠ 此处**不要**再单独写一条近影：双层结构已并入令牌（themes.ts），
+       在这里再加一条会与之重复叠暗，把接触段压成黑边而不是暗环。 */
     var(--mat-shadow);
   /* 此处不再单独设 border-color：8 个浮层的 border 都已直接引用 --mat-rim
      （该变量本身按材质分档取值），若在此再写 border-color，其 :is() 特异性会
@@ -1276,7 +1276,15 @@ body {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.28);
+  /* 遮罩压暗 0.18（原 0.28）。不是为了「更透」，而是给弹窗外阴影留出对比空间：
+     阴影是黑的，背景越暗，黑阴影就越是「黑吃黑」而读不出来。
+     实测（WebKitGTK 2.54.3，暗色 liquid / opacity 0.55，600×300 设置弹窗）：
+       0.28 → 背景 L=14.72，阴影边缘 L=10.79，落差仅 3.93
+       0.18 → 背景 L=16.58，阴影边缘 L= 9.86，落差   6.72（+71%）
+     材料对比（弹窗内部 vs 遮罩）由 12.79 降到 11.72，代价很小；
+     而浮起感的收益（落差 +71%、接触段/远段梯度比 3.6×→6.3×）远大于它。
+     ⚠ 不要与 --mat-shadow 的深度分开调：两者共同决定落差，改一个必须复测另一个。 */
+  background: rgba(0, 0, 0, 0.18);
   display: flex;
   align-items: center;
   justify-content: center;
