@@ -36,19 +36,19 @@ const DARK: ThemeDef[] = [
     "#7a7f86", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#c8ccd4",
     "#767f89", "#ef7c86", "#a9d48a", "#f0cf8f", "#74bcf7", "#d48ae8", "#68c8d4", "#eceff4",
   ]),
-  t("one-dark", "One Dark", "dark", "#b1b8c4", "#282c34", "#528bff", "#3e445180", [
+  t("one-dark", "One Dark", "dark", "#b1b8c4", "#282c34", "#46a1ec", "#3e445180", [
     "#909397", "#e17078", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
     "#8e939c", "#e17078", "#98c379", "#d19a66", "#61afef", "#c678dd", "#56b6c2", "#ffffff",
   ]),
-  t("dracula", "Dracula", "dark", "#f8f8f2", "#282a36", "#fafaf6", "#44475a90", [
+  t("dracula", "Dracula", "dark", "#f8f8f2", "#282a36", "#bd93f9", "#44475a90", [
     "#909196", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
     "#8390b7", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
   ]),
-  t("nord", "Nord", "dark", "#d8dee9", "#2e3440", "#e4e8f0", "#434c5e90", [
+  t("nord", "Nord", "dark", "#d8dee9", "#2e3440", "#88c0d0", "#434c5e90", [
     "#989ca4", "#cf888f", "#a3be8c", "#ebcb8b", "#81a1c1", "#b590af", "#88c0d0", "#e5e9f0",
     "#969ca7", "#cf888f", "#a3be8c", "#ebcb8b", "#81a1c1", "#b590af", "#8fbcbb", "#eceff4",
   ]),
-  t("gruvbox-dark", "Gruvbox Dark", "dark", "#ebdbb2", "#282828", "#f1e6c9", "#50494580", [
+  t("gruvbox-dark", "Gruvbox Dark", "dark", "#ebdbb2", "#282828", "#83a598", "#50494580", [
     "#8e8e8e", "#dd6c67", "#98971a", "#d79921", "#61989a", "#bd7b99", "#689d6a", "#a89984",
     "#9a8c7e", "#fb533f", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
   ]),
@@ -56,15 +56,15 @@ const DARK: ThemeDef[] = [
     "#789198", "#e46462", "#859900", "#b58900", "#3694d5", "#dd629d", "#2aa198", "#eee8d5",
     "#7f9095", "#d67147", "#859900", "#b58900", "#3694d5", "#8287cd", "#93a1a1", "#fdf6e3",
   ]),
-  t("tokyo-night", "Tokyo Night", "dark", "#c0caf5", "#1a1b26", "#d3daf8", "#33467c80", [
+  t("tokyo-night", "Tokyo Night", "dark", "#c0caf5", "#1a1b26", "#7aa2f7", "#33467c80", [
     "#828387", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
     "#7e8298", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
   ]),
-  t("catppuccin-mocha", "Catppuccin Mocha", "dark", "#cdd6f4", "#1e1e2e", "#f5e0dc", "#585b7080", [
+  t("catppuccin-mocha", "Catppuccin Mocha", "dark", "#cdd6f4", "#1e1e2e", "#89b4fa", "#585b7080", [
     "#848692", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
     "#838695", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
   ]),
-  t("monokai", "Monokai", "dark", "#f8f8f2", "#272822", "#fafaf6", "#49483e90", [
+  t("monokai", "Monokai", "dark", "#f8f8f2", "#272822", "#66d9ef", "#49483e90", [
     "#8d8e8a", "#fa4988", "#a6e22e", "#e6db74", "#66d9ef", "#ae81ff", "#a1efe4", "#f8f8f2",
     "#918e7e", "#fa4988", "#a6e22e", "#e6db74", "#66d9ef", "#ae81ff", "#a1efe4", "#f9f8f5",
   ]),
@@ -72,23 +72,23 @@ const DARK: ThemeDef[] = [
     "#777c83", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
     "#757d87", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc",
   ]),
-  t("ayu-dark", "Ayu Dark", "dark", "#b3b1ad", "#0a0e14", "#e6b450", "#273747a0", [
+  t("ayu-dark", "Ayu Dark", "dark", "#b3b1ad", "#0a0e14", "#59c2ff", "#273747a0", [
     "#787a7f", "#ea6c73", "#91b362", "#f9af4f", "#53bdfa", "#fae994", "#90e1c6", "#c7c7c7",
     "#7a7a7a", "#f07178", "#c2d94c", "#ffb454", "#59c2ff", "#ffee99", "#95e6cb", "#ffffff",
   ]),
-  t("rose-pine", "Rosé Pine", "dark", "#e0def4", "#191724", "#e9e8f7", "#40384990", [
+  t("rose-pine", "Rosé Pine", "dark", "#e0def4", "#191724", "#9ccfd8", "#40384990", [
     "#817f8d", "#eb6f92", "#4f889f", "#f6c177", "#9ccfd8", "#c4a7e7", "#ebbcba", "#e0def4",
     "#817e96", "#eb6f92", "#4f889f", "#f6c177", "#9ccfd8", "#c4a7e7", "#ebbcba", "#e0def4",
   ]),
-  t("rose-pine-moon", "Rosé Pine Moon", "dark", "#e0def4", "#232136", "#e9e8f7", "#44415a90", [
+  t("rose-pine-moon", "Rosé Pine Moon", "dark", "#e0def4", "#232136", "#9ccfd8", "#44415a90", [
     "#8a8899", "#eb6f92", "#4493b2", "#f6c177", "#9ccfd8", "#c4a7e7", "#ea9a97", "#e0def4",
     "#8b879e", "#eb6f92", "#4493b2", "#f6c177", "#9ccfd8", "#c4a7e7", "#ea9a97", "#e0def4",
   ]),
-  t("kanagawa", "Kanagawa", "dark", "#dcd7ba", "#1f1f28", "#c8c093", "#2d4f6780", [
+  t("kanagawa", "Kanagawa", "dark", "#dcd7ba", "#1f1f28", "#7e9cd8", "#2d4f6780", [
     "#868689", "#cf6769", "#76946a", "#c0a36e", "#7e9cd8", "#957fb8", "#6a9589", "#c8c093",
     "#878780", "#ec4f4f", "#98bb6c", "#e6c384", "#7fb4ca", "#938aa9", "#7aa89f", "#dcd7ba",
   ]),
-  t("everforest-dark", "Everforest Dark", "dark", "#d3c6aa", "#2d353b", "#e0d7c4", "#47525890", [
+  t("everforest-dark", "Everforest Dark", "dark", "#d3c6aa", "#2d353b", "#7fbbb3", "#47525890", [
     "#969da0", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#d3c6aa",
     "#939da2", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#fdf6e3",
   ]),
@@ -96,15 +96,15 @@ const DARK: ThemeDef[] = [
     "#748089", "#ef5350", "#22da6e", "#addb67", "#82aaff", "#c792ea", "#21c7a8", "#ffffff",
     "#7e7e7e", "#ef5350", "#22da6e", "#ffeb95", "#82aaff", "#c792ea", "#7fdbca", "#ffffff",
   ]),
-  t("palenight", "Palenight", "dark", "#b3b9d5", "#292d3e", "#ffcc00", "#44425880", [
+  t("palenight", "Palenight", "dark", "#b3b9d5", "#292d3e", "#6b9aff", "#44425880", [
     "#92949c", "#f07178", "#c3e88d", "#ffcb6b", "#82aaff", "#c792ea", "#89ddff", "#d0d0d0",
     "#8d93b0", "#f07178", "#c3e88d", "#ffcb6b", "#82aaff", "#c792ea", "#89ddff", "#ffffff",
   ]),
-  t("tomorrow-night", "Tomorrow Night", "dark", "#c5c8c6", "#1d1f21", "#d6d9d7", "#37383980", [
+  t("tomorrow-night", "Tomorrow Night", "dark", "#c5c8c6", "#1d1f21", "#81a2be", "#37383980", [
     "#848687", "#cd6868", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
     "#969896", "#cd6868", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#ffffff",
   ]),
-  t("oceanic-next", "Oceanic Next", "dark", "#c0c5ce", "#1b2b34", "#d3d6dd", "#33455080", [
+  t("oceanic-next", "Oceanic Next", "dark", "#c0c5ce", "#1b2b34", "#6699cc", "#33455080", [
     "#889195", "#ec6269", "#99c794", "#fac863", "#6699cc", "#c594c5", "#5fb3b3", "#c0c5ce",
     "#859199", "#ec6269", "#99c794", "#fac863", "#6699cc", "#c594c5", "#5fb3b3", "#d8dee9",
   ]),
@@ -116,12 +116,12 @@ const DARK: ThemeDef[] = [
     "#9a9a9a", "#ff6868", "#38de21", "#ffe50a", "#6a9be3", "#ff619a", "#00bbbb", "#bbbbbb",
     "#9a9a9a", "#f86d72", "#3bd01d", "#edc809", "#8e8eff", "#ff55ff", "#6ae3fa", "#ffffff",
   ]),
-  t("zenburn", "Zenburn", "dark", "#dcdccc", "#3f3f3f", "#e7e7db", "#5f5f5f90", [
+  t("zenburn", "Zenburn", "dark", "#dcdccc", "#3f3f3f", "#93e0e3", "#5f5f5f90", [
     "#aaaaaa", "#d09d9d", "#96b196", "#e3ceab", "#8cd0d3", "#de92c6", "#93e0e3", "#dcdccc",
     "#97afa3", "#dca3a3", "#bfebbf", "#f0dfaf", "#a2d7dd", "#ec93d3", "#b3ffff", "#ffffff",
   ]),
   // ——— Sweet 系列（糖果风：深蓝紫底 + 粉紫霓虹强调）———
-  t("sweet", "Sweet 糖果", "dark", "#e3e6f0", "#222235", "#dd5299", "#6a5cdc55", [
+  t("sweet", "Sweet 糖果", "dark", "#e3e6f0", "#222235", "#df5da0", "#6a5cdc55", [
     "#8a8a8e", "#f14f70", "#71f79f", "#f9dc5c", "#7cb7ff", "#ca56ee", "#00c1e4", "#dbe1e8",
     "#888997", "#f25e77", "#93fab5", "#fce780", "#9ac8ff", "#d47ff2", "#4fd4ef", "#f2f4fa",
   ]),
@@ -138,11 +138,11 @@ const DARK: ThemeDef[] = [
 // ---------- 亮色（11） ----------
 
 const LIGHT: ThemeDef[] = [
-  t("light", "LiquidIO 亮色（默认）", "light", "#383a42", "#fafafa", "#526eff", "#c4d2e880", [
+  t("light", "LiquidIO 亮色（默认）", "light", "#383a42", "#fafafa", "#3a52c4", "#c4d2e880", [
     "#383a42", "#e45649", "#4c984b", "#b67d01", "#4078f2", "#a626a4", "#0184bc", "#87878d",
     "#696c77", "#db6356", "#4f984e", "#b27f0f", "#5284f0", "#bb40b8", "#0691cc", "#878787",
   ]),
-  t("solarized-light", "Solarized Light", "light", "#576970", "#fdf6e3", "#657b83", "#eee8d5b0", [
+  t("solarized-light", "Solarized Light", "light", "#576970", "#fdf6e3", "#2075b1", "#eee8d5b0", [
     "#073642", "#dc322f", "#7b8d00", "#a87f00", "#268bd2", "#d33682", "#27948c", "#89857b",
     "#586e75", "#cb4b16", "#7b8d00", "#a87f00", "#268bd2", "#6c71c4", "#7c8787", "#89857b",
   ]),
@@ -150,15 +150,15 @@ const LIGHT: ThemeDef[] = [
     "#24292f", "#cf222e", "#116329", "#4d2d00", "#0969da", "#8250df", "#1b7c83", "#6e7781",
     "#57606a", "#a40e26", "#1a7f37", "#633c01", "#218bff", "#a072f4", "#3192aa", "#848c96",
   ]),
-  t("gruvbox-light", "Gruvbox Light", "light", "#3c3836", "#fbf1c7", "#3c3836", "#d5c4a180", [
+  t("gruvbox-light", "Gruvbox Light", "light", "#3c3836", "#fbf1c7", "#076678", "#d5c4a180", [
     "#87816b", "#cc241d", "#868517", "#a9781a", "#458588", "#b16286", "#5d8c5f", "#7c6f64",
     "#8d7f70", "#9d0006", "#79740e", "#b27414", "#076678", "#8f3f71", "#427b58", "#3c3836",
   ]),
-  t("catppuccin-latte", "Catppuccin Latte", "light", "#4c4f69", "#eff1f5", "#c07969", "#acb0be60", [
+  t("catppuccin-latte", "Catppuccin Latte", "light", "#4c4f69", "#eff1f5", "#1560f5", "#acb0be60", [
     "#5c5f77", "#d20f39", "#3b9328", "#b47317", "#1e66f5", "#bf60a5", "#179097", "#7e818c",
     "#6c6f85", "#d20f39", "#3b9328", "#b47317", "#1e66f5", "#bf60a5", "#179097", "#7f818a",
   ]),
-  t("ayu-light", "Ayu Light", "light", "#5c6773", "#fafafa", "#f36500", "#d1e4f480", [
+  t("ayu-light", "Ayu Light", "light", "#5c6773", "#fafafa", "#1776ba", "#d1e4f480", [
     "#000000", "#d66565", "#6f9400", "#b07e35", "#338ecf", "#9f77c7", "#3c9779", "#878787",
     "#686868", "#d66565", "#6f9400", "#b07e35", "#338ecf", "#9f77c7", "#3c9779", "#878787",
   ]),
@@ -166,11 +166,11 @@ const LIGHT: ThemeDef[] = [
     "#76777a", "#e3275e", "#587539", "#8c6c3e", "#2b75db", "#9452eb", "#007197", "#6172b0",
     "#72768c", "#e3275e", "#587539", "#8c6c3e", "#2b75db", "#9452eb", "#007197", "#3760bf",
   ]),
-  t("rose-pine-dawn", "Rosé Pine Dawn", "light", "#575279", "#faf4ed", "#575279", "#dfdad980", [
+  t("rose-pine-dawn", "Rosé Pine Dawn", "light", "#575279", "#faf4ed", "#286983", "#dfdad980", [
     "#89837f", "#b4637a", "#286983", "#b37828", "#528d98", "#907aa9", "#ba706d", "#575279",
     "#868191", "#b4637a", "#286983", "#b37828", "#528d98", "#907aa9", "#ba706d", "#575279",
   ]),
-  t("everforest-light", "Everforest Light", "light", "#5b6870", "#fdf6e3", "#5c6a72", "#e0dcc780", [
+  t("everforest-light", "Everforest Light", "light", "#5b6870", "#fdf6e3", "#2e769e", "#e0dcc780", [
     "#5c6a72", "#e9504d", "#7c8d01", "#ae7d00", "#378dbc", "#c95fa8", "#2f956f", "#888579",
     "#80877b", "#e9504d", "#7c8d01", "#ae7d00", "#378dbc", "#c95fa8", "#2f956f", "#89857b",
   ]),
@@ -178,38 +178,38 @@ const LIGHT: ThemeDef[] = [
     "#000000", "#e53935", "#739247", "#b87b27", "#6182b8", "#7c4dff", "#31959b", "#878787",
     "#546e7a", "#e53935", "#739247", "#b87b27", "#6182b8", "#7c4dff", "#31959b", "#878787",
   ]),
-  t("one-light", "One Light", "light", "#383a42", "#f9f9f9", "#526eff", "#e5e5e690", [
+  t("one-light", "One Light", "light", "#383a42", "#f9f9f9", "#3a52c4", "#e5e5e690", [
     "#696c77", "#e45649", "#4b984b", "#b67c01", "#4078f2", "#a626a4", "#0184bc", "#86868c",
     "#383a42", "#e45649", "#4b984b", "#b67c01", "#4078f2", "#a626a4", "#0184bc", "#878787",
   ]),
   // ——— 经典亮色 ———
-  t("tomorrow", "Tomorrow", "light", "#4d4d4c", "#ffffff", "#4d4d4c", "#d6d6d6b0", [
+  t("tomorrow", "Tomorrow", "light", "#4d4d4c", "#ffffff", "#4271ae", "#d6d6d6b0", [
     "#000000", "#c82829", "#718c00", "#ac8600", "#4271ae", "#8959a8", "#3e989e", "#8b8b8b",
     "#8b8c89", "#c82829", "#718c00", "#ac8600", "#4271ae", "#8959a8", "#3e989e", "#8b8b8b",
   ]),
-  t("papercolor-light", "PaperColor Light", "light", "#444444", "#eeeeee", "#444444", "#c6c6c680", [
+  t("papercolor-light", "PaperColor Light", "light", "#444444", "#eeeeee", "#005faf", "#c6c6c680", [
     "#7f7f7f", "#af0000", "#008700", "#5f8700", "#0087af", "#7f7f7f", "#005f87", "#444444",
     "#7f7f7f", "#d70000", "#5f8700", "#d15d00", "#0087af", "#8700af", "#005faf", "#005f87",
   ]),
-  t("selenized-light", "Selenized Light", "light", "#53676d", "#fbf3db", "#53676d", "#ece3ccb0", [
+  t("selenized-light", "Selenized Light", "light", "#53676d", "#fbf3db", "#006dce", "#ece3ccb0", [
     "#898376", "#d2212d", "#489100", "#a17f00", "#0072d4", "#ca4898", "#009387", "#7d8582",
     "#898375", "#cc1729", "#428b00", "#a17f00", "#006dce", "#c44392", "#009387", "#3a4d53",
   ]),
   // ——— 中性（介于暗色与亮色之间的雾灰亮色）———
-  t("neutral-gray", "中性灰 Neutral Gray", "light", "#2f3338", "#cfd2d6", "#2f3338", "#b3b8be90", [
+  t("neutral-gray", "中性灰 Neutral Gray", "light", "#2f3338", "#cfd2d6", "#2f56a2", "#b3b8be90", [
     "#3b3f45", "#b23b3b", "#3c773c", "#81681a", "#3f66b2", "#8a4fa0", "#287676", "#666b71",
     "#2f3338", "#b44646", "#427642", "#806823", "#476aad", "#8b569f", "#307575", "#666b70",
   ]),
-  t("warm-gray", "暖灰 Warm Gray", "light", "#3a352f", "#d6d0c8", "#3a352f", "#bcb5aa90", [
+  t("warm-gray", "暖灰 Warm Gray", "light", "#3a352f", "#d6d0c8", "#3a5690", "#bcb5aa90", [
     "#453f36", "#b04030", "#57722b", "#82651a", "#4a66a0", "#8a5090", "#2a7571", "#6f6960",
     "#2f2a24", "#b0493b", "#597133", "#806623", "#506a9d", "#8b5791", "#317370", "#6e6960",
   ]),
-  t("cool-slate", "青灰 Cool Slate", "light", "#2b3138", "#c9d0d4", "#2b3138", "#aeb8bf90", [
+  t("cool-slate", "青灰 Cool Slate", "light", "#2b3138", "#c9d0d4", "#1f6166", "#aeb8bf90", [
     "#363d45", "#a83b46", "#3a7358", "#746928", "#3f66aa", "#775c9c", "#277277", "#626971",
     "#232a31", "#ad4751", "#40725a", "#73692f", "#4668a5", "#755e96", "#2f7277", "#64696f",
   ]),
   // ——— Sweet 系列亮色 ———
-  t("sweet-milkshake", "Sweet 奶昔", "light", "#4a3a50", "#faf1f6", "#d9418f", "#f0c2dc80", [
+  t("sweet-milkshake", "Sweet 奶昔", "light", "#4a3a50", "#faf1f6", "#b02a75", "#f0c2dc80", [
     "#4a3a50", "#d6336c", "#2c9459", "#a97b0a", "#4a63d9", "#a63bbf", "#0f90a3", "#907e8e",
     "#6d5a72", "#df4f7e", "#36945e", "#a67d16", "#5a73e9", "#b64bcf", "#1b90a1", "#8b808a",
   ]),
