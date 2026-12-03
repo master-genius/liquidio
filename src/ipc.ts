@@ -85,8 +85,9 @@ export const api = {
 
   listFonts: () => invoke<string[]>("list_fonts"),
   localList: (dir: string) => invoke<LocalEntry[]>("local_list", { dir }),
-  /** 壁纸轮播：目录内的图片路径（已排序、只含图片）；目录无效时返回空数组而非报错 */
-  wallpaperList: (dir: string) => invoke<string[]>("wallpaper_list", { dir }),
+  /** 壁纸轮播：从最多 5 个目录收集图片（已全局排序、去重、上限 300）。
+   *  每目录规则：本层有图只用本层，无图才扫一层子目录。目录无效时返回空数组而非报错 */
+  wallpaperList: (dirs: string[]) => invoke<string[]>("wallpaper_list", { dirs }),
   localHome: () => invoke<string>("local_home"),
   /** 本地终端 pane 的实时工作目录（经其 shell 的 /proc/<pid>/cwd） */
   localCwd: (paneId: string) => invoke<string>("local_cwd", { paneId }),

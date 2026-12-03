@@ -72,7 +72,7 @@ function applySettings() {
   // 壁纸：目录/间隔变化才重载图片，压暗与顶栏透明度是纯 CSS 每次同步。
   // 放在 listeners 之后 —— 它内部是异步的（要等 IPC 列目录），不阻塞其它设置生效。
   void applyWallpaper({
-    dir: s.wallpaperDir ?? "",
+    dirs: s.wallpaperDirs ?? [],
     interval: s.wallpaperInterval ?? 10,
     dim: s.wallpaperDim ?? 0.35,
     titlebarAlpha: s.titlebarAlpha ?? 0.05,

@@ -154,10 +154,18 @@ pub struct Settings {
     /// 本地终端 shell：空/"default"/"默认" 表示自动推断；否则为命令名或路径
     #[serde(default)]
     pub shell: String,
-    /// 壁纸轮播：目录路径（空 = 关闭壁纸，退回纯色底）。
-    /// 目录内的图片按文件名排序后循环播放；不打包进二进制，运行时从磁盘读。
+    /// 壁纸轮播：**旧单目录字段**，仅用于读取旧配置做迁移，不再写入 UI。
+    /// 保留字段本身是为了让旧 settings.json 能正常反序列化（serde 忽略未知键，
+    /// 但保留它才能让 migrate_wallpaper_dirs 读到原值）。
     #[serde(default)]
     pub wallpaper_dir: String,
+    /// 壁纸轮播目录列表（最多 5 个，空 = 关闭壁纸，退回纯色底）。
+    ///
+    /// 每个目录的扫描规则：**本层有图就只用本层，一张都没有才扫一层子目录**。
+    /// 这样「一个装满图的目录」不会被其子目录里的图稀释，而「按主题分了子目录
+    /// 的父目录」也能直接用。汇总上限 300 张，按目录数均分配额（见 wallpaper_list）。
+    #[serde(default)]
+    pub wallpaper_dirs: Vec<String>,
     /// 壁纸轮播间隔（秒，5–7200，即最长 2 小时）
     #[serde(default = "default_wallpaper_interval")]
     pub wallpaper_interval: u16,
@@ -281,7 +289,12 @@ impl Default for Settings {
             // 壁纸默认指向项目自带的 images/（仓库内路径）。
             // 用编译期 CARGO_MANIFEST_DIR 定位仓库根，避免写死绝对路径 ——
             // 换机器、换检出目录都不用改配置；找不到就静默退回纯色底。
-            wallpaper_dir: default_wallpaper_dir(),
+            // 旧字段留空：新装直接走 wallpaper_dirs，不再产生需要迁移的旧值
+            wallpaper_dir: String::new(),
+            wallpaper_dirs: {
+                let d = default_wallpaper_dir();
+                if d.is_empty() { Vec::new() } else { vec![d] }
+            },
             wallpaper_interval: default_wallpaper_interval(),
             wallpaper_dim: default_wallpaper_dim(),
             titlebar_alpha: default_titlebar_alpha(),
@@ -636,8 +649,29 @@ fn read_json_value(path: &std::path::Path) -> Option<serde_json::Value> {
 
 /// 旧配置迁移。返回 true 表示做了改动，调用方据此落盘。
 fn migrate(s: &mut Settings, raw: &serde_json::Value) -> bool {
-    // 用 `|` 而非 `||`：两个迁移互不依赖，都必须执行
-    migrate_legacy_blur(s, raw) | migrate_font_weight(s)
+    // 用 `|` 而非 `||`：各迁移互不依赖，都必须执行
+    migrate_legacy_blur(s, raw) | migrate_font_weight(s) | migrate_wallpaper_dirs(s, raw)
+}
+
+/// 单目录 → 目录列表（最多 5 个）。
+///
+/// 判据与 migrate_legacy_blur 一致，两条铁律：
+/// - **原始 JSON 已有 wallpaperDirs → 视为已迁移，绝不覆写**。否则用户此后
+///   显式清空列表（只留 wallpaperDir 残值）会被每次 load 重新塞回去。
+/// - 只在旧 wallpaperDir 非空时迁移，且迁完把旧字段清空，避免下次重复迁。
+///
+/// 迁移后旧字段清空是安全的：UI 已不再读它，且新字段已承载其值。
+fn migrate_wallpaper_dirs(s: &mut Settings, raw: &serde_json::Value) -> bool {
+    if raw.get("wallpaperDirs").is_some() {
+        return false;
+    }
+    let old = s.wallpaper_dir.trim().to_string();
+    if old.is_empty() {
+        return false;
+    }
+    s.wallpaper_dirs = vec![old];
+    s.wallpaper_dir.clear();
+    true
 }
 
 /// 3.4.0 → 3.5.0：终端侧「背景虚化」整条链路删除（终端背景是窗口外桌面，
@@ -700,6 +734,113 @@ fn migrate_font_weight(s: &mut Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 单目录 → 目录列表迁移：旧值成为第一项，旧字段清空
+    #[test]
+    fn wallpaper_dirs_migrated_from_legacy_single() {
+        let mut s = Settings {
+            wallpaper_dir: "/pics".into(),
+            wallpaper_dirs: Vec::new(),
+            ..Settings::default()
+        };
+        let raw = json(r#"{"wallpaperDir":"/pics"}"#);
+        assert!(migrate_wallpaper_dirs(&mut s, &raw));
+        assert_eq!(s.wallpaper_dirs, vec!["/pics".to_string()]);
+        assert!(s.wallpaper_dir.is_empty(), "迁完必须清空旧字段，避免重复迁移");
+    }
+
+    /// 铁律：原始 JSON 已有 wallpaperDirs 就绝不覆写 ——
+    /// 否则用户显式清空列表后，会被残留的旧字段每次 load 重新塞回去。
+    #[test]
+    fn wallpaper_dirs_never_overwritten_when_present() {
+        for raw in [
+            r#"{"wallpaperDir":"/pics","wallpaperDirs":[]}"#,
+            r#"{"wallpaperDir":"/pics","wallpaperDirs":["/a","/b"]}"#,
+        ] {
+            let mut s = Settings {
+                wallpaper_dir: "/pics".into(),
+                wallpaper_dirs: vec!["/a".into()],
+                ..Settings::default()
+            };
+            assert!(!migrate_wallpaper_dirs(&mut s, &json(raw)), "{raw}");
+            assert_eq!(s.wallpaper_dirs, vec!["/a".to_string()], "用户的选择必须保留");
+        }
+    }
+
+    /// 空旧值不迁移（新装路径）：wallpaper_dirs 保持默认，不被清空
+    #[test]
+    fn wallpaper_dirs_no_migration_when_legacy_empty() {
+        let mut s = Settings::default();
+        let before = s.wallpaper_dirs.clone();
+        assert!(!migrate_wallpaper_dirs(&mut s, &json(r#"{"opacity":0.8}"#)));
+        assert_eq!(s.wallpaper_dirs, before);
+    }
+
+    /// 新装默认：旧字段为空、新字段承载默认目录（不产生需迁移的旧值）
+    #[test]
+    fn defaults_put_dir_into_list_not_legacy() {
+        let d = Settings::default();
+        assert!(d.wallpaper_dir.is_empty(), "新装不应再写旧单目录字段");
+        assert!(d.wallpaper_dirs.len() <= 1);
+    }
+
+    /// 端到端迁移：真实旧 JSON → load → 落盘 → 再 load 幂等 → 用户清空不被覆写。
+    /// 隔离在临时 XDG_CONFIG_HOME，绝不触碰用户真实配置。
+    /// ⚠ 会改进程环境变量，故与其它读配置的测试串行化（用同一把锁）。
+    #[test]
+    fn wallpaper_migration_end_to_end() {
+        let _guard = env_lock();
+        let tmp = std::env::temp_dir().join(format!(
+            "liquidio-mig-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let prev = std::env::var("XDG_CONFIG_HOME").ok();
+        std::fs::create_dir_all(tmp.join("liquidio")).unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", &tmp);
+
+        let p = tmp.join("liquidio").join("settings.json");
+        // 真实旧配置形态：只有 wallpaperDir，没有 wallpaperDirs
+        std::fs::write(
+            &p,
+            r#"{"opacity":0.55,"wallpaperDir":"/pics/liquidio","wallpaperInterval":900}"#,
+        )
+        .unwrap();
+
+        let s1 = load();
+        assert_eq!(s1.wallpaper_dirs, vec!["/pics/liquidio".to_string()], "旧值应迁为第一项");
+        assert!(s1.wallpaper_dir.is_empty(), "迁完旧字段应清空");
+        assert_eq!(s1.wallpaper_interval, 900, "其它字段不得受影响");
+
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("wallpaperDirs"), "迁移结果必须落盘");
+
+        let s2 = load();
+        assert_eq!(s2.wallpaper_dirs, s1.wallpaper_dirs, "二次 load 必须幂等");
+
+        // 用户显式清空列表后，不得被残留旧字段塞回
+        update_locked::<Settings, _>(&settings_path().unwrap(), |v| {
+            v.wallpaper_dirs.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert!(load().wallpaper_dirs.is_empty(), "用户清空后不得被迁移覆写");
+
+        match prev {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 进程级环境变量锁：凡改 XDG_CONFIG_HOME 的测试都要拿它，避免并行互相污染。
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// 旧配置迁移：blur=true → overlay_material="blur"，blurAmount 钳到 [0,60]
     #[test]
@@ -809,10 +950,13 @@ mod tests {
     /// 端到端：旧文件 → load() 迁移并**落盘**（D-1 的关键：不落盘则旧字段永不消失、
     /// 每次 load 重放迁移，会把用户此后显式设置的新材质一路压回去）。
     ///
-    /// 本用例改 XDG_CONFIG_HOME（进程级全局态），与并行用例有竞争风险；
-    /// 故模块内其余用例一律是纯函数/serde，不读配置目录。
+    /// 本用例改 XDG_CONFIG_HOME（进程级全局态），与并行用例有竞争风险。
+    /// ⚠ 现在模块内有**两个**读配置目录的用例（本用例 + wallpaper_migration_end_to_end），
+    /// 必须都拿 env_lock() 串行化 —— 否则并行时一方把 XDG 指回真实目录，
+    /// 另一方就会 load 到用户真实配置并触发迁移写盘（实测踩过，会改用户配置）。
     #[test]
     fn legacy_file_migrates_and_persists() {
+        let _guard = env_lock();
         let tmp = std::env::temp_dir().join(format!("lio-mig-{}", std::process::id()));
         let dir = tmp.join("liquidio");
         std::fs::create_dir_all(&dir).expect("建临时配置目录");

@@ -1492,34 +1492,306 @@ fn local_list(dir: String) -> Result<Vec<local::LocalEntry>> {
     local::list_dir(&dir)
 }
 
-/// 壁纸轮播：列出目录内的图片（按文件名排序，只返回图片扩展名）。
-///
-/// 与 local_list 分开而不复用：壁纸要的是「排序稳定 + 只含图片」，
-/// 且必须容忍目录不存在（用户配了个无效路径时应静默退回纯色底，而不是报错弹窗）。
-#[tauri::command]
-fn wallpaper_list(dir: String) -> Result<Vec<String>> {
-    if dir.trim().is_empty() {
-        return Ok(Vec::new());
+/// 壁纸图片扩展名（小写比较）。与 local_list 的判据分开：壁纸只认这几种。
+fn is_wallpaper_file(p: &std::path::Path) -> bool {
+    if !p.is_file() {
+        return false;
     }
-    let path = std::path::Path::new(&dir);
-    if !path.is_dir() {
-        return Ok(Vec::new());
-    }
+    let Some(ext) = p.extension().and_then(|e| e.to_str()) else { return false };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp"
+    )
+}
+
+/// 列出**一层**目录内的图片（不递归），按路径排序。目录不可读时返回空表。
+fn images_in_dir(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(path)? {
-        let Ok(entry) = entry else { continue };
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for entry in rd.flatten() {
         let p = entry.path();
-        if !p.is_file() {
-            continue;
-        }
-        let Some(ext) = p.extension().and_then(|e| e.to_str()) else { continue };
-        let ext = ext.to_ascii_lowercase();
-        if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp") {
+        if is_wallpaper_file(&p) {
             out.push(p.to_string_lossy().into_owned());
         }
     }
     out.sort();
+    out
+}
+
+/// 收集一个壁纸目录的图片，规则：**本层有图就只用本层；一张都没有才扫一层子目录**。
+///
+/// 为什么这样分：
+/// - 「一个装满图的目录」不该被子目录里的图稀释（用户把精选图放本层、
+///   杂物归档到子目录，是很常见的组织方式）；
+/// - 「按主题分了子目录的父目录」本层没有图，此时扫一层正好把各主题的图收进来。
+/// 只扫**一层**，不做无限递归：深递归在用户误选 $HOME 这类目录时会扫穿整盘。
+fn collect_wallpaper_dir(dir: &std::path::Path) -> Vec<String> {
+    let own = images_in_dir(dir);
+    if !own.is_empty() {
+        return own;
+    }
+    // 本层无图 → 扫一层子目录（子目录自身不再往下递归）
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    let mut subdirs: Vec<std::path::PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort(); // 稳定顺序：同一配置每次得到同一批图
+    for sub in subdirs {
+        out.extend(images_in_dir(&sub));
+    }
+    out
+}
+
+/// 壁纸轮播：从最多 5 个目录收集图片，汇总上限 300 张。
+///
+/// 与 local_list 分开而不复用：壁纸要的是「排序稳定 + 只含图片」，
+/// 且必须容忍目录不存在（用户配了无效路径时应静默退回纯色底，而不是报错弹窗）。
+///
+/// 配额策略：**按有效目录数均分**（300 / N），而不是先到先得。
+/// 先到先得会让第一个大目录吃满 300 张，后面的目录一张也轮不到 ——
+/// 用户配了 5 个目录却只看到 1 个目录的图，那是功能失效。
+/// 均分后若总数不足 300，剩余额度不再回填（保持实现简单、行为可预期：
+/// 每个目录的贡献上限是确定的，不会因别的目录空着而突然变多）。
+///
+/// 去重按**完整路径**：同一目录被配置两次、或父子目录同时配置且都命中同一张图时，
+/// 只保留一份，避免轮播里连续出现同一张。
+#[tauri::command]
+fn wallpaper_list(dirs: Vec<String>) -> Result<Vec<String>> {
+    const MAX_DIRS: usize = 5;
+    const MAX_IMAGES: usize = 300;
+
+    // 归一：去空白、去空串、去重复目录，截到 5 个
+    let mut uniq: Vec<String> = Vec::new();
+    for d in dirs {
+        let d = d.trim().to_string();
+        if d.is_empty() || uniq.iter().any(|x| x == &d) {
+            continue;
+        }
+        uniq.push(d);
+        if uniq.len() >= MAX_DIRS {
+            break;
+        }
+    }
+    if uniq.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 先收集各目录的候选，再按「有效目录数」均分 —— 空目录不占配额，
+    // 否则配了 5 个但只有 1 个有图时，那个目录只能拿 60 张。
+    let collected: Vec<Vec<String>> = uniq
+        .iter()
+        .map(|d| collect_wallpaper_dir(std::path::Path::new(d)))
+        .filter(|v| !v.is_empty())
+        .collect();
+    if collected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let quota = (MAX_IMAGES / collected.len()).max(1);
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for group in collected {
+        let mut taken = 0usize;
+        for p in group {
+            if taken >= quota || out.len() >= MAX_IMAGES {
+                break;
+            }
+            if seen.insert(p.clone()) {
+                out.push(p);
+                taken += 1;
+            }
+        }
+    }
+    out.sort(); // 全局排序：轮播顺序稳定，与目录配置顺序无关
     Ok(out)
+}
+
+/// 壁纸目录收集的回归测试。用真实临时目录（不是 mock）——
+/// 「本层有图就不扫子目录」这类规则只有真实文件系统才能验准。
+#[cfg(test)]
+mod wallpaper_tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// 每个测试用独立临时目录，避免相互影响；Drop 时清理。
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "liquidio-wp-{}-{}-{}",
+                tag,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&p).unwrap();
+            Tmp(p)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        /// 造一个文件（父目录自动创建）
+        fn file(&self, rel: &str) -> PathBuf {
+            let p = self.0.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"x").unwrap();
+            p
+        }
+        fn dir(&self, rel: &str) -> PathBuf {
+            let p = self.0.join(rel);
+            fs::create_dir_all(&p).unwrap();
+            p
+        }
+        fn s(&self, rel: &str) -> String {
+            self.0.join(rel).to_string_lossy().into_owned()
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn names(v: &[String]) -> Vec<String> {
+        v.iter()
+            .map(|p| Path::new(p).file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn own_images_win_over_subdirs() {
+        let t = Tmp::new("own");
+        t.file("a.png");
+        t.file("sub/b.png");
+        t.file("sub/deep/c.png");
+        let got = wallpaper_list(vec![t.s("")]).unwrap();
+        assert_eq!(names(&got), vec!["a.png"], "本层有图时不得引入子目录的图");
+    }
+
+    #[test]
+    fn empty_own_scans_one_level_only() {
+        let t = Tmp::new("sub");
+        t.file("s1/a.png");
+        t.file("s2/b.jpg");
+        t.file("s1/deep/c.png"); // 第二层：必须被忽略
+        let got = wallpaper_list(vec![t.s("")]).unwrap();
+        assert_eq!(names(&got), vec!["a.png", "b.jpg"], "只扫一层子目录");
+    }
+
+    #[test]
+    fn non_image_and_dirs_excluded() {
+        let t = Tmp::new("ext");
+        t.file("a.PNG"); // 大写扩展名应识别
+        t.file("b.txt");
+        t.file("c.mp4");
+        t.dir("d.png"); // 目录名带 .png 不算图
+        let got = wallpaper_list(vec![t.s("")]).unwrap();
+        assert_eq!(names(&got), vec!["a.PNG"]);
+    }
+
+    #[test]
+    fn invalid_dirs_are_silent() {
+        let t = Tmp::new("invalid");
+        let got = wallpaper_list(vec![
+            t.s("nope"),
+            String::new(),
+            "   ".into(),
+        ])
+        .unwrap();
+        assert!(got.is_empty(), "无效目录应静默返回空表，不报错");
+    }
+
+    #[test]
+    fn quota_split_evenly_not_first_come() {
+        let big = Tmp::new("big");
+        let small = Tmp::new("small");
+        for i in 0..400 {
+            big.file(&format!("b{i:04}.png"));
+        }
+        for i in 0..3 {
+            small.file(&format!("s{i}.png"));
+        }
+        let got = wallpaper_list(vec![big.s(""), small.s("")]).unwrap();
+        // 均分：300/2 = 150，大目录取 150，小目录只有 3 张
+        let n_small = names(&got).iter().filter(|n| n.starts_with('s')).count();
+        assert_eq!(n_small, 3, "小目录的图必须全部在场，不能被大目录挤掉");
+        assert_eq!(got.len(), 153);
+    }
+
+    #[test]
+    fn empty_dirs_do_not_consume_quota() {
+        let full = Tmp::new("full");
+        let empty = Tmp::new("empty");
+        for i in 0..400 {
+            full.file(&format!("f{i:04}.png"));
+        }
+        let got = wallpaper_list(vec![empty.s(""), full.s("")]).unwrap();
+        assert_eq!(got.len(), 300, "空目录不占配额，有图目录应能拿满 300");
+    }
+
+    #[test]
+    fn total_cap_300() {
+        let t = Tmp::new("cap");
+        for i in 0..500 {
+            t.file(&format!("x{i:04}.png"));
+        }
+        assert_eq!(wallpaper_list(vec![t.s("")]).unwrap().len(), 300);
+    }
+
+    #[test]
+    fn max_five_dirs() {
+        let mut ts = Vec::new();
+        let mut dirs = Vec::new();
+        for i in 0..7 {
+            let t = Tmp::new(&format!("d{i}"));
+            t.file("only.png");
+            dirs.push(t.path().to_string_lossy().into_owned());
+            ts.push(t);
+        }
+        let got = wallpaper_list(dirs).unwrap();
+        // 7 个目录各 1 张，但只取前 5 个
+        assert_eq!(got.len(), 5, "目录数上限 5");
+    }
+
+    #[test]
+    fn duplicate_dirs_and_paths_deduped() {
+        let t = Tmp::new("dup");
+        t.file("a.png");
+        let d = t.s("");
+        let got = wallpaper_list(vec![d.clone(), d.clone(), d]).unwrap();
+        assert_eq!(got.len(), 1, "同一目录配置多次只算一次");
+    }
+
+    #[test]
+    fn parent_and_child_overlap_deduped() {
+        let t = Tmp::new("overlap");
+        t.file("sub/a.png"); // 父目录本层无图 → 扫一层拿到 sub/a.png
+        let got = wallpaper_list(vec![t.s(""), t.s("sub")]).unwrap();
+        assert_eq!(got.len(), 1, "父子目录命中同一张图时去重");
+    }
+
+    #[test]
+    fn output_globally_sorted() {
+        let t1 = Tmp::new("s1");
+        let t2 = Tmp::new("s2");
+        t1.file("z.png");
+        t2.file("a.png");
+        let got = wallpaper_list(vec![t1.s(""), t2.s("")]).unwrap();
+        let mut sorted = got.clone();
+        sorted.sort();
+        assert_eq!(got, sorted, "输出必须全局排序，与目录配置顺序无关");
+    }
+
+    #[test]
+    fn empty_input_returns_empty() {
+        assert!(wallpaper_list(vec![]).unwrap().is_empty());
+    }
 }
 
 #[tauri::command]

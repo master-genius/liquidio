@@ -570,14 +570,11 @@ export function showSettingsDialog() {
           <label>图片预览上限 <span class="max-image-mb-val"></span>
             <input name="maxImageMb" type="range" min="32" max="512" step="1"></label>
           <div class="settings-field">
-            <span>壁纸目录（整窗背景）</span>
-            <div class="wallpaper-row">
-              <input name="wallpaperDir" type="text" spellcheck="false"
-                     placeholder="留空则关闭壁纸，使用纯色背景">
-              <button type="button" class="wp-pick">选择…</button>
-              <button type="button" class="wp-clear">清除</button>
-            </div>
-            <p class="section-desc"></p>
+            <span>壁纸目录（整窗背景，最多 5 个）</span>
+            <div class="wp-dirs"></div>
+            <button type="button" class="wp-add">+ 添加目录</button>
+            <p class="section-desc">每个目录：本层有图片就只用本层，一张都没有才扫一层子目录。
+              全部目录汇总最多 300 张，按目录数均分配额。全部留空则关闭壁纸。</p>
           </div>
           <div class="settings-field">
             <span>轮播间隔（秒，最长 7200 = 2 小时）</span>
@@ -682,7 +679,80 @@ export function showSettingsDialog() {
   q<HTMLElement>(".max-image-mb-val").textContent = `${s.maxImageMb ?? 128} MB`;
 
   // ---------- 壁纸 ----------
-  input("wallpaperDir").value = s.wallpaperDir ?? "";
+  // 目录列表：最多 5 行，每行「路径 + 选择… + 移除」。
+  // 始终至少渲染 1 行（空行 = 关闭壁纸），否则用户清空后没有入口再填。
+  const WP_MAX_DIRS = 5;
+  const wpDirsBox = q<HTMLElement>(".wp-dirs");
+  const wpAddBtn = q<HTMLButtonElement>(".wp-add");
+  /** 读当前 UI 上的目录（去空白/空串/重复，截到 5 个）——commit 与渲染共用同一判据 */
+  const readWpDirs = (): string[] => {
+    const out: string[] = [];
+    wpDirsBox.querySelectorAll<HTMLInputElement>(".wp-dir-input").forEach((el) => {
+      const v = el.value.trim();
+      if (v && !out.includes(v)) out.push(v);
+    });
+    return out.slice(0, WP_MAX_DIRS);
+  };
+  const syncWpAddBtn = () => {
+    const rows = wpDirsBox.querySelectorAll(".wallpaper-row").length;
+    wpAddBtn.disabled = rows >= WP_MAX_DIRS;
+    wpAddBtn.textContent = rows >= WP_MAX_DIRS ? `已达上限 ${WP_MAX_DIRS} 个` : "+ 添加目录";
+  };
+  const makeWpRow = (value: string): HTMLElement => {
+    const row = document.createElement("div");
+    row.className = "wallpaper-row";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "wp-dir-input";
+    inp.spellcheck = false;
+    inp.placeholder = "留空则关闭壁纸，使用纯色背景";
+    inp.value = value;
+    // 输入即提交（走 debounce，与其它设置项一致）
+    inp.addEventListener("input", () => debouncedCommit());
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "wp-pick";
+    pick.textContent = "选择…";
+    pick.addEventListener("click", async () => {
+      try {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const picked = await open({ directory: true, multiple: false, title: "选择壁纸目录" });
+        if (typeof picked === "string" && picked) {
+          inp.value = picked;
+          commit();
+        }
+      } catch {
+        // 用户取消或对话框不可用：什么都不做
+      }
+    });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "wp-del";
+    del.textContent = "移除";
+    del.addEventListener("click", () => {
+      row.remove();
+      // 删到 0 行时补一个空行，保证仍有入口
+      if (wpDirsBox.querySelectorAll(".wallpaper-row").length === 0) {
+        wpDirsBox.append(makeWpRow(""));
+      }
+      syncWpAddBtn();
+      commit();
+    });
+    row.append(inp, pick, del);
+    return row;
+  };
+  const renderWpDirs = (dirs: string[]) => {
+    wpDirsBox.textContent = "";
+    const list = dirs.length > 0 ? dirs.slice(0, WP_MAX_DIRS) : [""];
+    for (const d of list) wpDirsBox.append(makeWpRow(d));
+    syncWpAddBtn();
+  };
+  renderWpDirs(s.wallpaperDirs ?? []);
+  wpAddBtn.addEventListener("click", () => {
+    if (wpDirsBox.querySelectorAll(".wallpaper-row").length >= WP_MAX_DIRS) return;
+    wpDirsBox.append(makeWpRow(""));
+    syncWpAddBtn();
+  });
   input("wallpaperInterval").value = String(s.wallpaperInterval ?? 10);
   q<HTMLElement>(".wp-interval-hint").textContent = fmtInterval(s.wallpaperInterval ?? 10);
   input("wallpaperDim").value = String(s.wallpaperDim ?? 0.35);
@@ -1056,7 +1126,7 @@ export function showSettingsDialog() {
       overlayBlur: Math.max(0, Math.min(60, parseFloat(input("overlayBlur").value) || 0)),
       restoreSize: parseInt(input("restoreSize").value, 10) || 78,
       maxImageMb: Math.max(32, Math.min(512, parseInt(input("maxImageMb").value, 10) || 128)),
-      wallpaperDir: input("wallpaperDir").value.trim(),
+      wallpaperDirs: readWpDirs(),
       // 轮播间隔：5 秒 ~ 2 小时（7200 秒）。上限按需求放到 2 小时，
 // 长时间停留在一张图上时轮播几乎无感，但用户可以这么做。
       wallpaperInterval: Math.max(5, Math.min(7200, parseInt(input("wallpaperInterval").value, 10) || 10)),
@@ -1144,23 +1214,7 @@ export function showSettingsDialog() {
     q<HTMLElement>(".wp-glass-blur-val").textContent = `${input("glassBlur").value} px`;
     debouncedCommit();
   });
-  // 选目录：系统目录选择器；选完立刻提交，让用户马上看到效果
-  q<HTMLButtonElement>(".wp-pick").addEventListener("click", async () => {
-    try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const picked = await open({ directory: true, multiple: false, title: "选择壁纸目录" });
-      if (typeof picked === "string" && picked) {
-        input("wallpaperDir").value = picked;
-        commit();
-      }
-    } catch {
-      // 用户取消或对话框不可用：什么都不做
-    }
-  });
-  q<HTMLButtonElement>(".wp-clear").addEventListener("click", () => {
-    input("wallpaperDir").value = "";
-    commit();
-  });
+  // 目录选择/移除已改为每行自带（见 makeWpRow），此处不再有全局 .wp-pick/.wp-clear
 
   // 基于当前主题新建自定义主题
   const editor = q<HTMLElement>(".theme-editor");

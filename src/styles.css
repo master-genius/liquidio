@@ -1898,6 +1898,13 @@ input[type="checkbox"] {
   opacity: 1;
 }
 
+/* 壁纸目录列表：最多 5 行，每行「路径 + 选择… + 移除」 */
+.wp-dirs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* 壁纸目录行：输入框 + 两个按钮 */
 .wallpaper-row {
   display: flex;
@@ -1935,6 +1942,30 @@ input[type="checkbox"] {
 
 .wallpaper-row button:hover {
   background: rgba(255, 255, 255, 0.18);
+}
+
+/* 「+ 添加目录」：与行内按钮同风格，独占一行、宽度自适应内容。
+   达到 5 个上限时置灰（disabled），文案由 JS 改为「已达上限 5 个」。 */
+.wp-add {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 5px 12px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--term-fg);
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.wp-add:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.wp-add:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* 轮播间隔：输入框 + 同一行的换算提示 */

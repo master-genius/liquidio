@@ -91,8 +91,11 @@ export interface Settings {
   mcrMax: number;
   /** 本地终端 shell：空/"default"/"默认" 表示自动推断 */
   shell: string;
-  /** 壁纸轮播目录（空 = 关闭壁纸，退回纯色底）。目录内图片按文件名排序循环播放 */
+  /** 壁纸轮播目录（**旧单目录字段**，仅供后端迁移读取；前端不再使用） */
   wallpaperDir: string;
+  /** 壁纸轮播目录列表（最多 5 个，空 = 关闭壁纸）。
+   *  每个目录：本层有图只用本层，无图才扫一层子目录；汇总上限 300 张、按目录均分配额 */
+  wallpaperDirs: string[];
   /** 壁纸轮播间隔（秒，5–7200，即最长 2 小时） */
   wallpaperInterval: number;
   /** 壁纸压暗 0.0–1.0（叠在图片上的暗层强度，保证终端文字可读） */

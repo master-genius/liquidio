@@ -219,7 +219,7 @@ function teardown(): void {
  * 每次调用都同步应用，不触发图片重载。
  */
 export async function applyWallpaper(opts: {
-  dir: string;
+  dirs: string[];
   interval: number;
   dim: number;
   titlebarAlpha: number;
@@ -231,22 +231,32 @@ export async function applyWallpaper(opts: {
   applyGlassAlpha(opts.glassAlpha);
   applyGlassBlur(opts.glassBlur);
 
-  const signature = `${opts.dir}|${opts.interval}`;
+  // 归一：去空白/空串、去重、最多 5 个（与后端同规则，避免两侧判据漂移）
+  const dirs: string[] = [];
+  for (const d of opts.dirs ?? []) {
+    const t = (d ?? "").trim();
+    if (!t || dirs.includes(t)) continue;
+    dirs.push(t);
+    if (dirs.length >= 5) break;
+  }
+
+  // 签名必须含**全部目录**：只取第一个的话，改第 2~5 个目录不会触发重载。
+  // 用 \u0000 分隔（路径里不可能出现），避免 "a|b" 与 "a" + "|b" 撞签名。
+  const signature = `${dirs.join("\u0000")}|${opts.interval}`;
   if (signature === activeSignature) return;
   activeSignature = signature;
 
   teardown();
   const gen = generation;
 
-  const dir = opts.dir.trim();
-  if (!dir) {
+  if (dirs.length === 0) {
     document.title = "LiquidIO [wp:off]";
     return; // 关闭壁纸
   }
 
   let files: string[] = [];
   try {
-    files = await api.wallpaperList(dir);
+    files = await api.wallpaperList(dirs);
   } catch (e) {
     files = [];
     document.title = "LiquidIO [wp:listErr]";
@@ -264,14 +274,19 @@ export async function applyWallpaper(opts: {
   if (layer) layer.classList.add("enabled");
   if (dimLayer && opts.dim > 0) dimLayer.classList.add("enabled");
 
-  await showAt(0, gen, true);
+  // 起点随机：固定从第 0 张开始会让每次启动都看到同一张（目录按文件名排序，
+  // 图多时靠后的几乎轮不到）。**只随机起点**，轮播仍按 +1 环绕顺序推进 ——
+  // 于是一轮内每张恰好看到一次，不跳过也不重复；换成「每次 tick 都随机」
+  // 反而会连续撞同一张、且有的图长期不出现。
+  const start = Math.floor(Math.random() * paths.length);
+  await showAt(start, gen, true);
   startTimer(opts.interval);
 
   // 启用汇总日志：壁纸失败时表现为「静默无图」，留一条带尺寸的日志便于排查
-  // （首图尺寸为 0 就说明解码失败，是最常见的故障形态）。
+  // （起始图尺寸为 0 就说明解码失败，是最常见的故障形态）。
   const w = imgA?.naturalWidth ?? 0;
   const h = imgA?.naturalHeight ?? 0;
-  console.info("[wallpaper] 已启用", paths.length, "张，首图", `${w}x${h}`);
+  console.info("[wallpaper] 已启用", paths.length, "张，起始", start, `${w}x${h}`);
 }
 
 /** 压暗强度：只写 CSS 变量，不擅自启用暗层（由 applyWallpaper 在有图时决定） */
