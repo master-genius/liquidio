@@ -221,17 +221,11 @@ body {
      saturate 保持与面板一致的 1.9，让透上来的壁纸色彩更鲜。 */
   backdrop-filter: blur(var(--glass-blur, 25px)) saturate(1.9);
   -webkit-backdrop-filter: blur(var(--glass-blur, 25px)) saturate(1.9);
-  /* 边缘光路：与面板同参数、同光源方向（左上），保证两者是同一材料体系。
-     面板那份来自 :is(...) 分组，终端这份单独写 —— 因为它不在该组内
-     （否则会连带继承面板的 --mat-backdrop，导致模糊设置互相牵连）。 */
-  box-shadow:
-    inset 1px 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.55)),
-    inset 2px 2px 3px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 0.62)),
-    inset 4px 4px 6px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.5)),
-    inset 9px 9px 12px -8px rgba(255, 255, 255, calc(var(--mat-hi) * 0.34)),
-    inset -1px -1px 0 rgba(0, 0, 0, 0.26),
-    inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
-    inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18);
+  /* 刻意**不画任何 inset 边缘光路**：与弹出面板保持同一取向 —— 平玻璃板，
+     不做弧面屏/倒角（那套 4+3 层斜向 inset 会在边缘造出 7px 渐变带）。
+     终端玻璃是全屏面积，边缘渐变尤其显眼，故一并去掉。
+     材料感由上面的真模糊 + glassAlpha 底色承担，不需要边缘发光。
+     ⚠ 不要在此恢复 inset 光路：面板已改为平玻璃，两者必须一致。 */
 }
 
 /* 最大化时圆角变直角，填满整个窗口区域（避免四角露出桌面小孔） */
@@ -377,12 +371,12 @@ body {
      正常情况下 applyThemeToUI 会在 settings 加载后立刻覆写这五个令牌。 */
   --mat-backdrop: none;
   --mat-tint: rgba(16, 21, 28, 0.94);
-  /* 液态玻璃整条边缘光路的强度基准（液态玻璃段里 4 条正向 inset 阴影
-     的 alpha 都写成 calc(var(--mat-hi) * 系数)，最大系数 0.62）。兜底 0 = 无光，
-     与上面「兜底自洽为 none 档」的原则一致：dataset 缺失时 liquid 规则不生效，
-     这个 0 只在主题尚未下发时短暂存在。 */
+  /* 边缘光路强度基准：**当前已无消费者**（面板与终端玻璃都改为平玻璃板，
+     不画 inset 光路）。令牌保留以免牵动 themes.ts 的下发结构，恒为 0。 */
   --mat-hi: 0;
-  --mat-rim: color-mix(in srgb, var(--term-fg) 16%, transparent);
+  /* 玻璃切边（不是发光线）：与 themes.ts 的 5% 保持一致，
+     否则主题下发前的短暂窗口里会闪一下更亮的边。 */
+  --mat-rim: color-mix(in srgb, var(--term-fg) 5%, transparent);
   --mat-shadow: 0 2px 6px rgba(0, 0, 0, 0.42), 0 12px 34px rgba(0, 0, 0, 0.56);
 }
 
@@ -415,66 +409,44 @@ body {
      各浮层是否需要裁剪，仍由自己的规则决定。 */
 }
 
-/* 液态玻璃：边缘光路 + 材料厚度（HetuShell 3.5.2 按 Apple 原始定义重做）。
+/* 液态玻璃：**一块平的玻璃板 + 投影**。
  *
- * ⚠ HetuShell 3.5.2 之前的实现有一处**模型性错误**，本次修正，改动理由记录在此以免回退：
+ * ⚠ 本段的设计取向已按用户要求改变，理由记录在此以免回退：
  *
- * 上一版把高光写成「1px 硬线 + 三档柔带」，暗色下 alpha 达 0.494，实测 1px
- * 亮度 173 而底色 19（9.1 倍，相邻 1 像素掉 110）。那不是玻璃，是**白色描边**
- * （Mach band 还会强化）—— 物理对应物是抛光金属倒角或塑料分模线。
+ * 目标观感是「平板玻璃浮在内容之上」，而不是「弧面屏 / 卡片倒角」。
+ * 此前这里用 4 层斜向 inset 白高光 + 3 层背光 inset 暗来模拟材料厚度与
+ * 边缘光路（依 Apple Liquid Glass 的 respond-to-geometry 模型）。
+ * 那套模型本身自洽，但**观感落点不对**：斜向偏移 + 递增模糊在边缘造出
+ * 一条 7px 宽的明暗渐变带，读起来正是「弧面屏边缘」或「塑料倒角」，
+ * 而真实平板玻璃的边是**平的**——厚度只体现在切边那一线，不在面上铺开。
  *
- * 依据 Apple WWDC25「Meet Liquid Glass」原文（developer.apple.com/videos/play/
- * wwdc2025/219/）：
- *   · highlights 必须 **respond to geometry**；光是沿着材料轮廓**travel** 的。
- *     圆角处法线连续旋转 ⇒ 那里最亮；直边法线恒定 ⇒ 那里较弱。
- *     上一版恰好做反：四条直边各给一个恒定强度，圆角只被 border-radius 裁掉。
- *   · **the resting state stay visually quiet**；「从内部发光」是 on interaction、
- *     starting right under your fingertips。静息态不该常驻一条亮线。
- *   · Liquid Glass 的本质是 **Lensing**（bend / shape / concentrate light），
- *     而不是之前材料的 scattered light。高光被用来补偿缺失的折射，就会越调越亮
- *     —— 这正是「光线总是过强」的机制性根因。
+ * 实测（WebKitGTK 2.54.3，暗色 liquid / opacity 0.55 / 600×300 弹窗，
+ * 内部平台 L=28.3）：
+ *   旧：边缘峰值 63.3（2.24×内部），高于内部的渐变带宽 7px  ← 弧面感
+ *   新：边缘峰值 38.4（1.36×内部），渐变带宽 1px            ← 平玻璃切边
  *
- * 本次改法：不再用「1px 硬线 + 递减柔带」，改用**斜向偏移的 inset 阴影**。
- * 斜向偏移的含义是：同一条阴影在上沿与左沿各画一道，并在左上圆角处自然叠加
- * ⇒ 圆角比直边亮，正是「响应几何」；且偏移量递增 + 负 spread 使衰减走平滑
- * 曲线（≥6px），不存在阶跃。
+ * 因此本段**不再画任何 inset 光路**：
+ *   · 材料感交给 backdrop-filter 的真模糊 + 底色（--mat-tint）；
+ *   · 边界交给极淡的 --mat-rim 切边（前景色 5%，见 themes.ts）；
+ *   · 浮起感交给 --mat-shadow 的双层投影（近影锚定 + 远影渐隐）。
+ * 三者各司其职，边缘不再有额外发光，故不会再出现「白色线条」。
  *
- * 静息态目标（暗色，底色 L=19）：直边 ≈34、圆角 ≈42，即 ≤ 底色×2.2；
- * 旧版 173 作废。数值由 --mat-hi 单点驱动（themes.ts），改一档即整体调亮暗。
+ * --mat-hi 令牌保留但已无消费者（值恒为 0 亦无影响）：留着是为了不牵动
+ * themes.ts 的既有下发逻辑；若将来要恢复光路，消费点在此重新写入即可。
  *
  * 本引擎做不到的部分仍要说清：真正的 lensing（边缘折射位移）需要
  * backdrop-filter: url(#svgFilter)，WebKitGTK 2.54 会静默丢弃该声明（实测：
- * 同滤镜用于元素自身 filter 时正常，用于 backdrop 时无效）。所以这里用
- * 「边缘明暗 + 内阴影厚度」表达材料感，不假装有折射。另注：backdrop-filter
- * 元素会成为 backdrop root，做不出「玻璃里嵌玻璃」，这也与 Apple「避免
- * 玻璃叠玻璃」的分层原则一致。
+ * 同滤镜用于元素自身 filter 时正常，用于 backdrop 时无效）。另注：
+ * backdrop-filter 元素会成为 backdrop root，做不出「玻璃里嵌玻璃」。
  */
 :root[data-overlay-mat="liquid"]
   :is(#explorer-panel, #remote-panel, .ctx-menu, .modal, .file-tooltip, .transfer-panel, .toast, .liofile-overlay) {
-  /* 刻意不设 background-image：光由下面的 inset 阴影画在边缘，不铺面。
-     （曾在此写过 linear-gradient 面纱，已移除，理由见段首实测剖面。） */
-
-  /* 光路：光源在左上。
-     inset 阴影的偏移方向约定（与上方多条既有规则一致，勿改）：
-       正 y 偏移 ⇒ 画在**上**边；正 x 偏移 ⇒ 画在**左**边；
-       负偏移相反 ⇒ 画在**下/右**边。
-     所以「受光侧 = 左上」用正值，「背光侧 = 右下」用负值。
-     （⚠ 此处曾误写成负值表示左上，那会把光路整个翻到右下。）
-     四层递进：偏移递增 + 负 spread 递增 ⇒ 衰减走平滑曲线，无 1px 阶跃。 */
-  box-shadow:
-    /* 受光侧（上 + 左） */
-    inset 1px 1px 0 rgba(255, 255, 255, calc(var(--mat-hi) * 0.55)),
-    inset 2px 2px 3px -1px rgba(255, 255, 255, calc(var(--mat-hi) * 0.62)),
-    inset 4px 4px 6px -3px rgba(255, 255, 255, calc(var(--mat-hi) * 0.5)),
-    inset 9px 9px 12px -8px rgba(255, 255, 255, calc(var(--mat-hi) * 0.34)),
-    /* 背光侧（下 + 右）积暗，给材料厚度（同样偏移衰减而非 1px 硬线） */
-    inset -1px -1px 0 rgba(0, 0, 0, 0.26),
-    inset -3px -3px 5px -2px rgba(0, 0, 0, 0.22),
-    inset -9px -9px 13px -9px rgba(0, 0, 0, 0.18),
-    /* 外阴影（近影 + 远影双层）全部由 --mat-shadow 给出，按明暗基调分档。
-       ⚠ 此处**不要**再单独写一条近影：双层结构已并入令牌（themes.ts），
-       在这里再加一条会与之重复叠暗，把接触段压成黑边而不是暗环。 */
-    var(--mat-shadow);
+  /* 不设 background-image，也**不画任何 inset 光路** —— 平玻璃板的面上
+     不该有渐变带（那会读成弧面屏/倒角，理由见段首实测剖面）。
+     材料感 = backdrop-filter 真模糊 + --mat-tint 底色；
+     边界   = --mat-rim 极淡切边（由各浮层自己的 border 引用）；
+     浮起   = --mat-shadow 双层投影。 */
+  box-shadow: var(--mat-shadow);
   /* 此处不再单独设 border-color：8 个浮层的 border 都已直接引用 --mat-rim
      （该变量本身按材质分档取值），若在此再写 border-color，其 :is() 特异性会
      压过 .toast.error 等状态色规则，把错误提示的红边吞掉。 */
