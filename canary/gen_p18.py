@@ -41,7 +41,7 @@ def image_size(path):
 
 
 def main():
-    webp = os.path.join(ROOT, "p18-assets", "mandelbrot.webp")
+    webp = os.path.join(REPO, "images", "mandelbrot.webp")
     png = os.path.join(REPO, "images", "mandelbrot.png")
     svg = os.path.join(REPO, "svgs", "lit-mountain.svg")
 
