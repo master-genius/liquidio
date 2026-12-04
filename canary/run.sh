@@ -17,7 +17,10 @@ WHICH=${1:-}
 case "$WHICH" in
   p6) GEN=gen_p6.py; PAGE=p6-lens.html ;;
   p7) GEN=gen_p7.py; PAGE=p7-bench.html ;;
-  *) echo "用法: $0 {p6|p7}" >&2; exit 2 ;;
+  p10) GEN=gen_p10.py; PAGE=p10-anim.html ;;
+  p16) GEN=gen_p16.py; PAGE=p16-wallpaper.html ;;
+  p17) GEN=gen_p17.py; PAGE=p17-smil.html ;;
+  *) echo "用法: $0 {p6|p7|p10|p16|p17}" >&2; exit 2 ;;
 esac
 
 DIR=$(cd "$(dirname "$0")" && pwd)
