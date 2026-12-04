@@ -1,5 +1,8 @@
 /** 与 Rust 后端 serde(camelCase) 对应的共享类型 */
 
+/** 壁纸来源。与后端 settings::WallpaperSource 的序列化字符串一一对应。 */
+export type WallpaperSource = "builtinSvg" | "builtinImage" | "directory" | "combo";
+
 export interface Profile {
   id: string;
   name: string;
@@ -96,6 +99,12 @@ export interface Settings {
   /** 壁纸轮播目录列表（最多 5 个，空 = 关闭壁纸）。
    *  每个目录：本层有图只用本层，无图才扫一层子目录；汇总上限 300 张、按目录均分配额 */
   wallpaperDirs: string[];
+  /** 壁纸来源：内置 SVG / 内置图片 / 自选目录 / 组合（默认内置 SVG） */
+  wallpaperSource: WallpaperSource;
+  /** 组合模式：是否纳入内置 SVG（仅 wallpaperSource = "combo" 时生效） */
+  wallpaperComboSvg: boolean;
+  /** 组合模式：是否纳入内置图片（仅 wallpaperSource = "combo" 时生效） */
+  wallpaperComboImage: boolean;
   /** 壁纸轮播间隔（秒，5–7200，即最长 2 小时） */
   wallpaperInterval: number;
   /** 壁纸压暗 0.0–1.0（叠在图片上的暗层强度，保证终端文字可读） */

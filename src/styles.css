@@ -117,6 +117,11 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
+  /* 等比铺满 + 居中裁切。这条同时作用于位图与 SVG，是「比例不失真」的唯一保证：
+     cover 的语义是两轴取**同一个**缩放系数（取 max），再把溢出部分裁掉。
+     实测（P18 探针）SVG 在 cover 下缩放系数为单一值 0.25，两轴一致。
+     ⚠ 不要为了「完整显示」改成 contain —— 那会在窗口比例与画布不符时
+       露出底色带；也不要用 100% 宽高 + 无 object-fit，那会直接拉伸变形。 */
   object-fit: cover;
   object-position: center center;
   /* 用 visibility 切换而不是 opacity / display：
@@ -1975,7 +1980,9 @@ input[type="checkbox"] {
   gap: 8px;
 }
 
-/* 5 位数字宽度：最大 7200 是 4 位，留一位余量避免输入时内容被裁剪 */
+/* 5 位数字宽度：最大 7200 是 4 位，留一位余量避免输入时内容被裁剪。
+   text-align 必须 left —— 数字靠左与上方各标签的起始对齐线一致；
+   right 会让「7200」贴着右边框，视觉上像是掉出了这一列。 */
 .wp-interval-input {
   width: 5.2em;
   padding: 5px 8px;
@@ -1985,13 +1992,55 @@ input[type="checkbox"] {
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 6px;
-  text-align: right;
+  text-align: left;
 }
 
 .wp-interval-hint {
   font-size: 11.5px;
   color: color-mix(in srgb, var(--term-fg) 60%, transparent);
   white-space: nowrap;
+}
+
+/* 来源选择器：复用材质选择器的分段按钮观感（.mat-opt 由下方统一提供） */
+.wp-source-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* 组合模式的复选框组：「内置 SVG / 内置图片」两项并排，目录计数单独一行 */
+.wp-combo-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 6px;
+}
+
+.wp-combo-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--term-fg);
+  cursor: pointer;
+}
+
+.wp-combo-item input[type="checkbox"] {
+  margin: 0;
+  cursor: pointer;
+}
+
+/* 目录计数：提示这一档已并入多少个目录，不与复选框抢同一行 */
+.wp-combo-dir-label {
+  cursor: default;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--term-fg) 60%, transparent);
 }
 
 /* 圆角级别选择器：一排小图标，无文字 */
