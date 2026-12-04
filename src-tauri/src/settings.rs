@@ -166,6 +166,18 @@ pub struct Settings {
     /// 的父目录」也能直接用。汇总上限 300 张，按目录数均分配额（见 wallpaper_list）。
     #[serde(default)]
     pub wallpaper_dirs: Vec<String>,
+    /// 壁纸来源：内置 SVG / 内置图片 / 自选目录 / 组合。
+    ///
+    /// 用枚举而非 String：非法值在反序列化阶段收敛（同 OverlayMaterial），
+    /// 不需要在读取、迁移、前端三处各归一一次 —— 那正是判据漂移的来源。
+    #[serde(default)]
+    pub wallpaper_source: WallpaperSource,
+    /// 组合模式：是否纳入内置 SVG（仅 wallpaper_source = combo 时生效）
+    #[serde(default = "default_true")]
+    pub wallpaper_combo_svg: bool,
+    /// 组合模式：是否纳入内置图片（仅 wallpaper_source = combo 时生效）
+    #[serde(default = "default_true")]
+    pub wallpaper_combo_image: bool,
     /// 壁纸轮播间隔（秒，5–7200，即最长 2 小时）
     #[serde(default = "default_wallpaper_interval")]
     pub wallpaper_interval: u16,
@@ -189,6 +201,63 @@ pub struct Settings {
 
 fn default_mcr_enabled() -> bool {
     true
+}
+fn default_true() -> bool {
+    true
+}
+
+/// 壁纸来源。序列化为 camelCase 字符串，与前端 union 一一对应。
+///
+/// 内置素材的目录由后端解析（`wallpapers_dir()/svgs`、`wallpapers_dir()/images`），
+/// 不由前端拼路径 —— 否则「配置域" 与 "包内路径" 两套判据会漂移。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", try_from = "String", into = "String")]
+pub enum WallpaperSource {
+    /// 只用内置 SVG（默认：矢量 + SMIL 动画，解码内存最低）
+    BuiltinSvg,
+    /// 只用内置图片
+    BuiltinImage,
+    /// 只用用户自选目录
+    Directory,
+    /// 组合：内置 SVG / 内置图片 / 自选目录 的并集（按开关取用）
+    Combo,
+}
+
+impl Default for WallpaperSource {
+    fn default() -> Self {
+        Self::BuiltinSvg
+    }
+}
+
+impl std::fmt::Display for WallpaperSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BuiltinSvg => "builtinSvg",
+            Self::BuiltinImage => "builtinImage",
+            Self::Directory => "directory",
+            Self::Combo => "combo",
+        })
+    }
+}
+
+impl From<WallpaperSource> for String {
+    fn from(s: WallpaperSource) -> Self {
+        s.to_string()
+    }
+}
+
+impl TryFrom<String> for WallpaperSource {
+    type Error = std::convert::Infallible;
+    /// 非法值不报错，降级为内置 SVG（可读性最稳的一档：素材一定有）。
+    /// 用 Infallible 保证损坏的 settings.json 不会让整份配置反序列化失败。
+    fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
+        Ok(match s.as_str() {
+            "builtinImage" => Self::BuiltinImage,
+            "directory" => Self::Directory,
+            "combo" => Self::Combo,
+            _ => Self::BuiltinSvg,
+        })
+    }
 }
 fn default_mcr_max() -> f64 {
     1.6
@@ -295,6 +364,9 @@ impl Default for Settings {
                 let d = default_wallpaper_dir();
                 if d.is_empty() { Vec::new() } else { vec![d] }
             },
+            wallpaper_source: WallpaperSource::default(),
+            wallpaper_combo_svg: true,
+            wallpaper_combo_image: true,
             wallpaper_interval: default_wallpaper_interval(),
             wallpaper_dim: default_wallpaper_dim(),
             titlebar_alpha: default_titlebar_alpha(),
@@ -385,56 +457,90 @@ pub fn wallpapers_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 把包内自带的壁纸播种到 wallpapers_dir（幂等）。
+/// 内置 SVG 素材目录：~/.config/liquidio/wallpapers/svgs/
+pub fn builtin_svg_dir() -> Result<PathBuf> {
+    let dir = wallpapers_dir()?.join("svgs");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// 内置图片素材目录：~/.config/liquidio/wallpapers/images/
+pub fn builtin_image_dir() -> Result<PathBuf> {
+    let dir = wallpapers_dir()?.join("images");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// 把包内自带的壁纸播种到配置目录（幂等，**缺什么补什么**）。
 ///
 /// 规则：
-///   · 目录里**已存在同名文件就跳过** —— 绝不覆盖用户改过/替换过的图。
-///   · 目录里已有任意图片就整体跳过 —— 用户若已自行放图，不去掺沙子。
+///   · 目标子目录**不存在或为空** → 整目录复制过去；
+///   · 目标子目录**已有任意图片** → 整体跳过，绝不去掺沙子。
+///     这条是为「用户换了自己的图」让路：把用户删掉的内置图反复复活，
+///     等于用户永远清不干净。
 ///   · 任何失败都静默（壁纸是装饰，不能因此让应用起不来）。
 ///
-/// `bundled` 是包内 wallpapers/ 的实际路径（由调用方用 resource_dir 定位）。
+/// `bundled` 是包内 wallpapers/ 的实际路径（由调用方用 resource_dir 定位），
+/// 其下应有 `svgs/` 与 `images/` 两个子目录。
 pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
     if !bundled.is_dir() {
         return 0;
     }
-    let Ok(dst) = wallpapers_dir() else { return 0 };
-
-    // 目标目录已有图片 → 认为用户已自备，直接跳过
-    if let Ok(entries) = std::fs::read_dir(&dst) {
-        let has_image = entries.flatten().any(|e| {
-            e.path()
-                .extension()
-                .and_then(|x| x.to_str())
-                .map(|x| {
-                    matches!(
-                        x.to_ascii_lowercase().as_str(),
-                        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp"
-                    )
-                })
-                .unwrap_or(false)
-        });
-        if has_image {
-            return 0;
-        }
-    }
+    // (包内子目录名, 配置域目标目录)
+    let targets: [(&str, fn() -> Result<PathBuf>); 2] = [
+        ("svgs", builtin_svg_dir),
+        ("images", builtin_image_dir),
+    ];
 
     let mut n = 0usize;
-    let Ok(entries) = std::fs::read_dir(bundled) else { return 0 };
-    for entry in entries.flatten() {
-        let src = entry.path();
-        if !src.is_file() {
+    for (sub, dest_fn) in targets {
+        let src = bundled.join(sub);
+        if !src.is_dir() {
             continue;
         }
-        let Some(name) = src.file_name() else { continue };
-        let out = dst.join(name);
-        if out.exists() {
-            continue; // 绝不覆盖
+        let Ok(dst) = dest_fn() else { continue };
+
+        // 目标目录已有素材 → 认为用户已自备，整目录跳过
+        let has_media = std::fs::read_dir(&dst)
+            .map(|entries| {
+                entries.flatten().any(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .map(|x| is_media_ext(&x.to_ascii_lowercase()))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if has_media {
+            continue;
         }
-        if std::fs::copy(&src, &out).is_ok() {
-            n += 1;
+
+        let Ok(entries) = std::fs::read_dir(&src) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(name) = p.file_name() else { continue };
+            let out = dst.join(name);
+            if out.exists() {
+                continue; // 绝不覆盖
+            }
+            if std::fs::copy(&p, &out).is_ok() {
+                n += 1;
+            }
         }
     }
     n
+}
+
+/// 壁纸素材扩展名（含 SVG）。与 is_wallpaper_file 共用同一套判据。
+fn is_media_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp" | "svg"
+    )
 }
 
 pub(crate) fn profiles_path() -> Result<PathBuf> {
@@ -649,8 +755,44 @@ fn read_json_value(path: &std::path::Path) -> Option<serde_json::Value> {
 
 /// 旧配置迁移。返回 true 表示做了改动，调用方据此落盘。
 fn migrate(s: &mut Settings, raw: &serde_json::Value) -> bool {
-    // 用 `|` 而非 `||`：各迁移互不依赖，都必须执行
-    migrate_legacy_blur(s, raw) | migrate_font_weight(s) | migrate_wallpaper_dirs(s, raw)
+    // 用 `|` 而非 `||`：各迁移互不依赖，都必须执行。
+    // 顺序有意义：wallpaper_source 的判据要看 dirs 迁移后的结果，必须排在它之后。
+    (migrate_legacy_blur(s, raw) | migrate_font_weight(s) | migrate_wallpaper_dirs(s, raw))
+        | migrate_wallpaper_source(s, raw)
+}
+
+/// 旧配置（只有目录列表、没有来源概念）→ 来源 = 自选目录。
+///
+/// **判据完全来自原始 JSON**，不看反序列化后的值：`Settings::default()` 本身
+/// 就带一个默认目录，用值判断会把「从没配过目录的新装/极老配置」也误判成
+/// 目录档，把用户拽到内置素材之外（实测踩过）。
+///
+/// 两条依据任一成立即视为「用户过去在用目录」：
+///   · `wallpaperDirs` 存在且非空；
+///   · 旧字段 `wallpaperDir` 存在且非空（此时 migrate_wallpaper_dirs 已把它迁成列表）。
+///
+/// 铁律同 migrate_wallpaper_dirs：原始 JSON 已有 wallpaperSource 就绝不覆写，
+/// 否则用户此后显式选回内置档会被残留旧目录每次 load 拖回目录档。
+fn migrate_wallpaper_source(s: &mut Settings, raw: &serde_json::Value) -> bool {
+    if raw.get("wallpaperSource").is_some() {
+        return false;
+    }
+    let non_empty_arr = |key: &str| {
+        raw.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().any(|x| x.as_str().is_some_and(|s| !s.trim().is_empty())))
+            .unwrap_or(false)
+    };
+    let non_empty_str = |key: &str| {
+        raw.get(key)
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    if !(non_empty_arr("wallpaperDirs") || non_empty_str("wallpaperDir")) {
+        return false;
+    }
+    s.wallpaper_source = WallpaperSource::Directory;
+    true
 }
 
 /// 单目录 → 目录列表（最多 5 个）。
@@ -731,8 +873,9 @@ fn migrate_font_weight(s: &mut Settings) -> bool {
     true
 }
 
+// 供同 crate 的其它测试模块引用（壁纸来源测试需要共用同一把环境变量锁）
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// 单目录 → 目录列表迁移：旧值成为第一项，旧字段清空
@@ -782,6 +925,67 @@ mod tests {
         let d = Settings::default();
         assert!(d.wallpaper_dir.is_empty(), "新装不应再写旧单目录字段");
         assert!(d.wallpaper_dirs.len() <= 1);
+    }
+
+    /// 新装默认来源 = 内置 SVG（用户裁定）
+    #[test]
+    fn defaults_to_builtin_svg() {
+        let d = Settings::default();
+        assert_eq!(d.wallpaper_source, WallpaperSource::BuiltinSvg);
+        assert!(d.wallpaper_combo_svg && d.wallpaper_combo_image);
+    }
+
+    /// 旧配置（有目录、无来源）→ 来源迁为 Directory，画面不变
+    #[test]
+    fn legacy_dirs_migrate_source_to_directory() {
+        let mut s = Settings::default();
+        let raw = json(r#"{"wallpaperDirs":["/pics"]}"#);
+        assert!(migrate_wallpaper_source(&mut s, &raw));
+        assert_eq!(s.wallpaper_source, WallpaperSource::Directory);
+    }
+
+    /// 从未配过目录 → 保持内置 SVG（新装语义，不该被拽到目录档）
+    #[test]
+    fn no_dirs_keeps_builtin_source() {
+        let mut s = Settings::default();
+        let raw = json(r#"{"opacity":0.8}"#);
+        assert!(!migrate_wallpaper_source(&mut s, &raw));
+        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinSvg);
+    }
+
+    /// 铁律：原始 JSON 已有 wallpaperSource 就绝不覆写。
+    /// 否则用户显式选回内置档后，会被残留的旧目录每次 load 拖回目录档。
+    #[test]
+    fn source_never_overwritten_when_present() {
+        let mut s = Settings {
+            wallpaper_dirs: vec!["/pics".into()],
+            wallpaper_source: WallpaperSource::BuiltinSvg,
+            ..Settings::default()
+        };
+        let raw = json(r#"{"wallpaperDirs":["/pics"],"wallpaperSource":"builtinSvg"}"#);
+        assert!(!migrate_wallpaper_source(&mut s, &raw));
+        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinSvg, "用户选择必须保留");
+    }
+
+    /// 非法来源字符串不得让整份配置反序列化失败，降级为内置 SVG
+    #[test]
+    fn invalid_source_degrades_not_fails() {
+        let s: Settings =
+            serde_json::from_str(r#"{"wallpaperSource":"no-such-source"}"#).unwrap();
+        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinSvg);
+    }
+
+    /// 序列化用 camelCase，与前端 union 一字不差
+    #[test]
+    fn source_serializes_camel_case() {
+        for (v, want) in [
+            (WallpaperSource::BuiltinSvg, "\"builtinSvg\""),
+            (WallpaperSource::BuiltinImage, "\"builtinImage\""),
+            (WallpaperSource::Directory, "\"directory\""),
+            (WallpaperSource::Combo, "\"combo\""),
+        ] {
+            assert_eq!(serde_json::to_string(&v).unwrap(), want);
+        }
     }
 
     /// 端到端迁移：真实旧 JSON → load → 落盘 → 再 load 幂等 → 用户清空不被覆写。
@@ -840,6 +1044,118 @@ mod tests {
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 供其它模块（如 lib.rs 的壁纸来源测试）共用同一把锁。
+    /// 各模块各自持有一把同名锁是无效的 —— 必须是同一个 static 才有互斥意义。
+    pub(crate) fn env_lock_public() -> std::sync::MutexGuard<'static, ()> {
+        env_lock()
+    }
+
+    /// 在隔离的 XDG_CONFIG_HOME 里跑一段逻辑（结束后恢复环境、清理临时目录）。
+    /// 所有涉及配置域写入的测试都必须走它，绝不触碰用户真实配置。
+    fn with_isolated_config<F: FnOnce(&std::path::Path)>(
+        tag: &str,
+        f: F,
+    ) {
+        let _guard = env_lock();
+        let tmp = std::env::temp_dir().join(format!(
+            "liquidio-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(tmp.join("liquidio")).unwrap();
+        let prev = std::env::var("XDG_CONFIG_HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", &tmp);
+        f(&tmp);
+        match prev {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 造一个「包内素材目录」：bundled/{svgs,images}
+    fn fake_bundle(root: &std::path::Path, svgs: &[&str], images: &[&str]) -> PathBuf {
+        let b = root.join("bundle");
+        for sub in ["svgs", "images"] {
+            std::fs::create_dir_all(b.join(sub)).unwrap();
+        }
+        for n in svgs {
+            std::fs::write(b.join("svgs").join(n), n.as_bytes()).unwrap();
+        }
+        for n in images {
+            std::fs::write(b.join("images").join(n), n.as_bytes()).unwrap();
+        }
+        b
+    }
+
+    /// 核心诉求：配置目录还空着 → 自动把内置素材放进去。
+    #[test]
+    fn seeds_builtin_media_into_empty_config() {
+        with_isolated_config("seed-empty", |tmp| {
+            let bundle = fake_bundle(tmp, &["a.svg", "b.svg"], &["c.webp"]);
+            let n = seed_bundled_wallpapers(&bundle);
+            assert_eq!(n, 3, "空目录应全量播种");
+
+            let svg_dir = builtin_svg_dir().unwrap();
+            let img_dir = builtin_image_dir().unwrap();
+            assert_eq!(std::fs::read_dir(&svg_dir).unwrap().count(), 2);
+            assert_eq!(std::fs::read_dir(&img_dir).unwrap().count(), 1);
+            assert!(svg_dir.join("a.svg").is_file());
+            assert!(img_dir.join("c.webp").is_file());
+
+            // 幂等：再播一次不重复、不覆盖
+            assert_eq!(seed_bundled_wallpapers(&bundle), 0, "已有素材时应跳过");
+            assert_eq!(std::fs::read_dir(&svg_dir).unwrap().count(), 2);
+        });
+    }
+
+    /// 用户已自行放图 → 该档整体跳过，不去掺沙子。
+    /// 这条是「用户能清干净自己的目录」的前提：反复复活内置图会让用户永远删不掉。
+    ///
+    /// 返回值是**两档合计**，故此处应为 1（图片档仍在空 → 被播种），
+    /// 关键断言是「SVG 档一个内置文件都没进去」。
+    #[test]
+    fn does_not_seed_when_user_media_present() {
+        with_isolated_config("seed-user", |tmp| {
+            let bundle = fake_bundle(tmp, &["builtin.svg"], &["builtin.webp"]);
+            let svg_dir = builtin_svg_dir().unwrap();
+            std::fs::write(svg_dir.join("mine.svg"), b"user").unwrap();
+
+            let n = seed_bundled_wallpapers(&bundle);
+            assert!(!svg_dir.join("builtin.svg").exists(), "绝不覆盖/掺入用户目录");
+            assert!(builtin_image_dir().unwrap().join("builtin.webp").is_file());
+            assert_eq!(n, 1, "只有图片档被播种（SVG 档已跳过）");
+        });
+    }
+
+    /// 两档各自独立判断：一档有素材不影响另一档播种。
+    #[test]
+    fn each_subdir_seeded_independently() {
+        with_isolated_config("seed-indep", |tmp| {
+            let bundle = fake_bundle(tmp, &["s1.svg"], &["i1.webp", "i2.webp"]);
+            // 先只填图片档
+            let img = builtin_image_dir().unwrap();
+            std::fs::write(img.join("user.webp"), b"u").unwrap();
+            let n = seed_bundled_wallpapers(&bundle);
+            assert_eq!(n, 1, "只有 SVG 档需要播种");
+            assert!(builtin_svg_dir().unwrap().join("s1.svg").is_file());
+            assert_eq!(std::fs::read_dir(&img).unwrap().count(), 1, "图片档保持用户原样");
+        });
+    }
+
+    /// 包内素材缺失（未打包/装到精简环境）时静默返回 0，不影响启动。
+    #[test]
+    fn missing_bundle_is_silent() {
+        with_isolated_config("seed-missing", |tmp| {
+            let n = seed_bundled_wallpapers(&tmp.join("no-such-dir"));
+            assert_eq!(n, 0);
+        });
     }
 
     /// 旧配置迁移：blur=true → overlay_material="blur"，blurAmount 钳到 [0,60]

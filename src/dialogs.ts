@@ -7,7 +7,7 @@ import { confirmDialog, customSelect, showMenu, toast, type CSOption } from "./u
 import {
   ACTIONS, comboToLabel, DEFAULT_KEYBINDINGS, eventToCombo, resolveBindings, type Action,
 } from "./keybindings";
-import type { ConnParams, Profile, Settings, ThemeDef } from "./types";
+import type { ConnParams, Profile, Settings, ThemeDef, WallpaperSource } from "./types";
 
 // 推荐字体（字重并入名字）；用户可在此基础上从系统字体中另选。
 const MONO_FONTS = [
@@ -570,11 +570,21 @@ export function showSettingsDialog() {
           <label>图片预览上限 <span class="max-image-mb-val"></span>
             <input name="maxImageMb" type="range" min="32" max="512" step="1"></label>
           <div class="settings-field">
-            <span>壁纸目录（整窗背景，最多 5 个）</span>
+            <span>壁纸来源</span>
+            <div class="wp-source-picker"></div>
+            <p class="section-desc wp-source-desc"></p>
+          </div>
+          <div class="settings-field wp-dirs-field">
+            <span>壁纸目录（最多 5 个）</span>
             <div class="wp-dirs"></div>
             <button type="button" class="wp-add">+ 添加目录</button>
             <p class="section-desc">每个目录：本层有图片就只用本层，一张都没有才扫一层子目录。
-              全部目录汇总最多 300 张，按目录数均分配额。全部留空则关闭壁纸。</p>
+              全部目录汇总最多 300 张，按目录数均分配额。</p>
+          </div>
+          <div class="settings-field wp-combo-field">
+            <span>组合内容</span>
+            <div class="wp-combo-box"></div>
+            <p class="section-desc">勾选的档位与上方目录一起轮播；全部不勾且无目录时退回纯色底。</p>
           </div>
           <div class="settings-field">
             <span>轮播间隔（秒，最长 7200 = 2 小时）</span>
@@ -679,11 +689,20 @@ export function showSettingsDialog() {
   q<HTMLElement>(".max-image-mb-val").textContent = `${s.maxImageMb ?? 128} MB`;
 
   // ---------- 壁纸 ----------
-  // 目录列表：最多 5 行，每行「路径 + 选择… + 移除」。
-  // 始终至少渲染 1 行（空行 = 关闭壁纸），否则用户清空后没有入口再填。
+  // 来源：四选一互斥。组合模式才显示「内置 SVG / 内置图片」复选框与目录列表。
+  // 目录列表最多 5 行，每行「路径 + 选择… + 移除」；
+  // 始终至少渲染 1 行（空行 = 该档没有目录），否则用户清空后没有入口再填。
   const WP_MAX_DIRS = 5;
+  let wpSource: WallpaperSource =
+    s.wallpaperSource === "builtinImage" || s.wallpaperSource === "directory" ||
+    s.wallpaperSource === "combo" ? s.wallpaperSource : "builtinSvg";
+  let wpComboSvg = s.wallpaperComboSvg ?? true;
+  let wpComboImage = s.wallpaperComboImage ?? true;
   const wpDirsBox = q<HTMLElement>(".wp-dirs");
   const wpAddBtn = q<HTMLButtonElement>(".wp-add");
+  // 目录行内容变化时，组合区的「所选目录（N 个）」要跟着变。
+  // 前置声明：makeWpRow 在下方立即引用它，晚于用例会踩 TDZ。
+  let refreshComboDirCount = () => {};
   /** 读当前 UI 上的目录（去空白/空串/重复，截到 5 个）——commit 与渲染共用同一判据 */
   const readWpDirs = (): string[] => {
     const out: string[] = [];
@@ -705,10 +724,13 @@ export function showSettingsDialog() {
     inp.type = "text";
     inp.className = "wp-dir-input";
     inp.spellcheck = false;
-    inp.placeholder = "留空则关闭壁纸，使用纯色背景";
+    inp.placeholder = wpSource === "combo" ? "留空则只用内置档" : "留空则关闭壁纸，使用纯色背景";
     inp.value = value;
     // 输入即提交（走 debounce，与其它设置项一致）
-    inp.addEventListener("input", () => debouncedCommit());
+    inp.addEventListener("input", () => {
+      refreshComboDirCount();
+      debouncedCommit();
+    });
     const pick = document.createElement("button");
     pick.type = "button";
     pick.className = "wp-pick";
@@ -736,6 +758,7 @@ export function showSettingsDialog() {
         wpDirsBox.append(makeWpRow(""));
       }
       syncWpAddBtn();
+      refreshComboDirCount();
       commit();
     });
     row.append(inp, pick, del);
@@ -748,6 +771,113 @@ export function showSettingsDialog() {
     syncWpAddBtn();
   };
   renderWpDirs(s.wallpaperDirs ?? []);
+
+  // ---- 来源选择器 ----
+  const wpSourcePicker = q<HTMLElement>(".wp-source-picker");
+  const wpSourceDesc = q<HTMLElement>(".wp-source-desc");
+  const wpDirsField = q<HTMLElement>(".wp-dirs-field");
+  const wpComboField = q<HTMLElement>(".wp-combo-field");
+  const wpComboBox = q<HTMLElement>(".wp-combo-box");
+
+  const WP_SOURCES: Array<{ v: WallpaperSource; label: string; hint: string }> = [
+    { v: "builtinSvg", label: "内置 SVG", hint: "只用应用自带的矢量壁纸（含动画，解码内存最低）" },
+    { v: "builtinImage", label: "内置图片", hint: "只用应用自带的位图壁纸" },
+    { v: "directory", label: "选择目录", hint: "只用你指定的目录里的图片" },
+    { v: "combo", label: "组合", hint: "内置 SVG / 内置图片 / 目录 任意搭配，一起轮播" },
+  ];
+
+  // 内置素材读数：张数为 0 时给出明确提示，否则用户只会看到「壁纸没了」
+  let builtinHint = "";
+  let wpDialogClosed = false;
+  void api
+    .wallpaperBuiltinInfo()
+    .then((info) => {
+      // 异步回来时弹窗可能已关：此时 DOM 已脱离文档，再改它没有意义
+      if (wpDialogClosed) return;
+      const empty: string[] = [];
+      if (info.svgCount === 0) empty.push("SVG");
+      if (info.imageCount === 0) empty.push("图片");
+      builtinHint = empty.length
+        ? `（内置 ${empty.join("与")} 目录为空，请把素材放进 ${info.svgDir} / ${info.imageDir}）`
+        : `（内置 SVG ${info.svgCount} 张、内置图片 ${info.imageCount} 张）`;
+      syncWpSourceUI();
+    })
+    .catch(() => {});
+
+  const renderWpCombo = () => {
+    wpComboBox.textContent = "";
+    const opts: Array<{ label: string; checked: boolean; on: (v: boolean) => void; key: string }> = [
+      { label: "内置 SVG", checked: wpComboSvg, on: (v) => (wpComboSvg = v), key: "svg" },
+      { label: "内置图片", checked: wpComboImage, on: (v) => (wpComboImage = v), key: "image" },
+    ];
+    for (const { label, checked, on, key } of opts) {
+      const row = document.createElement("label");
+      row.className = "wp-combo-item";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = checked;
+      cb.dataset.combo = key;
+      cb.addEventListener("change", () => {
+        on(cb.checked);
+        commit();
+      });
+      row.append(cb, document.createTextNode(" " + label));
+      wpComboBox.appendChild(row);
+    }
+    // 目录（组合模式下与内置档并列，是第三条来源）
+    const dirRow = document.createElement("div");
+    dirRow.className = "wp-combo-dirs";
+    const dirLabel = document.createElement("div");
+    dirLabel.className = "wp-combo-item wp-combo-dir-label";
+    dirLabel.textContent = `所选目录（${readWpDirs().length} 个）`;
+    dirRow.appendChild(dirLabel);
+    wpComboBox.appendChild(dirRow);
+  };
+
+  const renderWpSources = () => {
+    wpSourcePicker.textContent = "";
+    for (const { v, label, hint } of WP_SOURCES) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mat-opt" + (v === wpSource ? " selected" : "");
+      b.title = hint;
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        wpSource = v;
+        renderWpSources();
+        syncWpSourceUI();
+        commit();
+      });
+      wpSourcePicker.appendChild(b);
+    }
+  };
+
+  /**
+   * 按来源切换下方控件的显隐。规则（用户裁定）：
+   *   内置 SVG / 内置图片 —— 都不需要额外控件，只显示间隔
+   *   选择目录            —— 显示目录列表
+   *   组合                —— 显示内置两个复选框 + 目录列表
+   * 轮播间隔在**任何**来源下都显示（它是共用项，不该随来源忽隐忽现）。
+   */
+  const syncWpSourceUI = () => {
+    const showDirs = wpSource === "directory" || wpSource === "combo";
+    const showCombo = wpSource === "combo";
+    wpDirsField.style.display = showDirs ? "" : "none";
+    wpComboField.style.display = showCombo ? "" : "none";
+    if (showCombo) renderWpCombo();
+    const cur = WP_SOURCES.find((x) => x.v === wpSource);
+    wpSourceDesc.textContent = (cur?.hint ?? "") + (builtinHint ? " " + builtinHint : "");
+  };
+
+  renderWpSources();
+  syncWpSourceUI();
+
+  // 目录行内容变化时，组合区的「所选目录（N 个）」要跟着变
+  refreshComboDirCount = () => {
+    if (wpSource !== "combo") return;
+    const label = wpComboBox.querySelector(".wp-combo-dir-label");
+    if (label) label.textContent = `所选目录（${readWpDirs().length} 个）`;
+  };
   wpAddBtn.addEventListener("click", () => {
     if (wpDirsBox.querySelectorAll(".wallpaper-row").length >= WP_MAX_DIRS) return;
     wpDirsBox.append(makeWpRow(""));
@@ -1127,6 +1257,9 @@ export function showSettingsDialog() {
       restoreSize: parseInt(input("restoreSize").value, 10) || 78,
       maxImageMb: Math.max(32, Math.min(512, parseInt(input("maxImageMb").value, 10) || 128)),
       wallpaperDirs: readWpDirs(),
+      wallpaperSource: wpSource,
+      wallpaperComboSvg: wpComboSvg,
+      wallpaperComboImage: wpComboImage,
       // 轮播间隔：5 秒 ~ 2 小时（7200 秒）。上限按需求放到 2 小时，
 // 长时间停留在一张图上时轮播几乎无感，但用户可以这么做。
       wallpaperInterval: Math.max(5, Math.min(7200, parseInt(input("wallpaperInterval").value, 10) || 10)),
@@ -1240,6 +1373,7 @@ export function showSettingsDialog() {
 
   const close = () => {
     cancelCapture?.(); // 关闭前解除可能仍在进行的快捷键捕获，防止监听器泄漏
+    wpDialogClosed = true; // 让在途的内置素材读数回调失效
     overlay.remove();
   };
   overlay.querySelector('[data-act="close"]')!.addEventListener("click", close);

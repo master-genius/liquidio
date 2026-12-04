@@ -19,6 +19,7 @@
  */
 
 import { api } from "./ipc";
+import type { WallpaperSource } from "./types";
 
 let layer: HTMLElement | null = null;
 let imgA: HTMLImageElement | null = null;
@@ -42,6 +43,33 @@ let generation = 0;
 const MAX_CACHE = 3;
 const cache = new Map<string, string>();
 
+/** SVG 比例安全性缓存：path → 根标签是否带 viewBox（或 width+height） */
+const svgHeadCache = new Map<string, boolean>();
+
+/**
+ * 扫描 SVG 根标签，判断是否有可靠固有宽高比。
+ *
+ * 复用 loadImage 已读到的 base64，**不额外发 IPC**：只解开头一小段。
+ * 属性顺序无关，故三个特征各自独立匹配即可 —— 不能假设 viewBox 写在最前。
+ */
+function scanSvgRatio(b64: string): boolean {
+  // 4KB 原始字节 ≈ 5462 字符 base64；根标签必在其中
+  const head = b64.slice(0, 6000);
+  let text: string;
+  try {
+    text = atob(head);
+  } catch {
+    return true; // base64 截断解不开：按安全处理，不主动降级
+  }
+  const tag = text.slice(0, text.indexOf(">") + 1);
+  if (!tag) return true;
+  const hasViewBox = /viewBox\s*=\s*["'][^"']+["']/i.test(tag);
+  const hasW = /\bwidth\s*=\s*["']\s*[\d.]+/.test(tag);
+  const hasH = /\bheight\s*=\s*["']\s*[\d.]+/.test(tag);
+  // viewBox 单独存在即可等比；只有同时给出 width+height 才有可靠比例
+  return hasViewBox || (hasW && hasH);
+}
+
 /** 加载并缓存一张图的 data URL */
 async function loadImage(path: string): Promise<string> {
   const hit = cache.get(path);
@@ -60,14 +88,20 @@ async function loadImage(path: string): Promise<string> {
     throw e;
   }
   const ext = path.toLowerCase().split(".").pop() ?? "";
+  // SVG 走矢量解码：作为 <img> 加载时脚本不执行（SMIL 动画仍会播放），
+  // 且解码内存远低于同尺寸位图。必须显式给 image/svg+xml ——
+  // 落到 jpeg 兜底会静默变成破图。
   const mime =
-    ext === "png" ? "image/png"
+    ext === "svg" ? "image/svg+xml"
+    : ext === "png" ? "image/png"
     : ext === "webp" ? "image/webp"
     : ext === "gif" ? "image/gif"
     : ext === "avif" ? "image/avif"
     : ext === "bmp" ? "image/bmp"
     : "image/jpeg";
   const url = `data:${mime};base64,${b64}`;
+  // SVG 顺手记下比例安全性（内容已在手，不额外发 IPC）
+  if (ext === "svg") svgHeadCache.set(path, scanSvgRatio(b64));
   cache.set(path, url);
   // 超容量时淘汰最旧的
   while (cache.size > MAX_CACHE) {
@@ -162,6 +196,14 @@ async function showAt(index: number, gen: number, first: boolean): Promise<void>
   const incoming = first ? imgA : showA ? imgB : imgA;
   const outgoing = first ? imgB : showA ? imgA : imgB;
   incoming.src = url;
+
+  // SVG 比例护栏：`object-fit: cover` 只对**有固有宽高比**的内容生效。
+  // 没有 width/height、也没有 viewBox 的 SVG 固有尺寸会退化成默认的
+  // 300x150（或跟随填充），此时 cover 等价于直接拉伸 → 画面比例失真。
+  // 这类文件改为 contain（等比放进窗口，宁可留边也不变形）。
+  // 位图天然有固有尺寸，不受影响；有 viewBox 的 SVG 也走 cover。
+  incoming.style.objectFit = isRatioSafeSvg(path) ? "cover" : "contain";
+
   incoming.classList.add("active");
   outgoing.classList.remove("active");
   showA = first ? true : !showA;
@@ -173,6 +215,33 @@ async function showAt(index: number, gen: number, first: boolean): Promise<void>
     const nextPath = paths[(index + 1) % paths.length];
     if (!cache.has(nextPath)) void loadImage(nextPath).catch(() => {});
   }
+}
+
+/** 扩展名是否为 svg（大小写无关） */
+function isSvg(path: string): boolean {
+  return path.toLowerCase().endsWith(".svg");
+}
+
+/**
+ * 判断 SVG 能否安全地套用 object-fit: cover（即是否有可靠的固有宽高比）。
+ *
+ * 判据：文件内容的根 `<svg>` 标签上是否存在 `viewBox`，
+ * 或者同时存在 width 与 height。
+ *
+ * 为什么在**加载时**读内容判断，而不是只信扩展名：
+ * 用户自选目录里的 SVG 不受我们控制，缺 viewBox 是极常见的（尤其是
+ * 从设计工具「导出为 SVG」时关掉了响应式选项）。这种文件套 cover 会
+ * 被拉伸变形，正好违反「比例不能失调」的要求。
+ *
+ * 代价：每次加载多一次字符串首部扫描。只看前 4KB —— 根标签一定在开头，
+ * 而 viewBox 的声明位置与属性顺序无关，4KB 足够覆盖。
+ * 非 SVG 直接返回 true（位图有固有尺寸，无需读内容）。
+ */
+function isRatioSafeSvg(path: string): boolean {
+  if (!isSvg(path)) return true;
+  const head = svgHeadCache.get(path);
+  if (head === undefined) return true; // 尚未读到内容：按安全处理，避免突然留边
+  return head;
 }
 
 function stopTimer(): void {
@@ -200,6 +269,9 @@ function teardown(): void {
   generation++;
   paths = [];
   cursor = 0;
+  // 比例判定表与 data URL 缓存同生共死：换了来源/目录后旧的 path 永不再用，
+  // 留着只会让两条 Map 随配置切换不断变长（各自内容不大，但没必要留）。
+  svgHeadCache.clear();
   if (imgA) {
     imgA.removeAttribute("src");
     imgA.classList.remove("active");
@@ -219,6 +291,9 @@ function teardown(): void {
  * 每次调用都同步应用，不触发图片重载。
  */
 export async function applyWallpaper(opts: {
+  source: WallpaperSource;
+  comboSvg: boolean;
+  comboImage: boolean;
   dirs: string[];
   interval: number;
   dim: number;
@@ -240,23 +315,35 @@ export async function applyWallpaper(opts: {
     if (dirs.length >= 5) break;
   }
 
-  // 签名必须含**全部目录**：只取第一个的话，改第 2~5 个目录不会触发重载。
+  const source: WallpaperSource = opts.source ?? "builtinSvg";
+
+  // 签名必须含**全部会影响加载的字段**：
+  //   · 只取第一个目录的话，改第 2~5 个目录不会触发重载；
+  //   · 漏掉 source / 组合开关则切换来源后画面纹丝不动（踩过的同类坑）。
   // 用 \u0000 分隔（路径里不可能出现），避免 "a|b" 与 "a" + "|b" 撞签名。
-  const signature = `${dirs.join("\u0000")}|${opts.interval}`;
+  const signature =
+    `${source}\u0000${opts.comboSvg ? 1 : 0}\u0000${opts.comboImage ? 1 : 0}` +
+    `\u0000${dirs.join("\u0000")}\u0000${opts.interval}`;
   if (signature === activeSignature) return;
   activeSignature = signature;
 
   teardown();
   const gen = generation;
 
-  if (dirs.length === 0) {
+  // 关闭条件按来源分：内置档永远有素材可试；目录/组合档若一个目录都没有，
+  // 且组合里没勾内置档，则确实无内容可放。
+  const hasBuiltin =
+    source === "builtinSvg" ||
+    source === "builtinImage" ||
+    (source === "combo" && (opts.comboSvg || opts.comboImage));
+  if (!hasBuiltin && dirs.length === 0) {
     document.title = "LiquidIO [wp:off]";
     return; // 关闭壁纸
   }
 
   let files: string[] = [];
   try {
-    files = await api.wallpaperList(dirs);
+    files = await api.wallpaperList(source, opts.comboSvg, opts.comboImage, dirs);
   } catch (e) {
     files = [];
     document.title = "LiquidIO [wp:listErr]";

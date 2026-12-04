@@ -18,7 +18,7 @@ use tauri::Manager;
 use tokio::sync::{mpsc, Mutex};
 
 use error::{Error, Result};
-use settings::{Profile, SessionTab, Settings};
+use settings::{Profile, SessionTab, Settings, WallpaperSource};
 use ssh::conn::{ConnInfo, ConnParams, Connection};
 use ssh::lease::{self, Lease};
 use ssh::pane::{PaneCmd, PaneCtl};
@@ -1500,7 +1500,10 @@ fn is_wallpaper_file(p: &std::path::Path) -> bool {
     let Some(ext) = p.extension().and_then(|e| e.to_str()) else { return false };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp"
+        // svg：矢量壁纸（含 SMIL 动画）。作为 <img src="data:image/svg+xml;..."> 加载时
+        // 脚本不执行，不引入 XSS 面；且解码内存远低于同尺寸位图（实测 2560x1600 为 16MB
+        // vs 63MB），适合常驻背景。
+        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp" | "svg"
     )
 }
 
@@ -1545,7 +1548,16 @@ fn collect_wallpaper_dir(dir: &std::path::Path) -> Vec<String> {
     out
 }
 
-/// 壁纸轮播：从最多 5 个目录收集图片，汇总上限 300 张。
+/// 壁纸轮播：按来源收集素材，汇总上限 300 张。
+///
+/// 来源：
+///   · builtinSvg   —— 只用内置 SVG 目录
+///   · builtinImage —— 只用内置图片目录
+///   · directory    —— 只用用户自选目录
+///   · combo        —— 内置 SVG / 内置图片 / 自选目录 的并集（按两个开关取用）
+///
+/// 内置目录由后端解析（settings::builtin_svg_dir / builtin_image_dir），
+/// 不让前端拼路径 —— 否则「包内路径」与「配置域路径」两套判据必然漂移。
 ///
 /// 与 local_list 分开而不复用：壁纸要的是「排序稳定 + 只含图片」，
 /// 且必须容忍目录不存在（用户配了无效路径时应静默退回纯色底，而不是报错弹窗）。
@@ -1553,15 +1565,22 @@ fn collect_wallpaper_dir(dir: &std::path::Path) -> Vec<String> {
 /// 配额策略：**按有效目录数均分**（300 / N），而不是先到先得。
 /// 先到先得会让第一个大目录吃满 300 张，后面的目录一张也轮不到 ——
 /// 用户配了 5 个目录却只看到 1 个目录的图，那是功能失效。
-/// 均分后若总数不足 300，剩余额度不再回填（保持实现简单、行为可预期：
-/// 每个目录的贡献上限是确定的，不会因别的目录空着而突然变多）。
 ///
 /// 去重按**完整路径**：同一目录被配置两次、或父子目录同时配置且都命中同一张图时，
 /// 只保留一份，避免轮播里连续出现同一张。
 #[tauri::command]
-fn wallpaper_list(dirs: Vec<String>) -> Result<Vec<String>> {
+fn wallpaper_list(
+    source: WallpaperSource,
+    combo_svg: Option<bool>,
+    combo_image: Option<bool>,
+    dirs: Vec<String>,
+) -> Result<Vec<String>> {
     const MAX_DIRS: usize = 5;
     const MAX_IMAGES: usize = 300;
+    // 组合模式下内置两档的开关缺省为 true：前端漏传时按「全都要」处理，
+    // 总比静默变成空列表好（空列表 = 壁纸直接消失，用户看不出原因）。
+    let want_svg = combo_svg.unwrap_or(true);
+    let want_image = combo_image.unwrap_or(true);
 
     // 归一：去空白、去空串、去重复目录，截到 5 个
     let mut uniq: Vec<String> = Vec::new();
@@ -1575,15 +1594,43 @@ fn wallpaper_list(dirs: Vec<String>) -> Result<Vec<String>> {
             break;
         }
     }
-    if uniq.is_empty() {
-        return Ok(Vec::new());
+
+    // 按来源组装待扫描目录。元组的 bool 表示「是否内置目录」——
+    // 内置目录是应用自己播种的扁平目录，语义是**本层即全部**；
+    // 自选目录仍走 collect_wallpaper_dir 的「本层有图才不扫子目录」规则。
+    // 两者混用会让用户往内置目录里加子目录时污染内置档。
+    let mut targets: Vec<(std::path::PathBuf, bool)> = Vec::new();
+    // 单档来源不看组合开关；组合模式才由两个复选框决定内置档的取舍。
+    let (want_builtin_svg, want_builtin_image) = match source {
+        WallpaperSource::BuiltinSvg => (true, false),
+        WallpaperSource::BuiltinImage => (false, true),
+        WallpaperSource::Directory => (false, false),
+        WallpaperSource::Combo => (want_svg, want_image),
+    };
+
+    if want_builtin_svg {
+        if let Ok(d) = settings::builtin_svg_dir() {
+            targets.push((d, true));
+        }
+    }
+    if want_builtin_image {
+        if let Ok(d) = settings::builtin_image_dir() {
+            targets.push((d, true));
+        }
+    }
+    if matches!(source, WallpaperSource::Directory | WallpaperSource::Combo) {
+        targets.extend(uniq.iter().map(|d| (std::path::PathBuf::from(d), false)));
     }
 
-    // 先收集各目录的候选，再按「有效目录数」均分 —— 空目录不占配额，
-    // 否则配了 5 个但只有 1 个有图时，那个目录只能拿 60 张。
-    let collected: Vec<Vec<String>> = uniq
+    let collected: Vec<Vec<String>> = targets
         .iter()
-        .map(|d| collect_wallpaper_dir(std::path::Path::new(d)))
+        .map(|(d, builtin)| {
+            if *builtin {
+                images_in_dir(d)
+            } else {
+                collect_wallpaper_dir(d)
+            }
+        })
         .filter(|v| !v.is_empty())
         .collect();
     if collected.is_empty() {
@@ -1607,6 +1654,29 @@ fn wallpaper_list(dirs: Vec<String>) -> Result<Vec<String>> {
     }
     out.sort(); // 全局排序：轮播顺序稳定，与目录配置顺序无关
     Ok(out)
+}
+
+/// 内置素材概览：设置面板据此显示「内置 SVG（4 张）」这类读数，
+/// 并在目录为空时给出明确提示（否则用户只会看到「壁纸没了」）。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BuiltinMediaInfo {
+    svg_dir: String,
+    image_dir: String,
+    svg_count: usize,
+    image_count: usize,
+}
+
+#[tauri::command]
+fn wallpaper_builtin_info() -> Result<BuiltinMediaInfo> {
+    let svg_dir = settings::builtin_svg_dir()?;
+    let image_dir = settings::builtin_image_dir()?;
+    Ok(BuiltinMediaInfo {
+        svg_count: images_in_dir(&svg_dir).len(),
+        image_count: images_in_dir(&image_dir).len(),
+        svg_dir: svg_dir.to_string_lossy().into_owned(),
+        image_dir: image_dir.to_string_lossy().into_owned(),
+    })
 }
 
 /// 壁纸目录收集的回归测试。用真实临时目录（不是 mock）——
@@ -1664,13 +1734,19 @@ mod wallpaper_tests {
             .collect()
     }
 
+    /// 只测「自选目录」路径的简写：组合开关传 None（= 全要），
+    /// 内置档靠 source=Directory 排除，故这里不依赖真实配置目录里的素材。
+    fn list_dirs(dirs: Vec<String>) -> Result<Vec<String>> {
+        super::wallpaper_list(WallpaperSource::Directory, None, None, dirs)
+    }
+
     #[test]
     fn own_images_win_over_subdirs() {
         let t = Tmp::new("own");
         t.file("a.png");
         t.file("sub/b.png");
         t.file("sub/deep/c.png");
-        let got = wallpaper_list(vec![t.s("")]).unwrap();
+        let got = list_dirs(vec![t.s("")]).unwrap();
         assert_eq!(names(&got), vec!["a.png"], "本层有图时不得引入子目录的图");
     }
 
@@ -1680,7 +1756,7 @@ mod wallpaper_tests {
         t.file("s1/a.png");
         t.file("s2/b.jpg");
         t.file("s1/deep/c.png"); // 第二层：必须被忽略
-        let got = wallpaper_list(vec![t.s("")]).unwrap();
+        let got = list_dirs(vec![t.s("")]).unwrap();
         assert_eq!(names(&got), vec!["a.png", "b.jpg"], "只扫一层子目录");
     }
 
@@ -1691,14 +1767,14 @@ mod wallpaper_tests {
         t.file("b.txt");
         t.file("c.mp4");
         t.dir("d.png"); // 目录名带 .png 不算图
-        let got = wallpaper_list(vec![t.s("")]).unwrap();
+        let got = list_dirs(vec![t.s("")]).unwrap();
         assert_eq!(names(&got), vec!["a.PNG"]);
     }
 
     #[test]
     fn invalid_dirs_are_silent() {
         let t = Tmp::new("invalid");
-        let got = wallpaper_list(vec![
+        let got = list_dirs(vec![
             t.s("nope"),
             String::new(),
             "   ".into(),
@@ -1717,7 +1793,7 @@ mod wallpaper_tests {
         for i in 0..3 {
             small.file(&format!("s{i}.png"));
         }
-        let got = wallpaper_list(vec![big.s(""), small.s("")]).unwrap();
+        let got = list_dirs(vec![big.s(""), small.s("")]).unwrap();
         // 均分：300/2 = 150，大目录取 150，小目录只有 3 张
         let n_small = names(&got).iter().filter(|n| n.starts_with('s')).count();
         assert_eq!(n_small, 3, "小目录的图必须全部在场，不能被大目录挤掉");
@@ -1731,7 +1807,7 @@ mod wallpaper_tests {
         for i in 0..400 {
             full.file(&format!("f{i:04}.png"));
         }
-        let got = wallpaper_list(vec![empty.s(""), full.s("")]).unwrap();
+        let got = list_dirs(vec![empty.s(""), full.s("")]).unwrap();
         assert_eq!(got.len(), 300, "空目录不占配额，有图目录应能拿满 300");
     }
 
@@ -1741,7 +1817,7 @@ mod wallpaper_tests {
         for i in 0..500 {
             t.file(&format!("x{i:04}.png"));
         }
-        assert_eq!(wallpaper_list(vec![t.s("")]).unwrap().len(), 300);
+        assert_eq!(list_dirs(vec![t.s("")]).unwrap().len(), 300);
     }
 
     #[test]
@@ -1754,7 +1830,7 @@ mod wallpaper_tests {
             dirs.push(t.path().to_string_lossy().into_owned());
             ts.push(t);
         }
-        let got = wallpaper_list(dirs).unwrap();
+        let got = list_dirs(dirs).unwrap();
         // 7 个目录各 1 张，但只取前 5 个
         assert_eq!(got.len(), 5, "目录数上限 5");
     }
@@ -1764,7 +1840,7 @@ mod wallpaper_tests {
         let t = Tmp::new("dup");
         t.file("a.png");
         let d = t.s("");
-        let got = wallpaper_list(vec![d.clone(), d.clone(), d]).unwrap();
+        let got = list_dirs(vec![d.clone(), d.clone(), d]).unwrap();
         assert_eq!(got.len(), 1, "同一目录配置多次只算一次");
     }
 
@@ -1772,7 +1848,7 @@ mod wallpaper_tests {
     fn parent_and_child_overlap_deduped() {
         let t = Tmp::new("overlap");
         t.file("sub/a.png"); // 父目录本层无图 → 扫一层拿到 sub/a.png
-        let got = wallpaper_list(vec![t.s(""), t.s("sub")]).unwrap();
+        let got = list_dirs(vec![t.s(""), t.s("sub")]).unwrap();
         assert_eq!(got.len(), 1, "父子目录命中同一张图时去重");
     }
 
@@ -1782,7 +1858,7 @@ mod wallpaper_tests {
         let t2 = Tmp::new("s2");
         t1.file("z.png");
         t2.file("a.png");
-        let got = wallpaper_list(vec![t1.s(""), t2.s("")]).unwrap();
+        let got = list_dirs(vec![t1.s(""), t2.s("")]).unwrap();
         let mut sorted = got.clone();
         sorted.sort();
         assert_eq!(got, sorted, "输出必须全局排序，与目录配置顺序无关");
@@ -1790,7 +1866,151 @@ mod wallpaper_tests {
 
     #[test]
     fn empty_input_returns_empty() {
-        assert!(wallpaper_list(vec![]).unwrap().is_empty());
+        assert!(list_dirs(vec![]).unwrap().is_empty());
+    }
+
+    /// SVG 必须与位图一样被识别为壁纸素材。
+    #[test]
+    fn svg_is_wallpaper_media() {
+        let t = Tmp::new("svg");
+        t.file("a.svg");
+        t.file("b.png");
+        t.file("c.txt");
+        let got = list_dirs(vec![t.s("")]).unwrap();
+        assert_eq!(names(&got), vec!["a.svg", "b.png"]);
+    }
+
+    /// 内置档只认自己的目录：给 Directory 来源传空 dirs 时，
+    /// 无论配置域里有多少内置素材，都不该被带出来。
+    #[test]
+    fn directory_source_excludes_builtin() {
+        let got = super::wallpaper_list(WallpaperSource::Directory, Some(true), Some(true), vec![])
+            .unwrap();
+        assert!(got.is_empty(), "Directory 来源不得混入内置素材");
+    }
+
+    /// 组合模式的两个开关必须有实际效果：
+    /// 关掉 SVG 后结果里不得出现 .svg（反之亦然）。此用例依赖真实配置域里
+    /// 已播种的素材，故仅在目录非空时校验集合约束，不硬编码张数。
+    #[test]
+    fn combo_switches_filter_by_extension() {
+        let all = super::wallpaper_list(WallpaperSource::Combo, Some(true), Some(true), vec![])
+            .unwrap();
+        if all.is_empty() {
+            return; // 本机未播种素材，跳过硬编码断言
+        }
+        let only_img = super::wallpaper_list(
+            WallpaperSource::Combo,
+            Some(false),
+            Some(true),
+            vec![],
+        )
+        .unwrap();
+        let only_svg = super::wallpaper_list(
+            WallpaperSource::Combo,
+            Some(true),
+            Some(false),
+            vec![],
+        )
+        .unwrap();
+        assert!(
+            only_img.iter().all(|p| !p.ends_with(".svg")),
+            "关掉 SVG 后不得出现 .svg"
+        );
+        assert!(
+            only_svg.iter().all(|p| p.ends_with(".svg")),
+            "关掉图片后只应剩 .svg"
+        );
+        // 两个开关都关 = 只剩自选目录（此处为空）⇒ 空表
+        let none = super::wallpaper_list(
+            WallpaperSource::Combo,
+            Some(false),
+            Some(false),
+            vec![],
+        )
+        .unwrap();
+        assert!(none.is_empty(), "两个开关都关且无自选目录时应为空");
+    }
+
+    /// 四个来源在**隔离的真实配置域**里各自取到该取的素材。
+    /// 这才是「内置 SVG / 内置图片 / 目录 / 组合」真正可用的证据 ——
+    /// 前面的用例都用 Directory 绕开了内置目录，覆盖不到这条主干。
+    ///
+    /// ⚠ 必须改 XDG_CONFIG_HOME 并与 settings 模块的测试串行（同一把进程级锁），
+    /// 否则会污染用户真实配置、也会与并行测试互相踩。
+    #[test]
+    fn four_sources_resolve_against_real_dirs() {
+        let _guard = crate::settings::tests::env_lock_public();
+        let tmp = std::env::temp_dir().join(format!(
+            "liquidio-src-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(tmp.join("liquidio")).unwrap();
+        let prev = std::env::var("XDG_CONFIG_HOME").ok();
+        std::env::set_var("XDG_CONFIG_HOME", &tmp);
+
+        // 造一个「包内素材」并播种到配置域
+        let bundle = tmp.join("bundle");
+        std::fs::create_dir_all(bundle.join("svgs")).unwrap();
+        std::fs::create_dir_all(bundle.join("images")).unwrap();
+        std::fs::write(bundle.join("svgs").join("a.svg"), b"x").unwrap();
+        std::fs::write(bundle.join("images").join("b.webp"), b"x").unwrap();
+        let seeded = crate::settings::seed_bundled_wallpapers(&bundle);
+        assert_eq!(seeded, 2, "两档各一个文件应被播种");
+
+        // 自选目录：另放一张，验证它只在自己档出现
+        let user_dir = tmp.join("userpics");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(user_dir.join("u.png"), b"x").unwrap();
+        let user = user_dir.to_string_lossy().into_owned();
+
+        let svg_only =
+            super::wallpaper_list(WallpaperSource::BuiltinSvg, None, None, vec![]).unwrap();
+        assert_eq!(names(&svg_only), vec!["a.svg"], "内置 SVG 档只取 svgs/");
+
+        let img_only =
+            super::wallpaper_list(WallpaperSource::BuiltinImage, None, None, vec![]).unwrap();
+        assert_eq!(names(&img_only), vec!["b.webp"], "内置图片档只取 images/");
+
+        let dir_only =
+            super::wallpaper_list(WallpaperSource::Directory, None, None, vec![user.clone()])
+                .unwrap();
+        assert_eq!(names(&dir_only), vec!["u.png"], "目录档不混入内置素材");
+
+        // 组合：三个来源并集
+        let combo = super::wallpaper_list(
+            WallpaperSource::Combo,
+            Some(true),
+            Some(true),
+            vec![user.clone()],
+        )
+        .unwrap();
+        let mut got = names(&combo);
+        got.sort();
+        assert_eq!(got, vec!["a.svg", "b.webp", "u.png"], "组合应是三者并集");
+
+        // 组合里去掉图片档 → b.webp 消失
+        let combo_no_img = super::wallpaper_list(
+            WallpaperSource::Combo,
+            Some(true),
+            Some(false),
+            vec![user],
+        )
+        .unwrap();
+        assert!(
+            !names(&combo_no_img).contains(&"b.webp".to_string()),
+            "取消勾选内置图片后不得出现 b.webp"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 
@@ -2303,16 +2523,17 @@ pub fn run() {
         .setup(|app| {
             let window = app.get_webview_window("main").expect("main window");
 
-            // 壁纸素材播种：包内 wallpapers/ → ~/.config/liquidio/wallpapers/（幂等，不覆盖用户已有图）。
-            // 必须在 load() 之前完成 —— default_wallpaper_dir() 指向该目录，
-            // 若此时目录还空着，设置里的默认路径就等于一个空目录，壁纸不会显示。
+            // 内置素材播种：包内 wallpapers/{svgs,images}/ → 配置域 wallpapers/{svgs,images}/
+            // （幂等；目标子目录已有素材则整档跳过，绝不覆盖用户自己的图）。
+            // 必须在 settings::load() 之前完成 —— 内置来源默认就指向这两个目录，
+            // 若此时还空着，首启画面就是纯色底，用户会以为壁纸坏了。
             {
                 use tauri::Manager;
                 if let Ok(res) = app.path().resource_dir() {
                     let bundled = res.join("wallpapers");
                     let n = crate::settings::seed_bundled_wallpapers(&bundled);
                     if n > 0 {
-                        eprintln!("[wallpaper] 已播种 {n} 张内置壁纸");
+                        eprintln!("[wallpaper] 已播种 {n} 个内置素材");
                     }
                 }
             }
@@ -2433,6 +2654,7 @@ pub fn run() {
             list_fonts,
             local_list,
             wallpaper_list,
+            wallpaper_builtin_info,
             local_home,
             local_cwd,
             local_tab_info,
