@@ -1050,9 +1050,9 @@ export function showSettingsDialog() {
   input("wallpaperDim").value = String(s.wallpaperDim ?? 0.35);
   q<HTMLElement>(".wp-dim-val").textContent =
     `${Math.round((s.wallpaperDim ?? 0.35) * 100)}%`;
-  input("titlebarAlpha").value = String(s.titlebarAlpha ?? 0.05);
+  input("titlebarAlpha").value = String(s.titlebarAlpha ?? 0.95);
   q<HTMLElement>(".wp-titlebar-val").textContent =
-    `${Math.round((s.titlebarAlpha ?? 0.05) * 100)}%`;
+    `${Math.round((s.titlebarAlpha ?? 0.95) * 100)}%`;
   input("glassAlpha").value = String(s.glassAlpha ?? 0.5);
   q<HTMLElement>(".wp-glass-alpha-val").textContent =
     `${Math.round((s.glassAlpha ?? 0.5) * 100)}%`;
@@ -1153,10 +1153,11 @@ export function showSettingsDialog() {
 
   // 分屏分割线样式（复用材质选择器的文字按钮组）
   let dividerStyle: Settings["dividerStyle"] =
-    s.dividerStyle === "transparent" ? "transparent" : "default";
+    s.dividerStyle === "faint" || s.dividerStyle === "transparent" ? s.dividerStyle : "default";
   const dividerPicker = q<HTMLElement>(".divider-picker");
   const DIVIDERS: Array<{ v: Settings["dividerStyle"]; label: string; hint: string }> = [
     { v: "default", label: "默认", hint: "淡灰细线，悬停稍亮" },
+    { v: "faint", label: "高透明", hint: "90% 透明度，隐约可见；悬停稍亮便于定位" },
     { v: "transparent", label: "绝对透明", hint: "完全不可见，仍可凭拖拽光标找到并拖动" },
   ];
   const renderDivider = () => {

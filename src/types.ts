@@ -60,8 +60,8 @@ export interface Settings {
   overlayBlur: number;
   /** 圆角级别 */
   cornerRadius: "square" | "xs" | "sm" | "md" | "lg";
-  /** 分屏分割线样式：default = 淡灰细线；transparent = 绝对透明（仍可拖拽） */
-  dividerStyle: "default" | "transparent";
+  /** 分屏分割线样式：default = 淡灰细线；faint = 高透明（隐约可见）；transparent = 绝对透明（仍可拖拽） */
+  dividerStyle: "default" | "faint" | "transparent";
   /** 标签页平分横向宽度 */
   tabBarFill: boolean;
   /** 标签页字体（空 = 同主字体） */

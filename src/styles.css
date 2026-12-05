@@ -332,7 +332,7 @@ body {
        用户拖到 5% 实际仍有 ~45% 遮光，表现为「设了 5% 却不怎么透明」。
        已移除。顶栏压暗靠主题基色本身（暗色主题天然暗），不靠额外罩子；
        若将来还要压暗，必须让它随 --titlebar-alpha 一起缩放，不得设地板。 */
-  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100%), transparent);
+  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.95) * 100%), transparent);
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
   border-bottom: 1px solid rgba(255, 255, 255, 0.10);
@@ -380,7 +380,7 @@ body {
   gap: 6px;
   padding: 6px 10px;
   /* 标签栏也是导航层：与顶栏同材质的玻璃，但略实一点以便承托卡片 */
-  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100% + 6%), transparent);
+  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.95) * 100% + 6%), transparent);
   backdrop-filter: blur(24px) saturate(1.7);
   -webkit-backdrop-filter: blur(24px) saturate(1.7);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -809,6 +809,18 @@ body {
 .split-divider:active {
   /* 悬停只比静息态稍亮一档，保持「淡出视线」的观感 */
   background: rgba(66, 66, 66, max(0.12, calc(var(--bg-alpha) - 0.18)));
+}
+
+/* 高透明档：90% 透明度（用户裁定），即 alpha 恒 0.10。
+   刻意**不**随 --bg-alpha 缩放：「90% 透明」是绝对语义，耦合背景不透明度
+   会让同一档位在不同主题透明度下漂移。悬停稍亮一档（0.18）便于定位拖拽点，
+   与默认档的交互一致；命中区与光标不动。 */
+:root[data-divider="faint"] .split-divider {
+  background: rgba(66, 66, 66, 0.10);
+}
+:root[data-divider="faint"] .split-divider:hover,
+:root[data-divider="faint"] .split-divider:active {
+  background: rgba(66, 66, 66, 0.18);
 }
 
 /* 绝对透明档：分割线不可见，但**命中区与拖拽光标必须保留** ——

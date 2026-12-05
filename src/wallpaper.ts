@@ -605,9 +605,9 @@ export function applyDim(dim: number): void {
   document.documentElement.style.setProperty("--wallpaper-dim-amount", String(v));
 }
 
-/** 顶栏不透明度：导航层应比内容层更透 */
+/** 顶栏不透明度（0=全透、1=实色；默认 0.95，接近实色以与内容区拉开层次） */
 export function applyTitlebarAlpha(alpha: number): void {
-  const v = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0.05;
+  const v = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0.95;
   document.documentElement.style.setProperty("--titlebar-alpha", String(v));
 }
 

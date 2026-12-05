@@ -97,6 +97,9 @@ const settle = () => new Promise(r => setTimeout(r, 320));
   root.dataset.divider='default';
   await settle();
   out.push(snap('default'));
+  root.dataset.divider='faint';
+  await settle();
+  out.push(snap('faint'));
   root.dataset.divider='transparent';
   await settle();
   out.push(snap('transparent'));
@@ -137,6 +140,10 @@ const settle = () => new Promise(r => setTimeout(r, 320));
     ck("默认档分割线可见", df["rowAlpha"] > 0.01, f"alpha={df['rowAlpha']}")
     ck("透明档横向线完全透明", tr["rowAlpha"] == 0, f"alpha={tr['rowAlpha']}")
     ck("透明档纵向线完全透明", tr["colAlpha"] == 0, f"alpha={tr['colAlpha']}")
+    fa = by["faint"]
+    ck("高透明档 alpha 恒 0.10（90% 透明）", abs(fa["rowAlpha"] - 0.10) < 0.005, f"alpha={fa['rowAlpha']}")
+    ck("高透明档纵向一致", abs(fa["colAlpha"] - 0.10) < 0.005, f"alpha={fa['colAlpha']}")
+    ck("高透明档比默认档淡", fa["rowAlpha"] < df["rowAlpha"], f"{fa['rowAlpha']} vs {df['rowAlpha']}")
     print("\n===== 可用性（透明档不得丢失）=====")
     ck("横向拖拽光标保留", tr["rowCursor"] == "col-resize", tr["rowCursor"])
     ck("纵向拖拽光标保留", tr["colCursor"] == "row-resize", tr["colCursor"])

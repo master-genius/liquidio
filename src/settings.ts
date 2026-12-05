@@ -47,9 +47,10 @@ function applySettings() {
   root.style.setProperty("--ui-font", fontStack());
   // 圆角级别（CSS 按 data-radius 提供各级 --radius 变量）
   root.dataset.radius = s.cornerRadius;
-  // 分屏分割线样式（CSS 按 data-divider 切换；transparent 档只去掉可见底色，
+  // 分屏分割线样式（CSS 按 data-divider 切换；faint/transparent 档只改可见底色，
   // 命中区与拖拽光标保持不变）
-  root.dataset.divider = s.dividerStyle === "transparent" ? "transparent" : "default";
+  root.dataset.divider =
+    s.dividerStyle === "faint" || s.dividerStyle === "transparent" ? s.dividerStyle : "default";
   // 标签栏平分宽度
   root.dataset.tabFill = s.tabBarFill ? "1" : "0";
   // 标签页字体/字号：字体空则同主字体；字号不填（0）固定默认 12，不跟随终端字号
@@ -85,7 +86,7 @@ function applySettings() {
     dirs: s.wallpaperDirs ?? [],
     interval: s.wallpaperInterval ?? 10,
     dim: s.wallpaperDim ?? 0.35,
-    titlebarAlpha: s.titlebarAlpha ?? 0.05,
+    titlebarAlpha: s.titlebarAlpha ?? 0.95,
     glassAlpha: s.glassAlpha ?? 0.5,
     glassBlur: s.glassBlur ?? 0,
     html: s.wallpaperHtml ?? "",
