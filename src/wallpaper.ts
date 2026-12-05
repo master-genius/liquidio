@@ -510,13 +510,13 @@ export function applyTitlebarAlpha(alpha: number): void {
 
 /** 终端玻璃的底色不透明度（0~1，0 = 彻底透明、只剩模糊） */
 export function applyGlassAlpha(alpha: number): void {
-  const v = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0.55;
+  const v = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0.5;
   document.documentElement.style.setProperty("--glass-alpha", String(v));
 }
 
 /** 终端玻璃的模糊半径（0~120px）。只作用于终端，不影响面板/菜单/弹窗 */
 export function applyGlassBlur(px: number): void {
-  const v = Number.isFinite(px) ? Math.max(0, Math.min(120, Math.round(px))) : 25;
+  const v = Number.isFinite(px) ? Math.max(0, Math.min(120, Math.round(px))) : 0;
   document.documentElement.style.setProperty("--glass-blur", `${v}px`);
 }
 

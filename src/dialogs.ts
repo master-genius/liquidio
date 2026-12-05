@@ -891,11 +891,11 @@ export function showSettingsDialog() {
   input("titlebarAlpha").value = String(s.titlebarAlpha ?? 0.05);
   q<HTMLElement>(".wp-titlebar-val").textContent =
     `${Math.round((s.titlebarAlpha ?? 0.05) * 100)}%`;
-  input("glassAlpha").value = String(s.glassAlpha ?? 0.55);
+  input("glassAlpha").value = String(s.glassAlpha ?? 0.5);
   q<HTMLElement>(".wp-glass-alpha-val").textContent =
-    `${Math.round((s.glassAlpha ?? 0.55) * 100)}%`;
-  input("glassBlur").value = String(s.glassBlur ?? 25);
-  q<HTMLElement>(".wp-glass-blur-val").textContent = `${s.glassBlur ?? 25} px`;
+    `${Math.round((s.glassAlpha ?? 0.5) * 100)}%`;
+  input("glassBlur").value = String(s.glassBlur ?? 0);
+  q<HTMLElement>(".wp-glass-blur-val").textContent = `${s.glassBlur ?? 0} px`;
   input("autoReconnect").checked = s.autoReconnect;
   input("showScrollbar").checked = s.showScrollbar;
   input("scrollback").value = String(sanitizeScrollback(s.scrollback));
