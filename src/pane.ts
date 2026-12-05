@@ -47,6 +47,26 @@ export type HfileSpec = {
   alpha: number | null;
 };
 
+/**
+ * 运行期的 `liofile -w` 浮层句柄（挂在 Pane 上）。
+ *
+ * 用**最小接口**而不是直接引用 Explorer / HTMLDivElement 的完整类型：
+ * pane.ts 只负责「记住这个 pane 有个浮层」，不知道浮层内部怎么实现。
+ * 这样 pane.ts 不依赖 explorer.ts，避免了循环 import。
+ */
+export interface LiofileWRuntime {
+  /** 快照：会被写进会话，恢复时用 */
+  snapshot: {
+    dir: string | null;
+    remote: string | null;
+    alpha: number | null;
+  };
+  /** 根元素（关闭时 remove） */
+  element: HTMLElement;
+  /** 关闭浮层（含解绑 ESC、回收临时连接）—— 由 main.ts 注入 */
+  close: () => void;
+}
+
 /** liossh 控制面命令解析结果：out 为脚本预先 mktemp 的响应文件路径，
  *  后端把结果写进去、脚本 cat 到 stdout——这样在 stdout 是管道的场景（AI 工具捕获）
  *  也能拿到数据；OSC 本身走 $OSC_TTY（注入的宿主 pts 设备，缺省 /dev/tty），不占用管道。
@@ -157,6 +177,13 @@ export class Pane {
   private initialCwd: string | null = null;
   /** 远端 shell 的 PID（连接时经隐形 OSC 标记捕获），用于 /proc 读实时 cwd */
   shellPid: number | null = null;
+  /**
+   * 该终端上打开的 `liofile -w` 浮层（null = 没有）。
+   *
+   * 只有 -w 模式会登记：非 -w 走的是侧边面板，与具体 pane 无关，
+   * 不该跟着 pane 一起恢复。会话快照据此写入 `liofileW`。
+   */
+  liofileW: LiofileWRuntime | null = null;
   lastOutputAt = 0;
   private fit: FitAddon;
   private resizeObserver: ResizeObserver;

@@ -473,103 +473,152 @@ async function bootstrap() {
     }
   };
 
+  /**
+   * 打开 `liofile -w` 浮层。
+   *
+   * ## 为什么抽成独立函数
+   *
+   * 有两个调用点：
+   *   1. 用户在终端里敲 `liofile -w`（经 OSC 1732）
+   *   2. 启动时恢复会话快照里的 `liofileW`
+   *
+   * 若两处各写一份，恢复路径会与命令路径渐渐漂移（改了一处忘了另一处）。
+   * 这里让它们是**同一实现**，只是 opts 来源不同。
+   *
+   * ## opts.dir 的语义
+   *
+   * 命令路径：`-d` 指定的初始目录（null = 用终端 cwd / 远程 home）
+   * 恢复路径：快照里**用户最后浏览到**的目录
+   *
+   * 两者都是「初始目录」，所以共用同一个字段 —— 不需要区分。
+   */
+  const openLiofileW = async (
+    pane: Pane,
+    opts: { dir: string | null; remote: string | null; alpha: number | null },
+  ): Promise<void> => {
+    // 同一个 pane 上不叠两个浮层：先关旧的再开新的
+    // （重复敲 `liofile -w` 的语义是「换个目录看」，不是「叠一层」）
+    pane.liofileW?.close();
+
+    const rect = pane.element.getBoundingClientRect();
+    const overlay = document.createElement("div");
+    overlay.className = "liofile-overlay";
+    // -a 指定时覆盖默认（CSS 里 .liofile-overlay 的 --liofile-alpha
+    // 默认取 --glass-alpha，即跟随终端玻璃）
+    if (opts.alpha !== null) overlay.style.setProperty("--liofile-alpha", String(opts.alpha));
+    overlay.style.left = `${rect.left}px`;
+    overlay.style.top = `${rect.top}px`;
+    overlay.style.width = `${rect.width}px`;
+    overlay.style.height = `${rect.height}px`;
+
+    let backend: ExplorerBackend;
+    let uploadConnId: string | null = null;
+    let connCreated = false;
+
+    if (opts.remote) {
+      const result = await ensureRemoteConn(opts.remote);
+      if (!result) {
+        // 恢复路径下连接项可能已被删除 —— 明确告知而不是静默不显示
+        toast(`连接 “${opts.remote}” 不可用，已跳过 liofile 恢复`, true);
+        return;
+      }
+      uploadConnId = result.connId;
+      connCreated = result.created;
+      const info = connMeta.get(result.connId);
+      backend = {
+        kind: "remote",
+        connId: result.connId,
+        label: info ? `${info.name} · ${info.host}` : "远程",
+        list: (dir) => api.remoteList(result.connId, dir),
+        home: () => api.remoteHome(result.connId),
+      };
+    } else {
+      backend = localBackend();
+    }
+
+    const ex = new Explorer(backend);
+
+    // ESC 关闭（capture 阶段，防止 xterm 截获）
+    const closeOverlay = () => {
+      overlay.remove();
+      window.removeEventListener("keydown", onEsc, true);
+      // 从 pane 上摘掉登记 —— 快照据此判断「这个终端还有没有浮层」
+      if (pane.liofileW?.element === overlay) pane.liofileW = null;
+      // liofile -r 自动创建的连接，关闭时若无 pane 在用则断开回收
+      if (connCreated && uploadConnId && tabs.panesByConn(uploadConnId).length === 0) {
+        void api.sshDisconnect(uploadConnId).catch(() => {});
+        connMeta.delete(uploadConnId);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closeOverlay();
+      }
+    };
+    window.addEventListener("keydown", onEsc, true);
+    ex.onClose = () => closeOverlay();
+
+    // 装配上传/下载回调（与侧边面板同款逻辑）
+    if (backend.kind === "local") {
+      ex.onUploadRequest = (paths) => void uploadFiles(paths);
+      ex.onDownloadRequest = (cid, paths, targetDir, srcPaneId) => {
+        const src = (srcPaneId && tabs.findPane(srcPaneId)?.pane) || tabs.panesByConn(cid)[0]?.pane;
+        if (src) void downloadBatch(src, paths, targetDir);
+        else toast("该连接已无终端，无法下载", true);
+      };
+    } else {
+      ex.onDownloadRequest = (cid, paths, targetDir) => {
+        const found = tabs.panesByConn(cid)[0];
+        if (found) void downloadBatch(found.pane, paths, targetDir || undefined);
+        else toast("该连接已无终端，无法下载", true);
+      };
+      ex.onUploadHere = (localPaths, remoteDir) => {
+        const found = tabs.panesByConn(uploadConnId!)[0];
+        if (!found) {
+          toast("连接已断开", true);
+          return;
+        }
+        void uploadFiles(localPaths, found.pane, remoteDir).then(() => ex.load().catch(() => {}));
+      };
+    }
+
+    overlay.appendChild(ex.element);
+    // 挂到所属 tab 的 layout-root：切 tab 时 visibility:hidden 自动继承隐藏，关 tab 时随 DOM 销毁
+    const found = tabs.findPane(pane.id);
+    if (!found) return;
+    found.tab.layout.container.appendChild(overlay);
+
+    // 登记到 pane：会话快照据此写入 liofileW，恢复时重建
+    pane.liofileW = {
+      snapshot: { dir: opts.dir, remote: opts.remote, alpha: opts.alpha },
+      element: overlay,
+      close: closeOverlay,
+    };
+    // 目录变化时同步到快照 —— 用户可能在面板里导航过，
+    // 恢复到启动参数会丢掉这段操作
+    ex.onPathChange = (p) => {
+      if (pane.liofileW?.element === overlay) pane.liofileW.snapshot.dir = p;
+    };
+
+    // 初始目录：opts.dir > 本地 cwd / 远程 home
+    if (opts.dir) {
+      void ex.init(opts.dir);
+    } else if (opts.remote) {
+      void ex.init();
+    } else {
+      void pane.resolveLocalCwd().catch(() => null).then((dir) => ex.init(dir ?? undefined));
+    }
+  };
+
   // liofile：在终端内打开文件管理器面板
   const handleHfile = async (spec: HfileSpec, pane: Pane) => {
     // -w 模式：浮动覆盖层（独立 DOM，非独占，ESC 关闭）
     if (spec.withShell) {
-      const rect = pane.element.getBoundingClientRect();
-      const overlay = document.createElement("div");
-      overlay.className = "liofile-overlay";
-      // -a 指定时覆盖默认（CSS 里 .liofile-overlay 的 --liofile-alpha
-      // 默认取 --glass-alpha，即跟随终端玻璃）
-      if (spec.alpha !== null) overlay.style.setProperty("--liofile-alpha", String(spec.alpha));
-      overlay.style.left = `${rect.left}px`;
-      overlay.style.top = `${rect.top}px`;
-      overlay.style.width = `${rect.width}px`;
-      overlay.style.height = `${rect.height}px`;
-
-      let backend: ExplorerBackend;
-      let uploadConnId: string | null = null;
-      let connCreated = false;
-
-      if (spec.remote) {
-        const result = await ensureRemoteConn(spec.remote);
-        if (!result) return;
-        uploadConnId = result.connId;
-        connCreated = result.created;
-        const info = connMeta.get(result.connId);
-        backend = {
-          kind: "remote",
-          connId: result.connId,
-          label: info ? `${info.name} · ${info.host}` : "远程",
-          list: (dir) => api.remoteList(result.connId, dir),
-          home: () => api.remoteHome(result.connId),
-        };
-      } else {
-        backend = localBackend();
-      }
-
-      const ex = new Explorer(backend);
-
-      // ESC 关闭（capture 阶段，防止 xterm 截获）
-      const closeOverlay = () => {
-        overlay.remove();
-        window.removeEventListener("keydown", onEsc, true);
-        // liofile -r 自动创建的连接，关闭时若无 pane 在用则断开回收
-        if (connCreated && uploadConnId && tabs.panesByConn(uploadConnId).length === 0) {
-          void api.sshDisconnect(uploadConnId).catch(() => {});
-          connMeta.delete(uploadConnId);
-        }
-      };
-      const onEsc = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          closeOverlay();
-        }
-      };
-      window.addEventListener("keydown", onEsc, true);
-      ex.onClose = () => closeOverlay();
-
-      // 装配上传/下载回调（与侧边面板同款逻辑）
-      if (backend.kind === "local") {
-        ex.onUploadRequest = (paths) => void uploadFiles(paths);
-        ex.onDownloadRequest = (cid, paths, targetDir, srcPaneId) => {
-          const src = (srcPaneId && tabs.findPane(srcPaneId)?.pane) || tabs.panesByConn(cid)[0]?.pane;
-          if (src) void downloadBatch(src, paths, targetDir);
-          else toast("该连接已无终端，无法下载", true);
-        };
-      } else {
-        ex.onDownloadRequest = (cid, paths, targetDir) => {
-          const found = tabs.panesByConn(cid)[0];
-          if (found) void downloadBatch(found.pane, paths, targetDir || undefined);
-          else toast("该连接已无终端，无法下载", true);
-        };
-        ex.onUploadHere = (localPaths, remoteDir) => {
-          const found = tabs.panesByConn(uploadConnId!)[0];
-          if (!found) {
-            toast("连接已断开", true);
-            return;
-          }
-          void uploadFiles(localPaths, found.pane, remoteDir).then(() => ex.load().catch(() => {}));
-        };
-      }
-
-      overlay.appendChild(ex.element);
-      // 挂到所属 tab 的 layout-root：切 tab 时 visibility:hidden 自动继承隐藏，关 tab 时随 DOM 销毁
-      const found = tabs.findPane(pane.id);
-      if (!found) return;
-      found.tab.layout.container.appendChild(overlay);
-
-      // 初始目录：-d > 本地 cwd / 远程 home
-      if (spec.dir) {
-        void ex.init(spec.dir);
-      } else if (spec.remote) {
-        void ex.init();
-      } else {
-        void pane.resolveLocalCwd().catch(() => null).then((dir) => ex.init(dir ?? undefined));
-      }
+      await openLiofileW(pane, { dir: spec.dir, remote: spec.remote, alpha: spec.alpha });
       return;
     }
+
 
     // 非 -w 模式：切换现有侧边面板
     if (spec.remote) {
@@ -1870,6 +1919,9 @@ async function bootstrap() {
     if (n.type === "leaf") {
       const info = connMeta.get(n.pane.connId);
       const local = !info || info.local;
+      // liofile -w 浮层：只记「开着的那一个」，关掉的写 null（不恢复）。
+      // 复制一份 snapshot 而不是引用：落盘时不能持有运行期对象。
+      const lw = n.pane.liofileW?.snapshot;
       return {
         type: "leaf",
         local,
@@ -1877,6 +1929,7 @@ async function bootstrap() {
         profileId: info?.profileId ?? null,
         // 本地终端：OSC7 cwd → /proc 兜底（无需 shell 配置 OSC7）；远程终端：仅 OSC7
         cwd: local ? await n.pane.resolveLocalCwd() : (n.pane.cwd ?? null),
+        liofileW: lw ? { dir: lw.dir, remote: lw.remote, alpha: lw.alpha } : null,
       };
     }
     return {
@@ -1898,14 +1951,16 @@ async function bootstrap() {
       // park 模式：本质是本地终端 + liossh 进入的连接，存为 local + liosshProfile
       if (pane?.parked) {
         const info = first ? connMeta.get(first.connId) : undefined;
-        const layout = tab.layout.root.type === "split" ? await snapLayout(tab.layout.root) : undefined;
+        const needLayout = tab.layout.root.type === "split" || !!pane?.liofileW;
+        const layout = needLayout ? await snapLayout(tab.layout.root) : undefined;
         const cwd = await api.localCwd(pane.id).catch(() => null);
         return { local: true, name: "本地终端", layout, cwd, liosshProfile: info?.profileId ?? null };
       }
       // liossh 恢复失败但未超阈值：保留 profileId 供下次启动重试，递增 retries
       if (tab.pendingLiossh && tab.pendingLiossh.retries < LIOSSH_MAX_RETRIES) {
         const info = first ? connMeta.get(first.connId) : undefined;
-        const layout = tab.layout.root.type === "split" ? await snapLayout(tab.layout.root) : undefined;
+        const needLayout = tab.layout.root.type === "split" || !!pane?.liofileW;
+        const layout = needLayout ? await snapLayout(tab.layout.root) : undefined;
         const cwd = (!info || info.local) ? await first?.resolveLocalCwd() : null;
         return {
           local: true, name: info?.name ?? "本地终端", layout, cwd,
@@ -1914,8 +1969,11 @@ async function bootstrap() {
         };
       }
       const info = first ? connMeta.get(first.connId) : undefined;
-      // 分屏结构仅在确有切分时记录（单 pane 省略，保持 session.json 精简）
-      const layout = tab.layout.root.type === "split" ? await snapLayout(tab.layout.root) : undefined;
+      // 分屏结构仅在确有切分时记录（单 pane 省略，保持 session.json 精简）。
+      // 例外：单 pane 上开着 liofile -w 浮层时必须写 —— 浮层状态挂在 leaf 上，
+      // 省略 layout 就等于把它一起丢掉。单 leaf 树恢复路径本就支持（无分屏动作）。
+      const needLayout = tab.layout.root.type === "split" || !!first?.liofileW;
+      const layout = needLayout ? await snapLayout(tab.layout.root) : undefined;
       // 本地终端：resolveLocalCwd 先查 OSC7 再读 /proc/<pid>/cwd，无需 shell 配置 OSC7
       const cwd = (!info || info.local) ? await first?.resolveLocalCwd() : null;
       if (!info || info.local) return { local: true, name: info?.name ?? "本地终端", layout, cwd };
@@ -2274,9 +2332,13 @@ async function bootstrap() {
   const applySessionLayout = async (tab: Tab, snap?: SessionLayout | null) => {
     /** 布局树中的 leaf 节点类型（从 discriminated union 中提取） */
     type LeafNode = Extract<SessionLayout, { type: "leaf" }>;
-    /** 收集布局树中所有 leaf 的连接信息（按前序遍历，与 panes() 顺序一致） */
+
+    /** 收集布局树中所有 leaf 的连接信息（按前序遍历，与 panes() 顺序一致）。
+     *  单 leaf 树是合法输入：未分屏但挂着 liofile -w 浮层时快照会写成单 leaf，
+     *  此时必须返回这一个 leaf，否则浮层状态在恢复时被静默丢弃。 */
     const collectLeaves = (node: SessionLayout | null | undefined): LeafNode[] => {
-      if (!node || node.type !== "split") return [];
+      if (!node) return [];
+      if (node.type === "leaf") return [node];
       const out: LeafNode[] = [];
       const walk = (n: SessionLayout) => {
         if (n.type === "leaf") out.push(n);
@@ -2285,6 +2347,7 @@ async function bootstrap() {
       walk(node);
       return out;
     };
+    
 
     const rebuild = async (node: SessionLayout, pane: Pane): Promise<void> => {
       if (node?.type !== "split" || (node.dir !== "row" && node.dir !== "col")) return;
@@ -2367,6 +2430,26 @@ async function bootstrap() {
         toast(`恢复分屏连接「${leaf.name}」失败：${err}`, true);
       }
     }
+
+    // ---------- 恢复 liofile -w 浮层 ----------
+    //
+    // 位置要求：浮层尺寸取自 pane 的 getBoundingClientRect()，所以必须等
+    // 分屏树建好、连接切完、DOM 完成布局。此处正是那个时刻。
+    // 再让出一帧，避免读到尚未布局的 0×0 矩形把浮层尺寸算塌。
+    if (leaves.some((l) => l.liofileW)) {
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      for (let i = 0; i < leaves.length; i++) {
+        const lw = leaves[i].liofileW;
+        const pane = panes[i];
+        // leaf 与 pane 按前序遍历一一配对（与上面切连接同一套序）
+        if (!lw || !pane) continue;
+        // 逐个独立兜底：一个浮层恢复失败不该牵连其余浮层
+        await openLiofileW(pane, { dir: lw.dir, remote: lw.remote, alpha: lw.alpha }).catch((err) =>
+          toast(`恢复 liofile 浮层失败：${String(err)}`, true),
+        );
+      }
+    }
+
 
     // 重放过程中 activePaneId 落在最后创建的 pane 上，恢复完成后焦点回到首 pane
     const first = tab.layout.panes()[0];

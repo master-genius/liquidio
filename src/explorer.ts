@@ -212,6 +212,14 @@ export class Explorer {
   onUploadHere: ((localPaths: string[], remoteDir: string) => void) | null = null;
   /** 请求关闭本面板（标题栏 ✕，等价于顶部对应图标的关闭） */
   onClose: (() => void) | null = null;
+  /**
+   * 目录变化通知（供宿主记住浏览位置）。
+   *
+   * 用于 `liofile -w` 的会话恢复：用户可能在面板里导航过，
+   * 恢复时要回到**最后浏览的目录**而不是启动参数。
+   * 只通知、不参与渲染 —— 加它是为了不让调用方去读私有的 cwd 状态。
+   */
+  onPathChange: ((path: string) => void) | null = null;
   private listEl: HTMLElement;
   private pathInput: HTMLInputElement;
   private titleEl: HTMLElement;
@@ -404,6 +412,7 @@ export class Explorer {
   async load(): Promise<void> {
     const entries = await this.backend.list(this.cwd);
     this.pathInput.value = this.cwd;
+    this.onPathChange?.(this.cwd);
     this.listEl.textContent = "";
     const visible = this.showHidden ? entries : entries.filter((e) => !e.name.startsWith("."));
     this.entries = visible;

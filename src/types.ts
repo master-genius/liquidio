@@ -131,8 +131,39 @@ export interface Settings {
 /** 分屏布局快照：结构 + 比例 + 每个 leaf 的连接来源，随会话持久化。
  *  local/profileId/name 为可选字段：旧版 session.json 的 leaf 不携带这些字段，
  *  恢复时回退到 tab 级信息（向后兼容）。 */
+/**
+ * `liofile -w` 浮层的可持久化状态。
+ *
+ * 为什么挂在 leaf（终端）上而不是 tab 上：
+ * 浮层精确覆盖**某个 pane** 的矩形，而 leaf 就是 pane 在快照里的唯一表示。
+ * 恢复时 `applySessionLayout` 用前序遍历把 `leaves[i]` 与新建的 `panes[i]`
+ * 一一配对 —— 把状态挂在 leaf 上与该配对**天然同构**，不需要第二套坐标。
+ *
+ * 字段缺省 = 该终端没有浮层（不用 open 布尔：布尔 + 对象两级会引出
+ * 「关闭但保留配置」这种不存在的状态）。
+ */
+export interface LiofileWSnapshot {
+  /**
+   * 当前浏览到的目录（**不是**启动参数）。
+   * 用户可能已经在面板里导航过，恢复到启动参数会丢掉这段操作。
+   */
+  dir: string | null;
+  /** `-r` 的连接名；null = 本地 */
+  remote: string | null;
+  /** `-a` 覆盖值；null = 跟随终端玻璃（--glass-alpha） */
+  alpha: number | null;
+}
+
 export type SessionLayout =
-  | { type: "leaf"; local?: boolean; profileId?: string | null; name?: string; cwd?: string | null }
+  | {
+      type: "leaf";
+      local?: boolean;
+      profileId?: string | null;
+      name?: string;
+      cwd?: string | null;
+      /** liofile -w 浮层状态；null/缺省 = 没有浮层 */
+      liofileW?: LiofileWSnapshot | null;
+    }
   | { type: "split"; dir: "row" | "col"; ratio: number; a: SessionLayout; b: SessionLayout };
 
 /** 会话中一个标签页的可持久化描述（不含任何机密） */
