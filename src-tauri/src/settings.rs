@@ -213,7 +213,11 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String", into = "String")]
 pub enum WallpaperSource {
-    /// 只用内置 SVG（默认：矢量 + SMIL 动画，解码内存最低）
+    /// 真关闭：不列目录、不轮播、不加载任何壁纸。
+    /// 与「目录为空时的隐式退化」不同 —— 那是运行期发现无内容才退回纯色，
+    /// 这里在设置层就明确表达意图，连一次目录扫描都不做。
+    Off,
+    /// 只用内置 SVG（原默认档：矢量 + SMIL 动画，解码内存最低）
     BuiltinSvg,
     /// 只用内置图片
     BuiltinImage,
@@ -232,6 +236,7 @@ impl Default for WallpaperSource {
 impl std::fmt::Display for WallpaperSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Off => "off",
             Self::BuiltinSvg => "builtinSvg",
             Self::BuiltinImage => "builtinImage",
             Self::Directory => "directory",
@@ -250,8 +255,12 @@ impl TryFrom<String> for WallpaperSource {
     type Error = std::convert::Infallible;
     /// 非法值不报错，降级为内置 SVG（可读性最稳的一档：素材一定有）。
     /// 用 Infallible 保证损坏的 settings.json 不会让整份配置反序列化失败。
+    ///
+    /// ⚠ "off" 必须**显式**匹配：下面有 `_ =>` 兜底，漏写会让用户选了「关闭」
+    ///    重启后静默变回内置 SVG —— 表现为「关闭不生效」，且极难归因。
     fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
         Ok(match s.as_str() {
+            "off" => Self::Off,
             "builtinImage" => Self::BuiltinImage,
             "directory" => Self::Directory,
             "combo" => Self::Combo,
@@ -982,6 +991,7 @@ pub(crate) mod tests {
     #[test]
     fn source_serializes_camel_case() {
         for (v, want) in [
+            (WallpaperSource::Off, "\"off\""),
             (WallpaperSource::BuiltinSvg, "\"builtinSvg\""),
             (WallpaperSource::BuiltinImage, "\"builtinImage\""),
             (WallpaperSource::Directory, "\"directory\""),
@@ -989,6 +999,21 @@ pub(crate) mod tests {
         ] {
             assert_eq!(serde_json::to_string(&v).unwrap(), want);
         }
+    }
+
+    /// 「关闭」必须能完整往返：序列化出去是 "off"，读回来还是 Off。
+    ///
+    /// 这条专盯 TryFrom 的 `_ =>` 兜底 —— 那里漏掉 "off" 分支的话，
+    /// 用户在界面选了关闭、重启后又变回内置 SVG，且**没有任何报错**，
+    /// 是最难归因的一类缺陷（看起来像「设置没保存」）。
+    #[test]
+    fn off_source_round_trips() {
+        let json = serde_json::to_string(&WallpaperSource::Off).unwrap();
+        assert_eq!(json, "\"off\"");
+        let back: WallpaperSource = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, WallpaperSource::Off, "读回后退化成 {:?}", back);
+        // TryFrom 的直路也要验：反序列化走的是它
+        assert_eq!(WallpaperSource::try_from("off".to_string()).unwrap(), WallpaperSource::Off);
     }
 
     /// 端到端迁移：真实旧 JSON → load → 落盘 → 再 load 幂等 → 用户清空不被覆写。

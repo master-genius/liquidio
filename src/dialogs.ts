@@ -728,7 +728,10 @@ export function showSettingsDialog() {
   // 目录列表最多 5 行，每行「路径 + 选择… + 移除」；
   // 始终至少渲染 1 行（空行 = 该档没有目录），否则用户清空后没有入口再填。
   const WP_MAX_DIRS = 5;
+  // 白名单必须含 "off"：这里原先是四档显式列举，漏掉新档位会让用户选了
+  // 「关闭」后重开设置面板又显示成「内置 SVG」，看着像设置没保存。
   let wpSource: WallpaperSource =
+    s.wallpaperSource === "off" ||
     s.wallpaperSource === "builtinImage" || s.wallpaperSource === "directory" ||
     s.wallpaperSource === "combo" ? s.wallpaperSource : "builtinSvg";
   let wpComboSvg = s.wallpaperComboSvg ?? true;
@@ -815,6 +818,11 @@ export function showSettingsDialog() {
   const wpComboBox = q<HTMLElement>(".wp-combo-box");
 
   const WP_SOURCES: Array<{ v: WallpaperSource; label: string; hint: string }> = [
+    {
+      v: "off",
+      label: "关闭",
+      hint: "不显示壁纸，回到纯色背景 —— 背景不透明度与磨砂质感重新生效，且不再有任何壁纸开销",
+    },
     { v: "builtinSvg", label: "内置 SVG", hint: "只用应用自带的矢量壁纸（含动画，解码内存最低）" },
     { v: "builtinImage", label: "内置图片", hint: "只用应用自带的位图壁纸" },
     { v: "directory", label: "选择目录", hint: "只用你指定的目录里的图片" },
@@ -894,6 +902,10 @@ export function showSettingsDialog() {
    *   组合                —— 显示内置两个复选框 + 目录列表
    * 轮播间隔在**任何**来源下都显示（它是共用项，不该随来源忽隐忽现）。
    */
+  // 前置声明：syncWpSourceUI 在下方立即调用它，晚于用例会踩 TDZ
+  // （与上面 refreshComboDirCount 同一手法）。
+  let syncWpDisabled = () => {};
+
   const syncWpSourceUI = () => {
     const showDirs = wpSource === "directory" || wpSource === "combo";
     const showCombo = wpSource === "combo";
@@ -902,7 +914,49 @@ export function showSettingsDialog() {
     if (showCombo) renderWpCombo();
     const cur = WP_SOURCES.find((x) => x.v === wpSource);
     wpSourceDesc.textContent = (cur?.hint ?? "") + (builtinHint ? " " + builtinHint : "");
+    syncWpDisabled();
   };
+
+  /**
+   * 关闭壁纸时，把只对壁纸有意义的滑杆**置灰**（保留数值可见，不可拖）。
+   *
+   * 为什么是置灰而不是隐藏：用户可能只是想暂时关掉壁纸看看经典纯色效果，
+   * 隐藏会让他丢失已调好的值、也不知道回来该调哪一项；灰掉则既表达
+   * 「当前不生效」，又保留了上下文。
+   *
+   * ⚠ 置灰范围严格限定在「壁纸专属」：
+   *   · 轮播间隔 / 壁纸压暗 / 顶栏不透明度 / 终端玻璃不透明度 / 终端玻璃模糊
+   * **不**包括背景不透明度与磨砂质感 —— 那两项正是关闭壁纸后**重新生效**的
+   * 主角（壁纸模式下它们被 #app[data-wallpaper] 的 transparent 覆盖），
+   * 灰掉它们等于把用户要调的对象锁住，逻辑正好相反。
+   */
+  const syncWpDisabledImpl = () => {
+    const off = wpSource === "off";
+    const targets: Array<HTMLInputElement | null> = [
+      input("wallpaperInterval"),
+      input("wallpaperDim"),
+      input("titlebarAlpha"),
+      input("glassAlpha"),
+      input("glassBlur"),
+    ];
+    for (const el of targets) {
+      if (!el) continue;
+      el.disabled = off;
+      // 沿到 label：range/number 的禁用态只改控件本身，文字标签仍是正常色，
+      // 看起来会像「能拖但拖不动」。整行一起淡化才读得出「当前不可用」。
+      el.closest("label, .settings-field")?.classList.toggle("is-disabled", off);
+    }
+    // 目录与组合区在 off 档本就整体隐藏（见上），但仍显式禁用其输入，
+    // 防止隐藏元素被键盘 Tab 聚焦后修改到已失效的配置。
+    for (const box of [wpDirsBox, wpComboBox]) {
+      box.querySelectorAll<HTMLInputElement>("input, button").forEach((el) => {
+        el.disabled = off;
+      });
+    }
+  };
+
+  // 把实现挂到前置声明上，之后 syncWpSourceUI 才能调用到它
+  syncWpDisabled = syncWpDisabledImpl;
 
   renderWpSources();
   syncWpSourceUI();

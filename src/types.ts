@@ -1,7 +1,14 @@
 /** 与 Rust 后端 serde(camelCase) 对应的共享类型 */
 
-/** 壁纸来源。与后端 settings::WallpaperSource 的序列化字符串一一对应。 */
-export type WallpaperSource = "builtinSvg" | "builtinImage" | "directory" | "combo";
+/** 壁纸来源。与后端 settings::WallpaperSource 的序列化字符串一一对应。
+ *
+ *  "off" 是**真关闭**，不是"目录为空"那种隐式退化：
+ *    · 不列目录（省一次 IPC 扫描）
+ *    · 不建轮播表、不启定时器
+ *    · 释放 data URL 缓存（单张解码后 46~129MB）
+ *    · 移除玻璃层的 backdrop-filter 全屏卷积
+ *    · 清除 #app[data-wallpaper]，让「背景不透明度 + 磨砂」重新接管终端底色 */
+export type WallpaperSource = "off" | "builtinSvg" | "builtinImage" | "directory" | "combo";
 
 export interface Profile {
   id: string;
