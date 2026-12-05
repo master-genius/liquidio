@@ -11,16 +11,17 @@ import { loadSettings, getSettings, onSettingsChange, activeTheme, fontStack, co
 import { TabManager, type Tab } from "./tabs";
 import { TabDock } from "./dock";
 import { Pane, type LiosshSpec, type HfileSpec, type HctlSpec } from "./pane";
+import { showAboutDialog, showConnectDialog, showSettingsDialog } from "./dialogs";
 import {
   DND_MIME,
   DL_MIME,
   Explorer,
   VIEWABLE_IMG,
   localBackend,
+  remoteBackendFor,
   type ExplorerBackend,
 } from "./explorer";
 import { type Action, matchAction, resolveBindings } from "./keybindings";
-import { showAboutDialog, showConnectDialog, showSettingsDialog } from "./dialogs";
 import { feedPane } from "./feed";
 import { initPanelResize } from "./panelResize";
 import {
@@ -32,6 +33,7 @@ import {
   updateTransferEndpoints,
 } from "./transfers";
 import type { LayoutNode } from "./layout";
+
 import type { ConnParams, Profile, SessionLayout, SessionSnapshot } from "./types";
 
 const PREVIEW_MAX_BYTES = 512 * 1024;
@@ -1695,17 +1697,20 @@ async function bootstrap() {
   const remoteBtn = document.getElementById("btn-remote") as HTMLButtonElement;
   const remoteExplorers = new Map<string, Explorer>();
 
-  /** 构造某连接的远程数据源；初始目录由 syncRemotePanel 用实时 cwd 注入 */
+  /**
+   * 构造某连接的远程数据源。
+   *
+   * 写能力由 `remoteBackendFor` 统一提供（与本地版逐方法对应），
+   * 这里只补 label —— 连接名只有装配层知道（connMeta）。
+   */
   const remoteBackend = (connId: string): ExplorerBackend => {
     const info = connMeta.get(connId);
-    return {
-      kind: "remote",
-      connId,
-      label: info ? `${info.name} · ${info.host}` : "远程",
-      list: (dir) => api.remoteList(connId, dir),
-      home: () => api.remoteHome(connId),
-    };
+    const label = info ? `${info.name} · ${info.host}` : "远程";
+    return { ...remoteBackendFor(connId, label), label };
   };
+
+  /** 构造某连接的远程数据源；初始目录由 syncRemotePanel 用实时 cwd 注入 */
+  
 
   /** 当前聚焦终端所属的活跃 SSH 连接 id；本地终端返回 null */
   const focusedConnId = (): string | null => {

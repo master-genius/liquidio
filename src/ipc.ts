@@ -18,6 +18,16 @@ import type {
   WallpaperSource,
 } from "./types";
 
+/** 文件操作目标。显式区分本地/远程，不做推断 */
+export type FsTarget = { kind: "local" } | { kind: "remote"; connId: string };
+
+/** 递归删除的结果 */
+export interface FsRemoveReport {
+  removed: number;
+  /** 是否因触到护栏（深度/条目上限）而提前停止 */
+  truncated: boolean;
+}
+
 /** 内置壁纸素材概览（与后端 wallpaper_builtin_info 对应） */
 export interface BuiltinMediaInfo {
   /** 内置 SVG 目录（配置域绝对路径） */
@@ -108,6 +118,25 @@ export const api = {
   /** 内置素材概览（目录路径 + 张数），供设置面板显示与排查空目录 */
   wallpaperBuiltinInfo: () => invoke<BuiltinMediaInfo>("wallpaper_builtin_info"),
   localHome: () => invoke<string>("local_home"),
+
+  // ---------- 文件系统写操作（本地 / 远程同一套语义） ----------
+  //
+  // `target` 是 `FsTarget`：`{kind:"local"}` 或 `{kind:"remote",connId}`。
+  // 前端不需要为本地与远程写两套分支 —— 后端用同一个 trait 分派。
+  // mkdir / rename 收 (dir, name) 而非完整 path：
+  // 名称校验必须在后端执行（前端可被绕过），见 fs::join_child。
+  fsMkdir: (target: FsTarget, dir: string, name: string, parents = false) =>
+    invoke<void>("fs_mkdir", { target, dir, name, parents }),
+  fsRename: (target: FsTarget, from: string, name: string, overwrite = false) =>
+    invoke<void>("fs_rename", { target, from, name, overwrite }),
+  fsRemove: (target: FsTarget, path: string, recursive = false) =>
+    invoke<FsRemoveReport>("fs_remove", { target, path, recursive }),
+  fsChmod: (target: FsTarget, path: string, mode: number) =>
+    invoke<void>("fs_chmod", { target, path, mode }),
+  fsLink: (target: FsTarget, linkTarget: string, linkPath: string, soft = true) =>
+    invoke<void>("fs_link", { target, linkTarget, linkPath, soft }),
+  fsTouch: (target: FsTarget, path: string) =>
+    invoke<void>("fs_touch", { target, path }),
   /** 本地终端 pane 的实时工作目录（经其 shell 的 /proc/<pid>/cwd） */
   localCwd: (paneId: string) => invoke<string>("local_cwd", { paneId }),
   /** 本地终端标签页信息：工作目录 + 前台进程名（标签标题 `目录:进程`） */

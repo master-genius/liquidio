@@ -1444,6 +1444,36 @@ body {
   white-space: pre-line;
 }
 
+/* 文本输入框（promptDialog 用）。
+   与 .ctx-menu / .modal 同族观感：靠 --mat-* 令牌，跟随主题与圆角设置。
+   刻意不用原生 <input> 默认样式 —— 那会是系统配色，在暗色主题下突兀。 */
+.modal.confirm .prompt-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--mat-rim, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius, 6px);
+  background: color-mix(in srgb, var(--term-fg) 6%, transparent);
+  color: var(--term-fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.modal.confirm .prompt-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  background: color-mix(in srgb, var(--term-fg) 9%, transparent);
+}
+
+/* 选中态文字用主题背景色，保证在强调色上可读 */
+.modal.confirm .prompt-input::selection {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--term-fg);
+}
+
 .modal-actions.center {
   justify-content: center;
   gap: 14px;
