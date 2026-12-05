@@ -732,6 +732,7 @@ export function showSettingsDialog() {
   // 「关闭」后重开设置面板又显示成「内置 SVG」，看着像设置没保存。
   let wpSource: WallpaperSource =
     s.wallpaperSource === "off" ||
+    s.wallpaperSource === "builtinHtml" ||
     s.wallpaperSource === "builtinImage" || s.wallpaperSource === "directory" ||
     s.wallpaperSource === "combo" ? s.wallpaperSource : "builtinImage";
   let wpComboSvg = s.wallpaperComboSvg ?? true;
@@ -826,6 +827,7 @@ export function showSettingsDialog() {
     { v: "builtinImage", label: "内置图片", hint: "只用应用自带的位图壁纸" },
     { v: "directory", label: "选择目录", hint: "只用你指定的目录里的图片" },
     { v: "combo", label: "组合", hint: "内置图片 / 目录 / 内置 SVG 任意搭配，一起轮播" },
+    { v: "builtinHtml", label: "内置 HTML", hint: "应用自带的动态网页背景（WebGL / 着色器，取首个页面，不轮播）" },
     // SVG 排最后（用户裁定）：含 SMIL 动画的矢量壁纸每帧整图重栅格化，
     // 代价随 path 数放大（P39 实测 lit-mountain p95 119ms vs 位图 23ms），
     // 不作为优先推荐项。

@@ -221,6 +221,10 @@ pub enum WallpaperSource {
     BuiltinSvg,
     /// 只用内置图片
     BuiltinImage,
+    /// 只用内置 HTML（自带脚本与 WebGL 的动态背景）。
+    /// 走 wallpaper:// 自定义协议加载 —— file:// 下 ES module 会被 CORS 拒
+    /// （实测：Cross-origin script load denied by CORS policy）。
+    BuiltinHtml,
     /// 只用用户自选目录
     Directory,
     /// 组合：内置 SVG / 内置图片 / 自选目录 的并集（按开关取用）
@@ -242,6 +246,7 @@ impl std::fmt::Display for WallpaperSource {
             Self::Off => "off",
             Self::BuiltinSvg => "builtinSvg",
             Self::BuiltinImage => "builtinImage",
+            Self::BuiltinHtml => "builtinHtml",
             Self::Directory => "directory",
             Self::Combo => "combo",
         })
@@ -265,6 +270,7 @@ impl TryFrom<String> for WallpaperSource {
         Ok(match s.as_str() {
             "off" => Self::Off,
             "builtinSvg" => Self::BuiltinSvg,
+            "builtinHtml" => Self::BuiltinHtml,
             "directory" => Self::Directory,
             "combo" => Self::Combo,
             _ => Self::default(),
@@ -486,6 +492,16 @@ pub fn builtin_image_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// 内置 HTML 素材目录：~/.config/liquidio/wallpapers/html/
+///
+/// 与 svgs/images 不同，这里**含子目录**（three/ 等脚本资源）：
+/// HTML 用相对路径 import 它们，故播种必须递归，否则页面加载即失败。
+pub fn builtin_html_dir() -> Result<PathBuf> {
+    let dir = wallpapers_dir()?.join("html");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
 /// 把包内自带的壁纸播种到配置目录（幂等，**缺什么补什么**）。
 ///
 /// 规则：
@@ -502,9 +518,10 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
         return 0;
     }
     // (包内子目录名, 配置域目标目录)
-    let targets: [(&str, fn() -> Result<PathBuf>); 2] = [
+    let targets: [(&str, fn() -> Result<PathBuf>); 3] = [
         ("svgs", builtin_svg_dir),
         ("images", builtin_image_dir),
+        ("html", builtin_html_dir),
     ];
 
     let mut n = 0usize;
@@ -515,14 +532,20 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
         }
         let Ok(dst) = dest_fn() else { continue };
 
-        // 目标目录已有素材 → 认为用户已自备，整目录跳过
+        // 目标目录已有素材 → 认为用户已自备，整目录跳过。
+        // html 档的「素材」判据是 .html（脚本资源不算），否则用户只删了页面、
+        // 留着 three/ 时会被误判为「已自备」而永不补种。
+        let html_mode = sub == "html";
         let has_media = std::fs::read_dir(&dst)
             .map(|entries| {
                 entries.flatten().any(|e| {
                     e.path()
                         .extension()
                         .and_then(|x| x.to_str())
-                        .map(|x| is_media_ext(&x.to_ascii_lowercase()))
+                        .map(|x| {
+                            let x = x.to_ascii_lowercase();
+                            if html_mode { x == "html" } else { is_media_ext(&x) }
+                        })
                         .unwrap_or(false)
                 })
             })
@@ -534,17 +557,46 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
         let Ok(entries) = std::fs::read_dir(&src) else { continue };
         for entry in entries.flatten() {
             let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
             let Some(name) = p.file_name() else { continue };
             let out = dst.join(name);
             if out.exists() {
                 continue; // 绝不覆盖
             }
+            if p.is_dir() {
+                // html 档带脚本资源子目录（three/），必须整树复制 ——
+                // 页面用相对路径 import 它们，缺了就白屏。
+                if html_mode {
+                    n += copy_tree_counted(&p, &out);
+                }
+                continue;
+            }
+            if !p.is_file() {
+                continue;
+            }
             if std::fs::copy(&p, &out).is_ok() {
                 n += 1;
             }
+        }
+    }
+    n
+}
+
+/// 递归复制目录，返回复制成功的**文件**数（目录不计数）。
+/// 用于内置 HTML 的脚本资源（three/ 等）：页面按相对路径 import，必须整树到位。
+fn copy_tree_counted(src: &std::path::Path, dst: &std::path::Path) -> usize {
+    if std::fs::create_dir_all(dst).is_err() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(src) else { return 0 };
+    let mut n = 0usize;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Some(name) = p.file_name() else { continue };
+        let out = dst.join(name);
+        if p.is_dir() {
+            n += copy_tree_counted(&p, &out);
+        } else if p.is_file() && !out.exists() && std::fs::copy(&p, &out).is_ok() {
+            n += 1;
         }
     }
     n
@@ -997,6 +1049,7 @@ pub(crate) mod tests {
             (WallpaperSource::Off, "\"off\""),
             (WallpaperSource::BuiltinSvg, "\"builtinSvg\""),
             (WallpaperSource::BuiltinImage, "\"builtinImage\""),
+            (WallpaperSource::BuiltinHtml, "\"builtinHtml\""),
             (WallpaperSource::Directory, "\"directory\""),
             (WallpaperSource::Combo, "\"combo\""),
         ] {
@@ -1123,6 +1176,53 @@ pub(crate) mod tests {
             std::fs::write(b.join("images").join(n), n.as_bytes()).unwrap();
         }
         b
+    }
+
+    /// HTML 档必须**递归**播种：页面用相对路径 import three/ 里的模块，
+    /// 只复制一层 .html 会让页面加载即失败（白屏且无报错，极难归因）。
+    #[test]
+    fn seeds_html_with_script_subdirs() {
+        with_isolated_config("seed-html", |tmp| {
+            let b = tmp.join("bundle");
+            std::fs::create_dir_all(b.join("html/three/addons/controls")).unwrap();
+            std::fs::write(b.join("html/a.html"), b"<html>").unwrap();
+            std::fs::write(b.join("html/three/three.module.min.js"), b"//m").unwrap();
+            std::fs::write(b.join("html/three/addons/controls/OrbitControls.js"), b"//o").unwrap();
+
+            let n = seed_bundled_wallpapers(&b);
+            assert_eq!(n, 3, "1 个页面 + 2 个脚本，目录不计数");
+
+            let h = builtin_html_dir().unwrap();
+            assert!(h.join("a.html").is_file());
+            assert!(h.join("three/three.module.min.js").is_file(), "子目录必须递归复制");
+            assert!(h.join("three/addons/controls/OrbitControls.js").is_file(), "多层子目录同样");
+
+            // 幂等
+            assert_eq!(seed_bundled_wallpapers(&b), 0);
+        });
+    }
+
+    /// html 档的「已自备」判据只看 .html：用户删光页面、只剩 three/ 时
+    /// 必须仍能补种，否则永远修不回来。
+    #[test]
+    fn html_seed_not_blocked_by_leftover_scripts() {
+        with_isolated_config("seed-html-leftover", |tmp| {
+            let b = tmp.join("bundle");
+            std::fs::create_dir_all(b.join("html/three")).unwrap();
+            std::fs::write(b.join("html/a.html"), b"<html>").unwrap();
+            std::fs::write(b.join("html/three/m.js"), b"//m").unwrap();
+
+            // 预置：配置域只有脚本、没有页面
+            let h = builtin_html_dir().unwrap();
+            std::fs::create_dir_all(h.join("three")).unwrap();
+            std::fs::write(h.join("three/m.js"), b"//old").unwrap();
+
+            let n = seed_bundled_wallpapers(&b);
+            assert!(n >= 1, "只剩脚本时仍应补种页面，实际 n={n}");
+            assert!(h.join("a.html").is_file());
+            // 既有脚本绝不覆盖
+            assert_eq!(std::fs::read(h.join("three/m.js")).unwrap(), b"//old");
+        });
     }
 
     /// 核心诉求：配置目录还空着 → 自动把内置素材放进去。
