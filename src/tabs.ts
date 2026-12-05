@@ -421,14 +421,29 @@ export class TabManager {
    * 切分指定 tab 中的某个 pane（交互切分与会话恢复共用）。
    * 超出最大层级返回 null；ratio 供会话恢复还原分割比例。
    * overrideCwd 仅会话恢复时传入：用快照中保存的 cwd 替代实时 resolveLocalCwd。
+   * overrideConnId 仅会话恢复时传入：新 pane 直接以此连接出生，而不是继承 target 的。
+   *
+   * 为什么需要 overrideConnId：交互切分继承源 pane 的连接（同一会话再多开一个 shell），
+   * 这是对的；但会话恢复时各分屏的快照连接可能互不相同，若先继承再事后 switchConnection，
+   * 就等于「先真的建一个源连接的 shell，再把它拆掉」——白占远端进程与 MaxSessions 名额，
+   * 且切换瞬间旧 channel 的残余输出会落到 term.reset() 之后，屏上留下不属于该终端的远程内容。
+   * 传 undefined 时行为与改动前完全一致。
    */
-  async splitPane(tab: Tab, target: Pane, dir: "row" | "col", ratio?: number, overrideCwd?: string | null): Promise<Pane | null> {
+  async splitPane(
+    tab: Tab,
+    target: Pane,
+    dir: "row" | "col",
+    ratio?: number,
+    overrideCwd?: string | null,
+    overrideConnId?: string,
+  ): Promise<Pane | null> {
     if (tab.layout.depthOf(target) > TabManager.MAX_SPLIT_DEPTH) return null;
     // 分屏继承被切分终端的实时 cwd（本地终端）：resolveLocalCwd 对远程/取不到返回 null，
     // 后端据此回退 home（见 local::open）。会话恢复时用快照保存的 cwd 覆盖。
     const initialCwd = overrideCwd ?? await target.resolveLocalCwd();
-    // 复用被切分 pane 的连接（可能已就地切换过，未必等于 tab.connId）
-    const pane = new Pane(crypto.randomUUID(), target.connId, initialCwd);
+    // 默认复用被切分 pane 的连接（可能已就地切换过，未必等于 tab.connId）；
+    // 会话恢复可指定 overrideConnId 让新 pane 出生即挂在正确的连接上。
+    const pane = new Pane(crypto.randomUUID(), overrideConnId ?? target.connId, initialCwd);
     this.onPaneCreated?.(pane, tab);
     tab.layout.split(target, dir, pane, ratio);
     tab.activePaneId = pane.id;
