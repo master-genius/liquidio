@@ -256,14 +256,14 @@ body {
      滑动几乎无感；现在直接用 0~1 全量程。 */
   background-color: color-mix(
     in srgb,
-    var(--term-bg) calc(var(--glass-alpha, 0.55) * 100%),
+    var(--term-bg) calc(var(--glass-alpha, 0.5) * 100%),
     transparent
   );
   /* 模糊半径独立设置（glassBlur，0~120px）：只作用于终端玻璃，
      不碰面板的 --mat-backdrop，因此改这里不会影响菜单/弹窗/侧栏。
      saturate 保持与面板一致的 1.9，让透上来的壁纸色彩更鲜。 */
-  backdrop-filter: blur(var(--glass-blur, 25px)) saturate(1.9);
-  -webkit-backdrop-filter: blur(var(--glass-blur, 25px)) saturate(1.9);
+  backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.9);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.9);
   /* 刻意**不画任何 inset 边缘光路**：与弹出面板保持同一取向 —— 平玻璃板，
      不做弧面屏/倒角（那套 4+3 层斜向 inset 会在边缘造出 7px 渐变带）。
      终端玻璃是全屏面积，边缘渐变尤其显眼，故一并去掉。
@@ -729,9 +729,13 @@ body {
 /* 分割线：加粗便于抓取，悬停按方向提示左右/上下拖拽光标 */
 
 .split-divider {
-  flex: 0 0 5.4px;
-  background: rgba(66, 66, 66, calc(var(--bg-alpha) - 0.15));
-  border-radius: 4px;
+  /* 用户要求：比原来更细、更透。
+     5.4px → 4.4px（净减 1px；命中区由 ::before 的 inset:-4px 保证，不因变细而难点中）。
+     透明度从 calc(--bg-alpha - 0.15) 再降一档到 -0.28，
+     并用 max() 兜底：opacity 调低到 0.3 时原本会算成 0.15，仍是可见的灰块。 */
+  flex: 0 0 4.4px;
+  background: rgba(66, 66, 66, max(0.06, calc(var(--bg-alpha) - 0.28)));
+  border-radius: 3px;
   transition: background 0.15s;
   position: relative;
 }
@@ -755,7 +759,8 @@ body {
 
 .split-divider:hover,
 .split-divider:active {
-  background: rgba(66, 66, 66, calc(var(--bg-alpha) - 0.05));
+  /* 悬停只比静息态稍亮一档，保持「淡出视线」的观感 */
+  background: rgba(66, 66, 66, max(0.12, calc(var(--bg-alpha) - 0.18)));
 }
 
 /* 对齐吸附提示线：拖分割线接近另一条同向分割线时显示 1px accent 线 */
@@ -794,7 +799,7 @@ body {
 }
 @keyframes snap-divider-flash {
   0%, 100% {
-    background: rgba(66, 66, 66, calc(var(--bg-alpha) - 0.15));
+    background: rgba(66, 66, 66, max(0.06, calc(var(--bg-alpha) - 0.28)));
     box-shadow: none;
   }
   50% {

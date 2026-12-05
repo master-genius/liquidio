@@ -79,8 +79,8 @@ function applySettings() {
     interval: s.wallpaperInterval ?? 10,
     dim: s.wallpaperDim ?? 0.35,
     titlebarAlpha: s.titlebarAlpha ?? 0.05,
-    glassAlpha: s.glassAlpha ?? 0.55,
-    glassBlur: s.glassBlur ?? 25,
+    glassAlpha: s.glassAlpha ?? 0.5,
+    glassBlur: s.glassBlur ?? 0,
   });
 }
 
