@@ -173,6 +173,82 @@ export function confirmDialog(title: string, message: string): Promise<boolean> 
   });
 }
 
+/**
+ * 文本输入对话框。返回输入值，取消返回 null。
+ *
+ * ## 为什么不用 `window.prompt`
+ *
+ * 实测（P62）：`prompt`/`confirm` 在 WebKitGTK 下**是真实模态对话框**，
+ * 会**阻塞主线程**直到用户操作 —— 模态期间整个终端停止重绘、不响应输入。
+ *
+ * 更关键的是观感：`wry` 与 `tauri-runtime-wry` 都**不接管** `script-dialog`
+ * 信号（已 grep 确认），所以走 WebKitGTK 默认实现 = **原生 GTK 对话框**。
+ * 它跟随系统 GTK 主题而非应用的 43 套主题与液态玻璃材质，窗口装饰也自成一套
+ * （应用是无边框自定义标题栏）。本项目**从未使用过原生对话框**。
+ *
+ * 因此这里与 `confirmDialog` 同族：自建 DOM 模态，走 `--mat-*` 令牌。
+ */
+export function promptDialog(
+  title: string,
+  initial = "",
+  confirmLabel = "确定",
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal small confirm">
+        <h3></h3>
+        <input class="prompt-input" type="text" spellcheck="false" autocomplete="off" />
+        <div class="modal-actions center">
+          <button class="btn primary" data-act="ok"></button>
+          <button class="btn" data-act="cancel">取消</button>
+        </div>
+      </div>`;
+    overlay.querySelector("h3")!.textContent = title;
+    const input = overlay.querySelector(".prompt-input") as HTMLInputElement;
+    input.value = initial;
+    (overlay.querySelector('[data-act="ok"]') as HTMLElement).textContent = confirmLabel;
+
+    let settled = false;
+    const done = (v: string | null) => {
+      if (settled) return;
+      settled = true;
+      overlay.remove();
+      resolve(v);
+    };
+    const commit = () => {
+      const v = input.value.trim();
+      // 空输入等同取消：调用方无需再判空（后端仍会校验）
+      done(v ? v : null);
+    };
+
+    overlay.querySelector('[data-act="ok"]')!.addEventListener("click", commit);
+    overlay.querySelector('[data-act="cancel"]')!.addEventListener("click", () => done(null));
+    overlay.addEventListener("mousedown", (e) => {
+      if (e.target === overlay) done(null);
+    });
+    // Enter 提交、Esc 取消 —— 与用户对输入框的预期一致
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        done(null);
+      }
+    });
+
+    document.body.appendChild(overlay);
+    input.focus();
+    // 选中不含扩展名的主名（重命名时常只改主名）；无扩展名则全选
+    const dot = initial.lastIndexOf(".");
+    if (dot > 0) input.setSelectionRange(0, dot);
+    else input.select();
+  });
+}
+
+
 /** 同名文件覆盖确认。返回本次选择；带 all 表示对后续同名文件沿用该选择。 */
 export type OverwriteChoice = "overwrite" | "skip";
 export interface OverwriteDecision {

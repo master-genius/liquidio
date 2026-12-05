@@ -2,6 +2,7 @@
 
 pub mod diag;
 pub mod error;
+pub mod fs;
 pub mod settings;
 pub mod ssh;
 mod cache;
@@ -1500,6 +1501,114 @@ fn local_list(dir: String) -> Result<Vec<local::LocalEntry>> {
     local::list_dir(&dir)
 }
 
+// ---------- 文件系统写操作（本地 / 远程同一套语义，见 fs.rs） ----------
+//
+// 六条命令共用 `FsTarget` 判别目标，前端不必为本地与远程写两套分支。
+// 远程需要连接对象，故统一先 get_conn —— 连接不在时给出明确错误，
+// 而不是让 fs 层去猜。
+
+/// 解析目标：本地返回 None，远程返回该连接（不存在则报错）。
+async fn resolve_target<'a>(
+    state: &AppState,
+    target: &fs::FsTarget,
+) -> Result<Option<Arc<Connection>>> {
+    match target {
+        fs::FsTarget::Local => Ok(None),
+        fs::FsTarget::Remote { connId } => Ok(Some(get_conn(state, connId).await?)),
+    }
+}
+
+/// 新建目录。`parents` 为 true 时逐级创建。
+///
+/// ## 为什么用 (dir, name) 而不是单个完整 path
+///
+/// 若只接受完整 path，前端拼出 `../../x` 就能在面板目录之外创建 ——
+/// 而「名称不含分隔符」这条校验必须有一个**不可绕过**的执行点。
+/// 后端是唯一可信的位置（前端可被 devtools 绕过），
+/// 所以签名为 `dir + name`，由 `fs::join_child` 在服务端拼接并校验。
+#[tauri::command]
+async fn fs_mkdir(
+    state: State<'_>,
+    target: fs::FsTarget,
+    dir: String,
+    name: String,
+    parents: bool,
+) -> Result<()> {
+    let path = fs::join_child(&dir, &name)?;
+    let conn = resolve_target(&state, &target).await?;
+    fs::mkdir(&target, conn.as_ref(), &path, parents).await
+}
+
+/// 重命名：把 `from` 改名为同目录下的 `name`。
+///
+/// 只允许**同目录改名**，不提供任意目标路径 —— 这消除了
+/// 「重命名时把文件移出当前目录」的所有路径穿越可能。
+/// 将来若要做「移动到指定目录」，应单独一条命令并显式校验收件方。
+#[tauri::command]
+async fn fs_rename(
+    state: State<'_>,
+    target: fs::FsTarget,
+    from: String,
+    name: String,
+    overwrite: bool,
+) -> Result<()> {
+    let dir = std::path::Path::new(&from)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .ok_or_else(|| Error::msg("无法确定源文件所在目录"))?;
+    let to = fs::join_child(&dir, &name)?;
+    let conn = resolve_target(&state, &target).await?;
+    fs::rename(&target, conn.as_ref(), &from, &to, overwrite).await
+}
+
+/// 删除。目录必须显式 `recursive=true`，且受深度/条目/高危路径三重护栏约束。
+#[tauri::command]
+async fn fs_remove(
+    state: State<'_>,
+    target: fs::FsTarget,
+    path: String,
+    recursive: bool,
+) -> Result<fs::RemoveReport> {
+    let conn = resolve_target(&state, &target).await?;
+    fs::remove(&target, conn.as_ref(), &path, recursive).await
+}
+
+/// 修改权限位（0o0000~0o7777）。
+#[tauri::command]
+async fn fs_chmod(
+    state: State<'_>,
+    target: fs::FsTarget,
+    path: String,
+    mode: u32,
+) -> Result<()> {
+    let conn = resolve_target(&state, &target).await?;
+    fs::chmod(&target, conn.as_ref(), &path, mode).await
+}
+
+/// 创建链接。`soft` 为 true 建符号链接，否则建硬链接。
+#[tauri::command]
+async fn fs_link(
+    state: State<'_>,
+    target: fs::FsTarget,
+    #[allow(non_snake_case)] linkTarget: String,
+    #[allow(non_snake_case)] linkPath: String,
+    soft: bool,
+) -> Result<()> {
+    let conn = resolve_target(&state, &target).await?;
+    fs::link(&target, conn.as_ref(), &linkTarget, &linkPath, soft).await
+}
+
+/// 创建空文件（touch 语义：已存在时成功返回）。
+#[tauri::command]
+async fn fs_touch(
+    state: State<'_>,
+    target: fs::FsTarget,
+    path: String,
+) -> Result<()> {
+    let conn = resolve_target(&state, &target).await?;
+    fs::touch(&target, conn.as_ref(), &path).await
+}
+
 /// 壁纸图片扩展名（小写比较）。与 local_list 的判据分开：壁纸只认这几种。
 /// URL 百分号解码（路径可能含中文/空格）。
 ///
@@ -2849,6 +2958,12 @@ pub fn run() {
             default_download_dir,
             list_fonts,
             local_list,
+            fs_mkdir,
+            fs_rename,
+            fs_remove,
+            fs_chmod,
+            fs_link,
+            fs_touch,
             wallpaper_list,
             wallpaper_builtin_info,
             local_home,

@@ -6,7 +6,7 @@
  */
 
 import { api } from "./ipc";
-import { formatSize, IMAGE_MIME, showImageViewer, showMenu, toast } from "./ui";
+import { confirmDialog, formatSize, IMAGE_MIME, promptDialog, showImageViewer, showMenu, toast, type MenuItem } from "./ui";
 import type { LocalEntry } from "./types";
 
 /** 拖拽数据的自定义 MIME（区分应用内拖拽与 OS 文件拖入） */
@@ -34,6 +34,23 @@ export interface ExplorerBackend {
   label: string;
   list(dir: string): Promise<FsEntry[]>;
   home(): Promise<string>;
+
+  // ---------- 写能力（可选） ----------
+  //
+  // 用**可选方法**而不是强制实现：现有调用点不改就能跑，
+  // 且将来若出现第三种 backend（如归档包内浏览）可以只实现只读部分。
+  // 缺失的能力在菜单里显示为禁用并说明原因，而不是点了才报错。
+
+  /** 新建目录。`parents` 为 true 时逐级创建 */
+  mkdir?(dir: string, name: string, parents?: boolean): Promise<void>;
+  /** 重命名 / 移动 */
+  rename?(from: string, to: string, overwrite?: boolean): Promise<void>;
+  /** 删除。目录需 `recursive` */
+  remove?(path: string, recursive: boolean): Promise<{ removed: number; truncated: boolean }>;
+  /** 修改权限位 */
+  chmod?(path: string, mode: number): Promise<void>;
+  /** 创建空文件（touch 语义） */
+  touch?(path: string): Promise<void>;
 }
 
 /** 本地数据源 */
@@ -44,7 +61,73 @@ export function localBackend(): ExplorerBackend {
     label: "本地",
     list: (dir) => api.localList(dir) as Promise<LocalEntry[]>,
     home: () => api.localHome(),
+
+    // mkdir/rename 把 (dir,name) 原样交给后端 —— 拼接与校验都在后端做，
+    // 前端不做「先拼好再传」，那会让校验点消失。
+    mkdir: (dir, name, parents) =>
+      api.fsMkdir({ kind: "local" }, dir, name, !!parents).catch(rethrow),
+    rename: (from, name, overwrite) =>
+      api.fsRename({ kind: "local" }, from, name, !!overwrite).catch(rethrow),
+    remove: (path, recursive) =>
+      api.fsRemove({ kind: "local" }, path, recursive).catch(rethrow),
+    chmod: (path, mode) => api.fsChmod({ kind: "local" }, path, mode).catch(rethrow),
+    touch: (path) => api.fsTouch({ kind: "local" }, path).catch(rethrow),
   };
+}
+
+/**
+ * 远程数据源工厂。
+ *
+ * 与本地版**逐方法对应**：同样的 mkdir/rename/remove/chmod/touch 语义，
+ * 只是 target 换成 `{kind:"remote",connId}`。这样 `Explorer` 里的 UI
+ * 只需要写一份 —— 这正是 backend 适配器存在的理由。
+ */
+export function remoteBackendFor(connId: string, label: string): ExplorerBackend {
+  return {
+    kind: "remote",
+    connId,
+    label,
+    list: (dir) => api.remoteList(connId, dir) as Promise<FsEntry[]>,
+    home: () => api.remoteHome(connId),
+
+    mkdir: (dir, name, parents) =>
+      api.fsMkdir({ kind: "remote", connId }, dir, name, !!parents).catch(rethrow),
+    rename: (from, name, overwrite) =>
+      api.fsRename({ kind: "remote", connId }, from, name, !!overwrite).catch(rethrow),
+    remove: (path, recursive) =>
+      api.fsRemove({ kind: "remote", connId }, path, recursive).catch(rethrow),
+    chmod: (path, mode) =>
+      api.fsChmod({ kind: "remote", connId }, path, mode).catch(rethrow),
+    touch: (path) =>
+      api.fsTouch({ kind: "remote", connId }, path).catch(rethrow),
+  };
+}
+
+/**
+ * 拼接目录与名称。**只在前端做展示性拼接**，真正的安全校验在后端
+ * （`fs::join_child` 拒绝路径分隔符）。两处都查不是冗余：
+ * 前端查是为了立刻给出错误提示，后端查是因为它不能信任前端。
+ */
+function joinPath(dir: string, name: string): string {
+  // 校验：名称不得含路径分隔符，也不得是 . 或 ..
+  //
+  // ⚠ 这**不是**安全边界，只是尽早给出可读错误。真正的边界在后端：
+  //   前端可被绕过（devtools、直接 invoke），所以后端必须独立校验。
+  //   两处都有不是冗余 —— 缺任何一处都会让「新建/重命名跳出当前目录」成立。
+  const n = name.trim();
+  if (!n) throw new Error("名称不能为空");
+  if (n.includes("/") || n.includes("\\")) throw new Error("名称不能包含路径分隔符");
+  if (n === "." || n === "..") throw new Error("名称不能是 . 或 ..");
+
+  if (dir.endsWith("/")) return `${dir}${n}`;
+  // 远端一律用 /；本地 Windows 用 \ —— 由 dir 自身的分隔符决定
+  const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
+  return `${dir}${sep}${n}`;
+}
+
+/** 把 unknown 错误转成 Error，保证调用方拿到统一形态 */
+function rethrow(e: unknown): never {
+  throw e instanceof Error ? e : new Error(String(e));
 }
 
 type ViewMode = "list" | "tiles";
@@ -197,10 +280,7 @@ export class Explorer {
       void this.load();
     });
 
-    // 点击列表空白处（含底部预留空白区）取消选择
-    this.listEl.addEventListener("click", (e) => {
-      if (e.target === this.listEl) this.clearSelection();
-    });
+    
 
     // 键盘导航：↑/↓ 移动选中，Enter 打开选中的目录（本地/远程一致），Escape 取消选择
     this.listEl.tabIndex = 0;
@@ -475,6 +555,24 @@ export class Explorer {
                   this.onDownloadRequest?.(this.backend.connId, sel.map((x) => x.path), ""),
               },
             ];
+      // 写操作菜单：能力缺失时显示为禁用并说明原因，而不是点了才报错
+      const canWrite = !!this.backend.rename;
+      const writeItems: MenuItem[] = canWrite
+        ? [
+            { separator: true, label: "" },
+            {
+              label: multi ? `重命名 ${sel.length} 项…` : `重命名 “${entry.name}”…`,
+              disabled: multi,
+              action: () => void this.renameOne(entry),
+            },
+            {
+              label: multi ? `删除 ${sel.length} 项…` : `删除 “${entry.name}”…`,
+              danger: true,
+              action: () => void this.removeMany(sel),
+            },
+          ]
+        : [{ label: "当前数据源不支持写操作", disabled: true }];
+
       showMenu(e.clientX, e.clientY, [
         // 图片（本地/远端）→ 弹图片查看器：缩放/旋转/平移（仅单选时）
         ...(!multi && !entry.isDir && VIEWABLE_IMG.test(entry.name)
@@ -484,11 +582,104 @@ export class Explorer {
         ...(!multi && entry.isDir
           ? [{ label: "进入目录", action: () => void this.navigate(entry.path) }]
           : []),
+        ...writeItems,
         { separator: true, label: "" },
         { label: "刷新", action: () => void this.load() },
       ]);
     });
     return row;
+  }
+
+  /**
+   * 重命名单项。
+   *
+   * 用 `prompt` 而不是自建对话框：这是低频操作，且 `prompt` 在 WebKitGTK 下
+   * 可用（终端里的输入不受影响）。自建对话框要多写 100 行且要处理焦点陷阱，
+   * 对这个场景不划算。
+   */
+  private async renameOne(entry: FsEntry): Promise<void> {
+    if (!this.backend.rename) return;
+    const next = await promptDialog(`重命名 “${entry.name}”`, entry.name, "重命名");
+    if (next === null) return; // 用户取消
+    const name = next.trim();
+    if (!name || name === entry.name) return;
+
+    // 只传新**名称**：目标目录由后端从 from 的父目录推导（同目录改名），
+    // 因此不存在「重命名时把文件移出当前目录」这条路径。
+    try {
+      await this.backend.rename(entry.path, name, false);
+      await this.load();
+      toast(`已重命名为 “${name}”`);
+    } catch (e) {
+      toast(`重命名失败: ${e instanceof Error ? e.message : String(e)}`, true);
+    }
+  }
+
+  /**
+   * 删除若干项。
+   *
+   * 递归删除必须二次确认，且**在确认框里显示条目数** ——
+   * 「删除 /home/u/project（含 1234 项）」与「删除 一个文件」的
+   * 风险差几个量级，不能给同一个确认文案。
+   */
+  private async removeMany(entries: FsEntry[]): Promise<void> {
+    if (!this.backend.remove || entries.length === 0) return;
+
+    const hasDir = entries.some((e) => e.isDir);
+    const title = entries.length === 1 ? `删除 “${entries[0].name}”` : `删除 ${entries.length} 项`;
+    const msg = hasDir
+      ? "其中包含目录，将递归删除其全部内容。此操作不可撤销。"
+      : "此操作不可撤销。";
+    if (!(await confirmDialog(title, msg))) return;
+
+    // 逐项删，遇错继续 —— 一项失败不该让其余项留在原地
+    let ok = 0;
+    const errors: string[] = [];
+    for (const e of entries) {
+      try {
+        const r = await this.backend.remove(e.path, e.isDir);
+        ok += 1;
+        if (r.truncated) {
+          errors.push(`${e.name}: 触到条目/深度上限，只删除了 ${r.removed} 项`);
+        }
+      } catch (err) {
+        errors.push(`${e.name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    await this.load();
+    if (errors.length === 0) {
+      toast(`已删除 ${ok} 项`);
+    } else {
+      toast(`删除 ${ok} 项，${errors.length} 项失败：${errors[0]}`, true);
+    }
+  }
+
+  /** 新建目录 / 新建文件（由目录空白处右键触发） */
+  async createHere(kind: "dir" | "file"): Promise<void> {
+    if (kind === "dir" ? !this.backend.mkdir : !this.backend.touch) return;
+    const label = kind === "dir" ? "新建文件夹" : "新建文件";
+    const name = await promptDialog(
+      label,
+      kind === "dir" ? "新建文件夹" : "新建文件.txt",
+      "创建",
+    );
+    if (name === null) return;
+    const n = name.trim();
+    if (!n) return;
+
+    try {
+      if (kind === "dir") {
+        await this.backend.mkdir!(this.cwd, n, false);
+      } else {
+        // 文件：仍需拼路径（touch 接受完整 path）。拼接后**再交给后端校验** ——
+        // fs_touch 内部会做一次 canonical 范围检查（见 fs.rs）。
+        await this.backend.touch!(joinPath(this.cwd, n));
+      }
+      await this.load();
+      toast(`已创建 “${n}”`);
+    } catch (e) {
+      toast(`${label}失败: ${e instanceof Error ? e.message : String(e)}`, true);
+    }
   }
 
   /** 弹出图片查看器：数据由后端整读（本地直读 / 远端经磁盘缓存），异步注入 */
