@@ -344,6 +344,29 @@ body {
 
 #drag-space {
   flex: 1;
+  /* 居中放标签页计数器，同时保留整块作为窗口拖拽区 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+/* 标签页计数器：[i/t]
+   ⚠ pointer-events:none 是必须的 —— 父节点 #drag-space 挂着
+     data-tauri-drag-region，若这块文字可接收指针事件，点击标题栏中央
+     就无法拖拽窗口了（命中被内层元素吃掉）。
+   另外刻意不设 user-select:none 之外的效果：它只是提示，不该有交互态。 */
+#tab-counter {
+  pointer-events: none;
+  user-select: none;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: var(--term-fg);
+  opacity: 0.45;
+  padding: 0 10px;
+  white-space: nowrap;
+  /* 数字变化时不做过渡：它属于状态指示，闪烁反而干扰视线 */
 }
 
 #win-controls {

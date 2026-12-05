@@ -81,6 +81,13 @@ export class TabManager {
   /** 分屏关闭后焦点程序性转移给新活动 pane（无 mousedown，onFocus 不会触发）→ main.ts 同步标签标题 */
   onActivePaneChange: ((tab: Tab, pane: Pane) => void) | null = null;
   onLayoutChange: (() => void) | null = null;
+  /**
+   * 标签页集合或活动标签变化（供顶栏计数器刷新）。
+   *
+   * 与 `onLayoutChange` 分开：那个表示「布局/结构变了」（面板同步 + 会话快照），
+   * 语义比「当前是第几个 tab」更重。混用会让计数器在拖分割线时也被刷新。
+   */
+  onTabsChanged: (() => void) | null = null;
 
   constructor(tabBar: HTMLElement, content: HTMLElement) {
     this.tabBar = tabBar;
@@ -303,6 +310,9 @@ export class TabManager {
         if (this.active) this.activate(this.active.id);
         else this.onLayoutChange?.();
       }
+      // 标签集合已变（数量减少），计数器必须刷新 ——
+      // 这条路径不经过 activate（activeTabId 不是它时），漏了就会显示旧总数
+      this.onTabsChanged?.();
       this.gcConnections([connId]);
       throw err;
     }
@@ -339,15 +349,22 @@ export class TabManager {
       this.relabelAll();
     });
     this.onLayoutChange?.();
+    this.onTabsChanged?.();
   }
 
   /** 会话恢复完成后，按各标签页保存的 order 归位（后台并行连接会打乱到达顺序） */
   reorderRestored(): void {
+    // order 全为 undefined 时无需排序（本来就没有顺序信息，保持原序）
     if (this.tabs.every((t) => t.order === undefined)) return;
-    this.tabs.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+    this.tabs.sort(
+      (a, b) =>
+        (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER),
+    );
     const addBtn = this.tabBar.querySelector(".tab-add");
     for (const t of this.tabs) this.tabBar.insertBefore(t.el, addBtn);
     for (const t of this.tabs) t.order = undefined; // 归位后清除，避免影响后续
+    // 会话恢复后顺序才最终确定，计数器必须在这之后刷新一次
+    this.onTabsChanged?.();
   }
 
   /** 拖拽换位：把 srcId 标签移到 targetId 左侧或右侧，DOM 与数组同步，并触发会话快照 */
@@ -368,8 +385,11 @@ export class TabManager {
     const addBtn = this.tabBar.querySelector(".tab-add");
     for (const t of this.tabs) this.tabBar.insertBefore(t.el, addBtn);
     this.onLayoutChange?.(); // 触发会话快照
+    // 顺序变了 ⇒ 活动 tab 的序号也变了（1/3 → 2/3），计数器必须跟随
+    this.onTabsChanged?.();
   }
 
+  
   /** 相对当前标签页切换（delta=+1 下一个 / -1 上一个，循环） */
   switchTabBy(delta: number): void {
     if (this.tabs.length < 2) return;
@@ -543,6 +563,8 @@ export class TabManager {
       // 关闭非活动标签（标签头右键）不走 activate，也要触发会话快照，否则
       // session.json 残留已关闭的标签，下次启动被错误恢复
       this.onLayoutChange?.();
+      // 同理，计数器也要刷新：总数变了，但活动序号没变
+      this.onTabsChanged?.();
     }
   }
 
