@@ -114,18 +114,14 @@ async function loadImage(path: string): Promise<string> {
   return url;
 }
 
-/** 构建（或复用）DOM 结构。只在首次调用时创建。 */
+/** 构建（或复用）DOM 结构。只在首次调用时创建。
+ *
+ * ⚠ 本函数**不设置 data-wallpaper 属性** —— 模式（"1"/"html"）由调用方决定。
+ *   曾在这里无条件写 "1"，把 HTML 分支先设的 "html" 覆写掉：CSS 按图片档
+ *   隐藏磨砂、保留玻璃模糊，而图片层是空的 ⇒ 玻璃采样空白、整窗全透明。
+ *   职责分离：ensureDom 只管 DOM 存在，模式标记归调用方（且在它之后设）。 */
 function ensureDom(): void {
-  if (layer) {
-    // ⚠ 复用分支也必须把「壁纸已启用」标记补回去。
-    //   这个属性由 teardown() 在关闭时移除，若只在创建路径里设置，
-    //   那么「启用 → 关闭 → 再启用」后它会永久缺失：
-    //   #app 仍走 background:var(--bg-rgba)、磨砂层不被隐藏、玻璃层拿不到
-    //   壁纸模式的定位 —— 表现就是「壁纸图在，但整窗不是玻璃、还盖着磨砂噪点」。
-    //   DOM 是复用的，状态标记不能跟着创建路径一起被跳过。
-    document.getElementById("app")?.setAttribute("data-wallpaper", "1");
-    return;
-  }
+  if (layer) return;
 
   layer = document.createElement("div");
   layer.id = "wallpaper";
@@ -169,10 +165,6 @@ function ensureDom(): void {
     app.insertBefore(dimLayer, app.firstChild);
     app.insertBefore(layer, dimLayer);
     app.insertBefore(glassLayer, app.children[2] ?? null);
-    // 标记「壁纸已启用」：CSS 靠这个属性切换到玻璃模式。
-    // ⚠ 不能用 #wallpaper.enabled ~ #app 兄弟选择器 —— 壁纸现在是 #app 的子节点，
-    // 兄弟关系已不存在，那样的规则会静默失效（踩过）。
-    app.dataset.wallpaper = "1";
   } else {
     document.body.appendChild(layer);
     document.body.appendChild(dimLayer);
@@ -473,10 +465,10 @@ function teardown(): void {
   // 但 backdrop-filter 的合成开销是真金白银 —— 关闭壁纸后必须让它退场。
   if (glassLayer) glassLayer.classList.remove("enabled");
   // ⚠ 这一行是「关闭后终端设置与磨砂重新生效」的总开关：
-  //   · #app[data-wallpaper="1"] 的 background:transparent / isolation:auto
+  //   · #app[data-wallpaper] 的 background:transparent / isolation:auto
   //   · 磨砂颗粒层 ::before 的 display:none
-  //   全靠这个属性。只在 ensureDom() 里设、从不清除，会导致「启用过一次壁纸
-  //   就永久透明」，纯色底与磨砂再也回不来。
+  //   全靠这个属性。模式值（"1"/"html"）由各启用分支在 ensureDom 之后设置，
+  //   此处统一清除；漏清会导致「启用过一次壁纸就永久透明」，纯色底与磨砂回不来。
   document.getElementById("app")?.removeAttribute("data-wallpaper");
 }
 
@@ -563,21 +555,26 @@ export async function applyWallpaper(opts: {
   // 页面自己是完整渲染上下文（WebGL/着色器），与图片档是两套渲染路径。
   if (source === "builtinHtml") {
     paths = files;
-    showHtml(files, opts.html ?? "");
-    // 与图片档共用同一个属性，只是取值不同（"html" vs "1"）：
-    // 该属性回答的唯一问题是「#app 要不要让出底色」，值则表明有没有模糊。
-    // 底色两档都由玻璃层以 --glass-alpha 承接（「终端玻璃不透明度」），
-    // HTML 档仅由 CSS 去掉 backdrop-filter —— 调节语义与图片档完全一致。
-    document.getElementById("app")?.setAttribute("data-wallpaper", "html");
-    // 玻璃层必须创建并启用：它是 --glass-alpha 的唯一消费者。
-    // ensureDom 会连带建 img/压暗层，但它们无 .enabled 即 display:none，无开销。
+    // ⚠ 顺序：先 ensureDom（只建 DOM），**再**设模式属性。
+    //   反过来会被 ensureDom 覆写（它曾无条件写 "1"），CSS 按图片档处理：
+    //   磨砂被隐藏、玻璃模糊保留，而图片层是空的 ⇒ 整窗全透明。
     ensureDom();
+    document.getElementById("app")?.setAttribute("data-wallpaper", "html");
+    showHtml(files, opts.html ?? "");
+    // 玻璃层是 --glass-alpha 的唯一消费者，两档都要启用；
+    // HTML 档仅由 CSS 去掉 backdrop-filter，调节语义与图片档一致。
     if (glassLayer) glassLayer.classList.add("enabled");
+    // 压暗层同样作用于 HTML 背景（z-index:1 在 iframe 之上、玻璃之下），
+    // 否则「壁纸压暗」滑杆在本档悬空 —— 与图片档行为不一致。
+    if (dimLayer && opts.dim > 0) dimLayer.classList.add("enabled");
     console.info("[wallpaper] HTML 已启用", files.length, "个页面，选中", opts.html || "(首个)");
     return;
   }
 
   ensureDom();
+  // 模式属性在 ensureDom 之后设（它只管 DOM，不碰模式）——
+  // teardown 会清掉该属性，故每次启用都要补回，不能只在首次创建时设。
+  document.getElementById("app")?.setAttribute("data-wallpaper", "1");
   paths = files;
 
   if (layer) layer.classList.add("enabled");
