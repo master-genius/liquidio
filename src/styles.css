@@ -1732,7 +1732,11 @@ input[type="checkbox"] {
 /* ---------- 设置对话框 ---------- */
 
 .modal.settings {
-  width: 600px;
+  /* 加左侧菜单后内容需要更宽，600 → 860。
+     ⚠ 必须配 max-width：窗口最小宽度是 640（tauri.conf.json minWidth），
+       固定 860 会在窄窗口下溢出、内容被裁。 */
+  width: 860px;
+  max-width: calc(100vw - 48px);
   /* 顶部标题与底部关闭固定，仅中间设置区滚动 */
   display: flex;
   flex-direction: column;
@@ -1746,11 +1750,87 @@ input[type="checkbox"] {
   padding-right: 20px;
 }
 
+/* 左侧菜单 + 右侧内容。菜单固定不滚动，只有内容区滚动。
+   为什么加菜单：7 个 section 纵向排开时，用户要滚很久才能找到「快捷键」之类
+   的目标；分组后每屏只展示一个主题，找东西的路径从「滚动搜索」变成「点一下」。 */
+.modal.settings .settings-layout {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;        /* flex 子项要能收缩，否则内部 overflow 不生效 */
+  overflow: hidden;
+  padding-right: 0;
+}
+
+.modal.settings .settings-nav {
+  flex: 0 0 auto;
+  width: 132px;
+  min-width: 104px;     /* 窄窗口时菜单先收缩，保住内容区宽度 */
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* 上内边距与内容区第一个 h4 的 margin-top 对齐：
+     否则右侧分隔线会比内容「高出一截」，看着像悬空的线。 */
+  padding: 14px 8px 4px 20px;
+  border-right: 1px solid color-mix(in srgb, var(--term-fg) 9%, transparent);
+}
+
+.modal.settings .settings-nav-item {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: color-mix(in srgb, var(--term-fg) 62%, transparent);
+  background: none;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: color 0.14s, background 0.14s;
+}
+
+.modal.settings .settings-nav-item:hover {
+  color: var(--term-fg);
+  background: color-mix(in srgb, var(--term-fg) 6%, transparent);
+}
+
+/* 选中态：左侧一道 accent 竖条 + 略亮的底，不靠加粗（加粗会让文字宽度跳动） */
+.modal.settings .settings-nav-item.active {
+  color: var(--term-fg);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.modal.settings .settings-nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2.5px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
 .modal.settings .settings-body {
   flex: 1 1 auto;
+  min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-right: 20px;
+  padding: 0 20px 0 18px;
+}
+
+/* 分组显示：只有当前 pane 的 section 可见。
+   ⚠ 不能用 display:block 覆盖 —— 上面 .settings-body section 是
+     display:flex + gap，section 内部的字段间距全靠它。
+     这里只切换可见性，布局属性保持原样（用 flex / none 而不是 block）。 */
+.modal.settings .settings-body section {
+  display: none;
+}
+
+.modal.settings .settings-body section.visible {
+  display: flex;
 }
 
 .modal.settings > .modal-actions {
