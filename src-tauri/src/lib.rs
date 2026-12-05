@@ -1493,6 +1493,41 @@ fn local_list(dir: String) -> Result<Vec<local::LocalEntry>> {
 }
 
 /// 壁纸图片扩展名（小写比较）。与 local_list 的判据分开：壁纸只认这几种。
+/// URL 百分号解码（路径可能含中文/空格）。
+///
+/// 非法十六进制（%zz）原样保留；解码结果不是合法 UTF-8 时**整体退回原串**，
+/// 不用 from_utf8_lossy —— 那会把截断的多字节序列（如 "%E4%B8"）悄悄变成
+/// 替换字符 U+FFFD，路径就此损坏且无从察觉。退回原串至少让后续文件查找
+/// 明确失败，而不是去打开一个名字被改写的文件。
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| -> Option<u8> {
+                match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(_) => s.to_string(),
+    }
+}
+
 fn is_wallpaper_file(p: &std::path::Path) -> bool {
     if !p.is_file() {
         return false;
@@ -1585,6 +1620,24 @@ fn wallpaper_list(
         return Ok(Vec::new());
     }
 
+    // HTML 档：只列 .html 页面（脚本资源不是壁纸），一层不递归。
+    if source == WallpaperSource::BuiltinHtml {
+        let dir = settings::builtin_html_dir()?;
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("html")).unwrap_or(false)
+                {
+                    out.push(p.to_string_lossy().into_owned());
+                }
+            }
+        }
+        out.sort();
+        return Ok(out);
+    }
+
     // 组合模式下内置两档的开关缺省为 true：前端漏传时按「全都要」处理，
     // 总比静默变成空列表好（空列表 = 壁纸直接消失，用户看不出原因）。
     let want_svg = combo_svg.unwrap_or(true);
@@ -1610,8 +1663,8 @@ fn wallpaper_list(
     let mut targets: Vec<(std::path::PathBuf, bool)> = Vec::new();
     // 单档来源不看组合开关；组合模式才由两个复选框决定内置档的取舍。
     let (want_builtin_svg, want_builtin_image) = match source {
-        // Off 已在函数开头短路返回，这里给 (false, false) 只为让 match 穷举成立
-        WallpaperSource::Off => (false, false),
+        // Off / BuiltinHtml 已在函数开头短路返回，这里给 (false,false) 只为让 match 穷举成立
+        WallpaperSource::Off | WallpaperSource::BuiltinHtml => (false, false),
         WallpaperSource::BuiltinSvg => (true, false),
         WallpaperSource::BuiltinImage => (false, true),
         WallpaperSource::Directory => (false, false),
@@ -1693,6 +1746,42 @@ fn wallpaper_builtin_info() -> Result<BuiltinMediaInfo> {
 /// 「本层有图就不扫子目录」这类规则只有真实文件系统才能验准。
 #[cfg(test)]
 mod wallpaper_tests {
+    /// wallpaper:// 的路径穿越防护：规范化后必须仍在 wallpapers/ 内。
+    /// 这是新增的攻击面（协议直接读文件），必须固化 ——
+    /// 一旦失守，../ 就能读到 profiles.json（含 SSH 密码）。
+    #[test]
+    fn protocol_scope_rejects_traversal() {
+        let root = std::env::temp_dir().join("liquidio-proto-scope");
+        let wp = root.join("wallpapers");
+        std::fs::create_dir_all(wp.join("html")).unwrap();
+        std::fs::write(wp.join("html/a.html"), b"<html>").unwrap();
+        // root 下、wallpapers 外的敏感文件
+        std::fs::write(root.join("profiles.json"), b"secret").unwrap();
+
+        let canon_root = wp.canonicalize().unwrap();
+        let check = |rel: &str| -> bool {
+            let t = wp.join(rel);
+            match t.canonicalize() {
+                Ok(c) => c.starts_with(&canon_root),
+                Err(_) => false,
+            }
+        };
+        assert!(check("html/a.html"), "正常相对路径应放行");
+        assert!(!check("../profiles.json"), "../ 穿越必须拒绝");
+        assert!(!check("html/../../profiles.json"), "多层穿越必须拒绝");
+        assert!(!check("no-such.html"), "不存在的文件应拒绝");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// percent_decode：路径含中文/空格时协议要能正确还原；非法序列不得 panic。
+    #[test]
+    fn percent_decode_handles_utf8_and_bad_sequences() {
+        assert_eq!(super::percent_decode("a%20b"), "a b");
+        assert_eq!(super::percent_decode("%E4%B8%AD"), "中");
+        assert_eq!(super::percent_decode("plain"), "plain");
+        assert_eq!(super::percent_decode("%zz"), "%zz", "非法十六进制原样保留");
+        assert_eq!(super::percent_decode("%E4%B8"), "%E4%B8", "截断序列原样保留");
+    }
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -2535,6 +2624,77 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     std::env::set_var("WEBKIT_DISABLE_MEMORY_PRESSURE_MONITOR", "1");
     tauri::Builder::default()
+        // wallpaper:// 协议：把配置域 wallpapers/ 映射为同源资源。
+        //
+        // 为什么必须自定义协议而不是 file://：
+        //   内置 HTML 壁纸用 ES module + importmap 引 three.js，而 WebKitGTK 对
+        //   file:// 下的模块脚本按跨域处理，直接拒载（P43 实测原文：
+        //   "Cross-origin script load denied by Cross-Origin Resource Sharing policy"）。
+        //   同一份文件走 http 则正常（P44 实测 three r181 + OrbitControls 均加载成功），
+        //   证明是协议策略问题，不是路径问题。
+        //
+        // 作用域严格限制在 wallpapers/ 之内：解析后的真实路径必须仍在该目录下，
+        // 否则 ../ 穿越就能读到 profiles.json（含密码）。
+        .register_uri_scheme_protocol("wallpaper", |_ctx, request| {
+            let url = request.uri().to_string();
+            // wallpaper://localhost/<相对路径> 或 wallpaper:///<相对路径>
+            let rel = url
+                .trim_start_matches("wallpaper://")
+                .splitn(2, '/')
+                .nth(1)
+                .unwrap_or("")
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("");
+            let rel = percent_decode(rel);
+            let deny = |msg: &str| {
+                tauri::http::Response::builder()
+                    .status(403)
+                    .body(msg.as_bytes().to_vec())
+                    .unwrap()
+            };
+            let root = match settings::wallpapers_dir() {
+                Ok(d) => d,
+                Err(_) => return deny("no wallpapers dir"),
+            };
+            let target = root.join(&rel);
+            // 规范化后必须仍在 root 内（挡 ../ 穿越与符号链接逃逸）
+            let (Ok(canon_root), Ok(canon_target)) =
+                (root.canonicalize(), target.canonicalize())
+            else {
+                return deny("not found");
+            };
+            if !canon_target.starts_with(&canon_root) {
+                return deny("out of scope");
+            }
+            let Ok(bytes) = std::fs::read(&canon_target) else {
+                return deny("read failed");
+            };
+            let mime = match canon_target
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "html" => "text/html; charset=utf-8",
+                "js" | "mjs" => "text/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "json" => "application/json; charset=utf-8",
+                "svg" => "image/svg+xml",
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "wasm" => "application/wasm",
+                _ => "application/octet-stream",
+            };
+            tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", mime)
+                // 同源即可，无需放开 CORS；模块脚本要求正确的 JS MIME（上面已给）
+                .body(bytes)
+                .unwrap()
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState {

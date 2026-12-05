@@ -27,6 +27,8 @@ let imgB: HTMLImageElement | null = null;
 let dimLayer: HTMLElement | null = null;
 /** 玻璃层：#app 的绝对定位子元素，承担液态玻璃材质（与面板同类型） */
 let glassLayer: HTMLElement | null = null;
+/** HTML 壁纸层：自带脚本与 WebGL 的动态背景，走 wallpaper:// 协议 */
+let htmlFrame: HTMLIFrameElement | null = null;
 
 /** 图片文件路径（按文件名排序） */
 let paths: string[] = [];
@@ -391,9 +393,53 @@ function startTimer(intervalSec: number): void {
   }, ms);
 }
 
+/**
+ * 加载 HTML 壁纸。
+ *
+ * 为什么用 wallpaper:// 而不是 file://：
+ *   页面用 ES module + importmap 引 three.js，WebKitGTK 把 file:// 下的模块脚本
+ *   按跨域拒载（P43 实测："Cross-origin script load denied by CORS policy"）。
+ *   自定义协议是同源资源，模块与 importmap 均正常（后端已注册，作用域限 wallpapers/）。
+ *
+ * 只取列表第一张：HTML 是完整渲染上下文（WebGL/着色器），
+ * 反复重建 iframe 的代价远高于换一张图，故本档不参与轮播。
+ */
+function showHtml(paths: string[]): void {
+  const first = paths[0];
+  if (!first) return;
+  // 绝对路径 → 相对 wallpapers/ 的路径（后端协议以 wallpapers/ 为根）
+  const marker = "/wallpapers/";
+  const idx = first.lastIndexOf(marker);
+  const rel = idx >= 0 ? first.slice(idx + marker.length) : first.split("/").pop() ?? "";
+  const url = "wallpaper://localhost/" + rel.split("/").map(encodeURIComponent).join("/");
+
+  if (!htmlFrame) {
+    htmlFrame = document.createElement("iframe");
+    htmlFrame.id = "wallpaper-html";
+    htmlFrame.setAttribute("aria-hidden", "true");
+    // 不加 sandbox：内置页面都是自己的代码，且 sandbox 会连带禁掉脚本与同源，
+    // 那样 three.js 直接跑不起来。
+    const app = document.getElementById("app");
+    if (app) app.insertBefore(htmlFrame, app.firstChild);
+    else document.body.appendChild(htmlFrame);
+  }
+  if (htmlFrame.src !== url) htmlFrame.src = url;
+  htmlFrame.classList.add("enabled");
+}
+
+/** 卸载 HTML 壁纸：移除 src 让页面销毁，释放 WebGL 上下文与 rAF 循环 */
+function teardownHtml(): void {
+  if (!htmlFrame) return;
+  htmlFrame.classList.remove("enabled");
+  // 必须先摘 src 再谈复用：留着 src 的隐藏 iframe 仍在跑 rAF 与 WebGL，
+  // 那是「切走了但 GPU 还在烧」的典型泄漏。
+  htmlFrame.removeAttribute("src");
+}
+
 /** 清空壁纸层（目录为空/无效/关闭时） */
 function teardown(): void {
   stopTimer();
+  teardownHtml(); // HTML 档：摘 src 释放 WebGL 上下文，否则切走后 GPU 仍在跑
   finishFade(); // 关键：清掉 .fading/.leaving，否则静止态残留 opacity<1 会毁掉玻璃模糊
   generation++;
   paths = [];
@@ -482,6 +528,7 @@ export async function applyWallpaper(opts: {
   const hasBuiltin =
     source === "builtinSvg" ||
     source === "builtinImage" ||
+    source === "builtinHtml" ||
     (source === "combo" && (opts.comboSvg || opts.comboImage));
   if (!hasBuiltin && dirs.length === 0) {
     document.title = "LiquidIO [wp:off]";
@@ -500,6 +547,15 @@ export async function applyWallpaper(opts: {
   if (files.length === 0) {
     document.title = "LiquidIO [wp:empty]";
     return; // 目录空/无效 → 静默退回纯色底
+  }
+
+  // HTML 档：走 iframe，不建 img/玻璃层、不起轮播。
+  // 页面自己是完整渲染上下文（WebGL/着色器），与图片档是两套渲染路径。
+  if (source === "builtinHtml") {
+    paths = files;
+    showHtml(files);
+    console.info("[wallpaper] HTML 已启用", files.length, "个页面，取首个");
+    return;
   }
 
   ensureDom();

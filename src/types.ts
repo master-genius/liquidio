@@ -8,7 +8,7 @@
  *    · 释放 data URL 缓存（单张解码后 46~129MB）
  *    · 移除玻璃层的 backdrop-filter 全屏卷积
  *    · 清除 #app[data-wallpaper]，让「背景不透明度 + 磨砂」重新接管终端底色 */
-export type WallpaperSource = "off" | "builtinSvg" | "builtinImage" | "directory" | "combo";
+export type WallpaperSource = "off" | "builtinSvg" | "builtinImage" | "builtinHtml" | "directory" | "combo";
 
 export interface Profile {
   id: string;

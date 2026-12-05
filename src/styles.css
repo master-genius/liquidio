@@ -100,6 +100,24 @@ body {
   display: block;
 }
 
+/* HTML 壁纸层：自带脚本与 WebGL 的动态背景（wallpaper:// 协议加载）。
+   与 #wallpaper 同层序（z-index:0），两者互斥 —— 同一时刻只有一档 enabled。 */
+#wallpaper-html {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  z-index: 0;
+  display: none;
+  /* 背景层不吃鼠标：终端要能正常选中/点击 */
+  pointer-events: none;
+}
+
+#wallpaper-html.enabled {
+  display: block;
+}
+
 /* 按比例铺满：等比缩放至覆盖整窗，超出部分裁掉（object-fit: cover 的语义）。
    缩放锚点必须是中心 —— 视觉重心在画面中部，裁边比裁心更可接受。 */
 /* 按比例铺满：等比缩放至覆盖整窗，超出部分裁掉（object-fit: cover 的语义）。
