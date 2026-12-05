@@ -257,13 +257,14 @@ body {
   -webkit-backdrop-filter: none;
 }
 
-/* 图片/SVG 档关掉磨砂颗粒层：
-   ① 壁纸本身就是纹理，再叠噪点只会脏；
-   ② 它靠 z-index:-1 + isolation 定位，isolation 解除后会跑到壁纸后面成为无效层，
-      留着反而让层叠关系含糊。
-   ⚠ 精确匹配 "1"，**不含 html 档** —— HTML 档不叠玻璃，终端仍是「一块有底色的
-     面板」，磨砂颗粒在那里是有意义的表面质感，应当保留。 */
-#app[data-wallpaper="1"]::before {
+/* 壁纸档（图片/SVG/HTML）一律关掉磨砂颗粒层：
+   ① 壁纸本身就是纹理/动态画面，再叠噪点只会脏；
+   ② 它靠 z-index:-1 + isolation:isolate 定位，而壁纸档把 isolation 解除为 auto
+      （玻璃采样需要），负 z-index 子元素会跑到壁纸**后面**成为不可见层 ——
+      留着不仅无效，还让层叠关系含糊。
+   ⚠ 必须覆盖 html 档：曾只精确匹配 "1"，以为 HTML 档能保留磨砂，
+     实际它在 isolation:auto 下同样被 iframe 盖死，属自欺的「保留」。 */
+#app[data-wallpaper]::before {
   display: none;
 }
 
@@ -415,7 +416,7 @@ body {
   background-size: 128px 128px;
   /* 颗粒强度：贴图恒不透明，浓淡全靠这里。
      ⚠ opacity<1 会让本层成为合成层，但**不影响壁纸玻璃采样** ——
-       #app[data-wallpaper="1"]::before 是 display:none，两者互斥，
+       #app[data-wallpaper]::before 是 display:none（任何壁纸档），两者互斥，
        壁纸模式下本层根本不渲染，不存在采样冲突。 */
   opacity: var(--frost-alpha, 0.18);
 }
