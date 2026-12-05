@@ -62,6 +62,31 @@ async function bootstrap() {
   const dock = new TabDock(tabs);
   dock.onRequestCloseTab = (tab) => void requestCloseTab(tab);
 
+  // ---------- 顶栏标签页计数器 [i/t] ----------
+  //
+  // 只在 ≥2 个标签页时显示：[1/1] 没有信息量，反而占着标题栏中央。
+  // 活动序号取「按 tab 顺序排列」中的位置，与卡片浮层里的序号徽标一致
+  // （tabs.tabs 的数组顺序就是界面上 tab 的顺序）。
+  const tabCounter = document.getElementById("tab-counter");
+  const syncTabCounter = () => {
+    if (!tabCounter) return;
+    const all = tabs.tabs;
+    if (all.length < 2) {
+      tabCounter.hidden = true;
+      tabCounter.textContent = "";
+      return;
+    }
+    const idx = all.findIndex((t) => t.id === tabs.activeTabId);
+    // findIndex 为 -1 表示此刻没有活动 tab（切换瞬间）；此时保留上一次文本，
+    // 不要显示 [0/N] —— 那是个不存在的序号。
+    if (idx < 0) return;
+    tabCounter.hidden = false;
+    tabCounter.textContent = `[${idx + 1}/${all.length}]`;
+    tabCounter.title = `当前第 ${idx + 1} 个，共 ${all.length} 个标签页`;
+  };
+  tabs.onTabsChanged = syncTabCounter;
+  syncTabCounter();
+
   // ---------- 连接与标签页 ----------
 
   // 连接元信息（供「标识连接」浮层与会话恢复用），键为 connId。不含任何机密。
