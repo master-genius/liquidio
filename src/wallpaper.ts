@@ -565,10 +565,14 @@ export async function applyWallpaper(opts: {
     paths = files;
     showHtml(files, opts.html ?? "");
     // 与图片档共用同一个属性，只是取值不同（"html" vs "1"）：
-    // 该属性回答的唯一问题是「#app 要不要让出底色」，值则表明底色由谁承接。
-    // 本档不启用玻璃层，故底色由 #content-wrap 以 --bg-rgba 承接 ——
-    // 「背景不透明度」在本档因此仍然有效。
+    // 该属性回答的唯一问题是「#app 要不要让出底色」，值则表明有没有模糊。
+    // 底色两档都由玻璃层以 --glass-alpha 承接（「终端玻璃不透明度」），
+    // HTML 档仅由 CSS 去掉 backdrop-filter —— 调节语义与图片档完全一致。
     document.getElementById("app")?.setAttribute("data-wallpaper", "html");
+    // 玻璃层必须创建并启用：它是 --glass-alpha 的唯一消费者。
+    // ensureDom 会连带建 img/压暗层，但它们无 .enabled 即 display:none，无开销。
+    ensureDom();
+    if (glassLayer) glassLayer.classList.add("enabled");
     console.info("[wallpaper] HTML 已启用", files.length, "个页面，选中", opts.html || "(首个)");
     return;
   }

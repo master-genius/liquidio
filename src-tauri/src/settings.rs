@@ -102,6 +102,9 @@ pub struct Settings {
     pub overlay_blur: f64,
     /// 圆角级别："square" | "xs" | "sm" | "md" | "lg"
     pub corner_radius: String,
+    /// 分屏分割线样式："default"（淡灰细线）| "transparent"（绝对透明，仅保留拖拽命中区）
+    #[serde(default = "default_divider_style")]
+    pub divider_style: String,
     /// 标签页平分横向宽度
     pub tab_bar_fill: bool,
     /// 标签页字体（空 = 同主字体）
@@ -338,6 +341,11 @@ fn default_overlay_blur() -> f64 {
     24.0
 }
 
+/// 分割线默认样式：淡灰细线（既有观感）。非法值在读取路径收敛到此。
+fn default_divider_style() -> String {
+    "default".into()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -358,6 +366,7 @@ impl Default for Settings {
             overlay_material: OverlayMaterial::Liquid,
             overlay_blur: 24.0,
             corner_radius: "md".into(),
+            divider_style: default_divider_style(),
             tab_bar_fill: true,
             tab_font_family: String::new(),
             tab_font_size: 12,
@@ -461,6 +470,44 @@ pub struct SessionTab {
     /// liossh 自动恢复连续失败次数；成功连接后归零，超过阈值（12）则放弃重试
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liossh_retries: Option<u32>,
+}
+
+/// 会话快照：标签列表 + 关闭时的活动标签序号。
+///
+/// 落盘格式兼容两代：旧版是裸数组 `[SessionTab]`，新版是 `{tabs, active}`。
+/// 用 untagged 枚举承接，读旧写新，无需迁移步骤。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SessionSnapshot {
+    /// 旧格式：只有标签列表，活动序号未知（恢复时回退首个）
+    Legacy(Vec<SessionTab>),
+    /// 新格式：active 为关闭时活动标签在列表中的序号；None = 未记录
+    Current {
+        tabs: Vec<SessionTab>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active: Option<usize>,
+    },
+}
+
+impl SessionSnapshot {
+    pub fn tabs(&self) -> &[SessionTab] {
+        match self {
+            Self::Legacy(t) => t,
+            Self::Current { tabs, .. } => tabs,
+        }
+    }
+    pub fn active(&self) -> Option<usize> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Current { active, .. } => *active,
+        }
+    }
+}
+
+impl Default for SessionSnapshot {
+    fn default() -> Self {
+        Self::Current { tabs: Vec::new(), active: None }
+    }
 }
 
 pub(crate) fn config_dir() -> Result<PathBuf> {
@@ -759,7 +806,7 @@ pub fn load_profiles() -> Vec<Profile> {
 
 // ---------- 会话（按 slot 分片：session-<slot>.json）----------
 
-pub fn load_session(slot: usize) -> Vec<SessionTab> {
+pub fn load_session(slot: usize) -> SessionSnapshot {
     match session_path(slot) {
         Ok(p) => {
             // 首次升级到多实例分片：slot 0 且 session-0.json 不存在时，
@@ -768,10 +815,11 @@ pub fn load_session(slot: usize) -> Vec<SessionTab> {
                 if let Ok(legacy) = legacy_session_path() {
                     if legacy.exists() {
                         if let Ok(content) = std::fs::read_to_string(&legacy) {
-                            if let Ok(tabs) = serde_json::from_str::<Vec<SessionTab>>(&content) {
-                                let _ = write_json(&p, &tabs);
+                            // 旧扁平文件是裸数组，SessionSnapshot::Legacy 直接承接
+                            if let Ok(snap) = serde_json::from_str::<SessionSnapshot>(&content) {
+                                let _ = write_json(&p, &snap);
                                 let _ = std::fs::rename(&legacy, legacy.with_extension("json.bak"));
-                                return tabs;
+                                return snap;
                             }
                         }
                     }
@@ -779,12 +827,13 @@ pub fn load_session(slot: usize) -> Vec<SessionTab> {
             }
             read_json_or_default(&p)
         }
-        Err(_) => Vec::new(),
+        Err(_) => SessionSnapshot::default(),
     }
 }
 
-pub fn save_session(slot: usize, tabs: &[SessionTab]) -> Result<()> {
-    write_json(&session_path(slot)?, &tabs.to_vec())
+pub fn save_session(slot: usize, tabs: &[SessionTab], active: Option<usize>) -> Result<()> {
+    let snap = SessionSnapshot::Current { tabs: tabs.to_vec(), active };
+    write_json(&session_path(slot)?, &snap)
 }
 
 pub fn load() -> Settings {
@@ -813,6 +862,7 @@ pub fn load() -> Settings {
     // 材质非法值已在反序列化阶段由 OverlayMaterial 的 TryFrom 收敛，这里只剩
     // 半径需要钳制（它不是枚举，无法在类型层表达区间）。
     s.overlay_blur = clamp_overlay_blur(s.overlay_blur);
+    s.divider_style = normalize_divider_style(&s.divider_style);
     s
 }
 
@@ -920,6 +970,14 @@ fn migrate_legacy_blur(s: &mut Settings, raw: &serde_json::Value) -> bool {
         s.overlay_blur = clamp_overlay_blur(v);
     }
     true
+}
+
+/// 分割线样式白名单：非法值收敛为默认，避免 CSS 拿到未知 data 值后静默无样式。
+pub(crate) fn normalize_divider_style(v: &str) -> String {
+    match v {
+        "transparent" => "transparent".into(),
+        _ => default_divider_style(),
+    }
 }
 
 /// 覆盖层模糊半径合法范围 [0, 60]，非法回退默认 24
@@ -1184,6 +1242,77 @@ pub(crate) mod tests {
             std::fs::write(b.join("images").join(n), n.as_bytes()).unwrap();
         }
         b
+    }
+
+    /// 分割线样式白名单：非法值必须收敛为默认，否则 CSS 拿到未知 data 值会静默无样式。
+    #[test]
+    fn divider_style_normalized() {
+        assert_eq!(normalize_divider_style("default"), "default");
+        assert_eq!(normalize_divider_style("transparent"), "transparent");
+        assert_eq!(normalize_divider_style("bogus"), "default");
+        assert_eq!(normalize_divider_style(""), "default");
+        // 旧配置无此字段 → serde default 补默认，不得反序列化失败
+        let s: Settings = serde_json::from_str(r#"{"opacity":0.8}"#).unwrap();
+        assert_eq!(s.divider_style, "default");
+    }
+
+    /// 会话快照必须兼容旧裸数组格式：升级后首次启动不能丢会话。
+    #[test]
+    fn session_legacy_array_still_loads() {
+        let legacy: SessionSnapshot =
+            serde_json::from_str(r#"[{"local":true,"name":"本地终端"}]"#).unwrap();
+        assert_eq!(legacy.tabs().len(), 1);
+        assert_eq!(legacy.active(), None, "旧格式无活动序号，恢复时回退首个");
+    }
+
+    /// 铁律：**对外序列化恒为 Current 形状**。
+    /// untagged 枚举的 Legacy 变体直接序列化会输出裸数组，前端 .tabs 取不到
+    /// ⇒ 会话被当成空、只开一个新本地终端（旧配置升级即丢会话，实测踩过）。
+    /// 故 session_get 出口必须归一；本测试守住「归一后形状正确」这一半。
+    #[test]
+    fn session_normalized_shape_has_tabs_key() {
+        let legacy: SessionSnapshot = serde_json::from_str(
+            r#"[{"local":true,"name":"A"},{"local":true,"name":"B"},{"local":true,"name":"C"}]"#,
+        )
+        .unwrap();
+        // 直接序列化 Legacy 是裸数组 —— 这正是不能直接返回给前端的原因
+        assert!(serde_json::to_string(&legacy).unwrap().starts_with('['));
+        // 归一后必须是对象且带 tabs
+        let normalized = SessionSnapshot::Current {
+            tabs: legacy.tabs().to_vec(),
+            active: legacy.active(),
+        };
+        let j = serde_json::to_string(&normalized).unwrap();
+        assert!(j.starts_with('{'), "归一后必须是对象: {j}");
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(v["tabs"].as_array().unwrap().len(), 3, "三个标签一个都不能丢");
+    }
+
+    /// 活动标签序号完整往返；缺失时不得凭空补 0（0 是合法序号，与「未记录」不同）。
+    #[test]
+    fn session_active_index_round_trips() {
+        let snap = SessionSnapshot::Current {
+            tabs: vec![SessionTab {
+                local: true,
+                name: "a".into(),
+                profile_id: None,
+                layout: None,
+                cwd: None,
+                liossh_profile: None,
+                liossh_retries: None,
+            }],
+            active: Some(2),
+        };
+        let json = serde_json::to_string(&snap).unwrap();
+        let back: SessionSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.active(), Some(2));
+        assert_eq!(back.tabs().len(), 1);
+
+        // active 缺省 → None，且序列化时省略该键（保持文件精简）
+        let none = SessionSnapshot::Current { tabs: vec![], active: None };
+        let j = serde_json::to_string(&none).unwrap();
+        assert!(!j.contains("active"), "None 不应落盘: {j}");
+        assert_eq!(serde_json::from_str::<SessionSnapshot>(&j).unwrap().active(), None);
     }
 
     /// HTML 档必须**递归**播种：页面用相对路径 import three/ 里的模块，

@@ -234,8 +234,10 @@ body {
 /* data-wallpaper 是**一个属性、三种状态**，回答「#app 要不要让出底色」：
      不存在  → 无壁纸，#app 自己用 --bg-rgba 画底
      "1"     → 图片/SVG 档，底色由玻璃层以 --glass-alpha 承接
-     "html"  → HTML 档，不叠玻璃，底色由 #content-wrap 以 --bg-rgba 承接
-   两种壁纸档都要让出底色，故共用同一条规则；差别只在承接者。 */
+     "html"  → HTML 档，底色仍由玻璃层以 --glass-alpha 承接，仅去掉模糊
+   两种壁纸档都要让出底色，故共用同一条规则；差别只在有没有模糊。
+   ⚠ 终端底色的调节权在**任何壁纸档**都归 --glass-alpha（「终端玻璃不透明度」），
+     「背景不透明度」只在无壁纸时生效 —— 这是既定取舍，HTML 档不得例外。 */
 #app[data-wallpaper] {
   /* 壁纸模式下 #app 几乎全让出：只留一点点色偏锚定色相。
      ⚠ 这里刻意**不**用 var(--bg-alpha) 参与乘法 —— 实测教训：
@@ -248,12 +250,11 @@ body {
   isolation: auto;
 }
 
-/* HTML 档的底色承接者：本档不启用玻璃层（页面自己是完整渲染上下文），
-   若没人承接，终端就全透、「背景不透明度」滑杆失效。
-   直接用 --bg-rgba —— 它就是「主题背景色 × 不透明度」，全量程线性，
-   不做任何乘法压缩（那正是上面注释里踩过的坑）。 */
-#app[data-wallpaper="html"] #content-wrap {
-  background: var(--bg-rgba);
+/* HTML 档不启用模糊：页面自己是完整渲染上下文，无需 backdrop-filter 卷积。
+   底色仍走玻璃层的 --glass-alpha（见下），与图片档同一套调节语义。 */
+#app[data-wallpaper="html"] #wallpaper-glass {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* 图片/SVG 档关掉磨砂颗粒层：
@@ -810,6 +811,15 @@ body {
 .split-divider:active {
   /* 悬停只比静息态稍亮一档，保持「淡出视线」的观感 */
   background: rgba(66, 66, 66, max(0.12, calc(var(--bg-alpha) - 0.18)));
+}
+
+/* 绝对透明档：分割线不可见，但**命中区与拖拽光标必须保留** ——
+   ::before 的 inset:-4px 与 cursor 都不动，用户仍能凭光标形状找到并拖动它。
+   悬停也不显形（否则「绝对透明」名不副实）；拖拽中的吸附提示线是另一层，不受影响。 */
+:root[data-divider="transparent"] .split-divider,
+:root[data-divider="transparent"] .split-divider:hover,
+:root[data-divider="transparent"] .split-divider:active {
+  background: transparent;
 }
 
 /* 对齐吸附提示线：拖分割线接近另一条同向分割线时显示 1px accent 线 */
@@ -2238,6 +2248,14 @@ input[type="checkbox"] {
 /* 圆角级别选择器：一排小图标，无文字 */
 .radius-picker {
   display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* 分屏分割线样式选择器：与来源/材质选择器同一套分段按钮观感 */
+.divider-picker {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
 }

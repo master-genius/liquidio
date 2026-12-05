@@ -637,6 +637,11 @@ export function showSettingsDialog() {
           <h4>标签页</h4>
           <label class="check"><input name="tabBarFill" type="checkbox"> 标签页平分横向宽度</label>
           <p class="section-desc">仅一个标签页时不显示标签栏；新建标签页用工具栏“+”或 Ctrl+Shift+T。</p>
+          <div class="settings-field">
+            <span>分屏分割线</span>
+            <div class="divider-picker"></div>
+            <p class="section-desc">绝对透明时分割线不可见，但仍可拖拽：鼠标移到分屏交界处会变成拖拽光标。</p>
+          </div>
         </section>
         <section data-pane="behavior">
           <h4>行为</h4>
@@ -1146,6 +1151,32 @@ export function showSettingsDialog() {
   };
   renderRadius();
 
+  // 分屏分割线样式（复用材质选择器的文字按钮组）
+  let dividerStyle: Settings["dividerStyle"] =
+    s.dividerStyle === "transparent" ? "transparent" : "default";
+  const dividerPicker = q<HTMLElement>(".divider-picker");
+  const DIVIDERS: Array<{ v: Settings["dividerStyle"]; label: string; hint: string }> = [
+    { v: "default", label: "默认", hint: "淡灰细线，悬停稍亮" },
+    { v: "transparent", label: "绝对透明", hint: "完全不可见，仍可凭拖拽光标找到并拖动" },
+  ];
+  const renderDivider = () => {
+    dividerPicker.textContent = "";
+    for (const { v, label, hint } of DIVIDERS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mat-opt" + (v === dividerStyle ? " selected" : "");
+      b.title = hint;
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        dividerStyle = v;
+        renderDivider();
+        commit();
+      });
+      dividerPicker.appendChild(b);
+    }
+  };
+  renderDivider();
+
   // 光标样式选择器（复用 radius-picker 的按钮组模式）
   const cursorPicker = q<HTMLElement>(".cursor-picker");
   let cursorStyle: "block" | "bar" = s.cursorStyle === "bar" ? "bar" : "block";
@@ -1437,6 +1468,7 @@ export function showSettingsDialog() {
       confirmOverwrite: input("confirmOverwrite").checked,
       restoreSession: input("restoreSession").checked,
       cornerRadius,
+      dividerStyle,
       tabBarFill: input("tabBarFill").checked,
       tabFontFamily: input("tabFontFamily").value,
       tabFontSize: parseInt(input("tabFontSize").value, 10) || 0,

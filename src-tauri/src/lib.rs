@@ -218,23 +218,31 @@ async fn session_release(state: State<'_>) -> Result<()> {
 }
 
 #[tauri::command]
-async fn session_get(state: State<'_>) -> Result<Vec<SessionTab>> {
+async fn session_get(state: State<'_>) -> Result<settings::SessionSnapshot> {
     let guard = state.slot.lock().await;
     let slot = guard
         .as_ref()
         .ok_or_else(|| Error::msg("slot 未分配"))?
         .0;
-    Ok(settings::load_session(slot))
+    // ⚠ 必须归一为 Current 再返回：SessionSnapshot 是 untagged 枚举，
+    //   Legacy 变体序列化出去是**裸数组**，前端 snapshot.tabs 取不到 ⇒
+    //   会话被当成空、只开一个新本地终端（旧配置升级即丢会话）。
+    //   读兼容两代、写只出一代，形状收敛在这一个出口。
+    let snap = settings::load_session(slot);
+    Ok(settings::SessionSnapshot::Current {
+        tabs: snap.tabs().to_vec(),
+        active: snap.active(),
+    })
 }
 
 #[tauri::command]
-async fn session_set(tabs: Vec<SessionTab>, state: State<'_>) -> Result<()> {
+async fn session_set(tabs: Vec<SessionTab>, active: Option<usize>, state: State<'_>) -> Result<()> {
     let guard = state.slot.lock().await;
     let slot = guard
         .as_ref()
         .ok_or_else(|| Error::msg("slot 未分配"))?
         .0;
-    settings::save_session(slot, &tabs)
+    settings::save_session(slot, &tabs, active)
 }
 
 // ---------- 连接生命周期 ----------

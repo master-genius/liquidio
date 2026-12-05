@@ -60,6 +60,8 @@ export interface Settings {
   overlayBlur: number;
   /** 圆角级别 */
   cornerRadius: "square" | "xs" | "sm" | "md" | "lg";
+  /** 分屏分割线样式：default = 淡灰细线；transparent = 绝对透明（仍可拖拽） */
+  dividerStyle: "default" | "transparent";
   /** 标签页平分横向宽度 */
   tabBarFill: boolean;
   /** 标签页字体（空 = 同主字体） */
@@ -134,6 +136,13 @@ export type SessionLayout =
   | { type: "split"; dir: "row" | "col"; ratio: number; a: SessionLayout; b: SessionLayout };
 
 /** 会话中一个标签页的可持久化描述（不含任何机密） */
+/** 会话快照：标签列表 + 关闭时的活动标签序号（恢复聚焦用）。
+ *  后端落盘兼容旧裸数组格式，读出来恒为此形状；active 缺省 = 未记录。 */
+export interface SessionSnapshot {
+  tabs: SessionTab[];
+  active?: number | null;
+}
+
 export interface SessionTab {
   local: boolean;
   name: string;
