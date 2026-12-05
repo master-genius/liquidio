@@ -229,7 +229,10 @@ pub enum WallpaperSource {
 
 impl Default for WallpaperSource {
     fn default() -> Self {
-        Self::BuiltinSvg
+        // 内置图片（用户裁定 2026-12-05）：位图只栅格化一次，
+        // 而含 SMIL 的 SVG 每帧整图重栅格化，代价随 path 数放大
+        // （P39 实测 lit-mountain p95 119ms vs 位图 23ms）。
+        Self::BuiltinImage
     }
 }
 
@@ -253,18 +256,18 @@ impl From<WallpaperSource> for String {
 
 impl TryFrom<String> for WallpaperSource {
     type Error = std::convert::Infallible;
-    /// 非法值不报错，降级为内置 SVG（可读性最稳的一档：素材一定有）。
+    /// 非法值不报错，降级为**默认档**（内置图片：位图一定有，且渲染开销最低）。
     /// 用 Infallible 保证损坏的 settings.json 不会让整份配置反序列化失败。
     ///
     /// ⚠ "off" 必须**显式**匹配：下面有 `_ =>` 兜底，漏写会让用户选了「关闭」
-    ///    重启后静默变回内置 SVG —— 表现为「关闭不生效」，且极难归因。
+    ///    重启后静默变回内置档 —— 表现为「关闭不生效」，且极难归因。
     fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
         Ok(match s.as_str() {
             "off" => Self::Off,
-            "builtinImage" => Self::BuiltinImage,
+            "builtinSvg" => Self::BuiltinSvg,
             "directory" => Self::Directory,
             "combo" => Self::Combo,
-            _ => Self::BuiltinSvg,
+            _ => Self::default(),
         })
     }
 }
@@ -939,11 +942,11 @@ pub(crate) mod tests {
         assert!(d.wallpaper_dirs.len() <= 1);
     }
 
-    /// 新装默认来源 = 内置 SVG（用户裁定）
+    /// 新装默认来源 = 内置图片（用户裁定 2026-12-05：位图渲染开销最低）
     #[test]
-    fn defaults_to_builtin_svg() {
+    fn defaults_to_builtin_image() {
         let d = Settings::default();
-        assert_eq!(d.wallpaper_source, WallpaperSource::BuiltinSvg);
+        assert_eq!(d.wallpaper_source, WallpaperSource::BuiltinImage);
         assert!(d.wallpaper_combo_svg && d.wallpaper_combo_image);
     }
 
@@ -956,13 +959,13 @@ pub(crate) mod tests {
         assert_eq!(s.wallpaper_source, WallpaperSource::Directory);
     }
 
-    /// 从未配过目录 → 保持内置 SVG（新装语义，不该被拽到目录档）
+    /// 从未配过目录 → 保持默认内置档（新装语义，不该被拽到目录档）
     #[test]
     fn no_dirs_keeps_builtin_source() {
         let mut s = Settings::default();
         let raw = json(r#"{"opacity":0.8}"#);
         assert!(!migrate_wallpaper_source(&mut s, &raw));
-        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinSvg);
+        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinImage);
     }
 
     /// 铁律：原始 JSON 已有 wallpaperSource 就绝不覆写。
@@ -979,12 +982,12 @@ pub(crate) mod tests {
         assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinSvg, "用户选择必须保留");
     }
 
-    /// 非法来源字符串不得让整份配置反序列化失败，降级为内置 SVG
+    /// 非法来源字符串不得让整份配置反序列化失败，降级为默认档（内置图片）
     #[test]
     fn invalid_source_degrades_not_fails() {
         let s: Settings =
             serde_json::from_str(r#"{"wallpaperSource":"no-such-source"}"#).unwrap();
-        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinSvg);
+        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinImage);
     }
 
     /// 序列化用 camelCase，与前端 union 一字不差

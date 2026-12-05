@@ -733,7 +733,7 @@ export function showSettingsDialog() {
   let wpSource: WallpaperSource =
     s.wallpaperSource === "off" ||
     s.wallpaperSource === "builtinImage" || s.wallpaperSource === "directory" ||
-    s.wallpaperSource === "combo" ? s.wallpaperSource : "builtinSvg";
+    s.wallpaperSource === "combo" ? s.wallpaperSource : "builtinImage";
   let wpComboSvg = s.wallpaperComboSvg ?? true;
   let wpComboImage = s.wallpaperComboImage ?? true;
   const wpDirsBox = q<HTMLElement>(".wp-dirs");
@@ -823,10 +823,13 @@ export function showSettingsDialog() {
       label: "关闭",
       hint: "不显示壁纸，回到纯色背景 —— 背景不透明度与磨砂质感重新生效，且不再有任何壁纸开销",
     },
-    { v: "builtinSvg", label: "内置 SVG", hint: "只用应用自带的矢量壁纸（含动画，解码内存最低）" },
     { v: "builtinImage", label: "内置图片", hint: "只用应用自带的位图壁纸" },
     { v: "directory", label: "选择目录", hint: "只用你指定的目录里的图片" },
-    { v: "combo", label: "组合", hint: "内置 SVG / 内置图片 / 目录 任意搭配，一起轮播" },
+    { v: "combo", label: "组合", hint: "内置图片 / 目录 / 内置 SVG 任意搭配，一起轮播" },
+    // SVG 排最后（用户裁定）：含 SMIL 动画的矢量壁纸每帧整图重栅格化，
+    // 代价随 path 数放大（P39 实测 lit-mountain p95 119ms vs 位图 23ms），
+    // 不作为优先推荐项。
+    { v: "builtinSvg", label: "内置 SVG", hint: "只用应用自带的矢量壁纸（含动画；画面复杂时渲染开销较高）" },
   ];
 
   // 内置素材读数：张数为 0 时给出明确提示，否则用户只会看到「壁纸没了」

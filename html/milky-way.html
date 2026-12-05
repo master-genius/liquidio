@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>银河系沉浸视角</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        
+        /* UI 样式 */
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.9);
+            font-family: 'Segoe UI', sans-serif;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 20px;
+            border-radius: 12px;
+            pointer-events: none;
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255,255,255,0.15);
+            transition: opacity 1s ease-in-out;
+            opacity: 1;
+        }
+        
+        h2 { margin: 0 0 8px 0; font-weight: 400; font-size: 1.4rem; letter-spacing: 1px; }
+        p { margin: 4px 0; font-size: 0.9rem; color: #ccc; }
+        
+        .status-box {
+            margin-top: 10px;
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            background: rgba(40, 167, 69, 0.3);
+            border: 1px solid #28a745;
+            color: #75b798;
+        }
+        
+        .paused-state {
+            background: rgba(255, 193, 7, 0.3);
+            border: 1px solid #ffc107;
+            color: #ffc107;
+        }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "./three/three.module.min.js",
+                "three/addons/": "./three/addons/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+
+        // --- 2. 贴图生成器 ---
+        const createTexture = (type) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const center = 16;
+            
+            const gradient = ctx.createRadialGradient(center, center, 0, center, center, 16);
+            
+            if (type === 'core') {
+                gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+                gradient.addColorStop(0.2, 'rgba(255, 200, 100, 0.8)');
+                gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            } else if (type === 'dust') {
+                gradient.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
+                gradient.addColorStop(0.4, 'rgba(200, 100, 255, 0.2)');
+                gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            } else {
+                gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+                gradient.addColorStop(0.3, 'rgba(100, 150, 255, 0.5)');
+                gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            }
+
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, 32, 32);
+            
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.colorSpace = THREE.SRGBColorSpace;
+            return texture;
+        };
+
+        const textures = {
+            default: createTexture('default'),
+            core: createTexture('core'),
+            dust: createTexture('dust')
+        };
+
+
+        // --- 3. 场景初始化 (关键修改部分) ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color('#030305'); // 背景调得更黑一点，增加对比度
+        // 调整雾化：密度稍微降低一点点，因为我们现在离得近，太浓会看不清核心
+        scene.fog = new THREE.FogExp2(0x030305, 0.035); 
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+        
+        // 【关键修改】：改变相机位置
+        // x=0: 居中
+        // y=0.5: 非常低的角度，仅比银河平面高一点点，实现平视
+        // z=5: 比之前的8更近，让你感觉就在旋臂边缘
+        camera.position.set(0, 1.35, 10);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        // 限制垂直旋转角度，防止用户转到底部去，保持平视体验（可选，不喜欢可以注释掉）
+        controls.maxPolarAngle = Math.PI / 2 + 0.2; 
+
+
+        // --- 4. 银河系生成逻辑 ---
+        const galaxyGroup = new THREE.Group();
+        scene.add(galaxyGroup);
+
+        const createLayer = (params, texture) => {
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(params.count * 3);
+            const colors = new Float32Array(params.count * 3);
+
+            const colorInside = new THREE.Color(params.colorInside);
+            const colorOutside = new THREE.Color(params.colorOutside);
+
+            for (let i = 0; i < params.count; i++) {
+                const i3 = i * 3;
+                const radius = Math.random() * params.radius;
+                
+                const spinAngle = radius * params.spin;
+                const branchAngle = (i % params.branches) / params.branches * Math.PI * 2;
+
+                const randomX = Math.pow(Math.random(), params.randomnessPower) * (Math.random() < 0.5 ? 1 : -1) * params.randomness * radius;
+                const randomY = Math.pow(Math.random(), params.randomnessPower) * (Math.random() < 0.5 ? 1 : -1) * (params.randomness * 0.5) * radius;
+                const randomZ = Math.pow(Math.random(), params.randomnessPower) * (Math.random() < 0.5 ? 1 : -1) * params.randomness * radius;
+
+                positions[i3] = Math.cos(branchAngle + spinAngle) * radius + randomX;
+                positions[i3 + 1] = randomY;
+                positions[i3 + 2] = Math.sin(branchAngle + spinAngle) * radius + randomZ;
+
+                const mixedColor = colorInside.clone();
+                mixedColor.lerp(colorOutside, radius / params.radius);
+                
+                mixedColor.r += (Math.random() - 0.5) * 0.15;
+                mixedColor.g += (Math.random() - 0.5) * 0.15;
+                mixedColor.b += (Math.random() - 0.5) * 0.15;
+
+                colors[i3] = mixedColor.r;
+                colors[i3 + 1] = mixedColor.g;
+                colors[i3 + 2] = mixedColor.b;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: params.size,
+                sizeAttenuation: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending,
+                vertexColors: true,
+                map: texture,
+                transparent: true,
+                opacity: params.opacity
+            });
+
+            const points = new THREE.Points(geometry, material);
+            galaxyGroup.add(points);
+        };
+
+        // 核心层
+        createLayer({
+            count: 900,
+            size: 0.15,
+            radius: 2,
+            branches: 12,
+            spin: 0.5,
+            randomness: 0.8,
+            randomnessPower: 3,
+            colorInside: '#ffaa66',
+            colorOutside: '#ff4400',
+            opacity: 0.8
+        }, textures.core);
+
+        // 主旋臂
+        createLayer({
+            count: 1200,
+            size: 0.05,
+            radius: 8,
+            branches: 2,
+            spin: 1.2,
+            randomness: 0.6,
+            randomnessPower: 3,
+            colorInside: '#ffddaa',
+            colorOutside: '#5599ff',
+            opacity: 1.0
+        }, textures.default);
+
+        // 尘埃层
+        createLayer({
+            count: 2000,
+            size: 0.12,
+            radius: 9,
+            branches: 4,
+            spin: 1.5,
+            randomness: 1.5,
+            randomnessPower: 2,
+            colorInside: '#aa2255',
+            colorOutside: '#110033',
+            opacity: 0.3
+        }, textures.dust);
+
+        // 外围星晕
+        createLayer({
+            count: 1200,
+            size: 0.04,
+            radius: 12,
+            branches: 3,
+            spin: 1,
+            randomness: 2,
+            randomnessPower: 1,
+            colorInside: '#ffffff',
+            colorOutside: '#aaaaff',
+            opacity: 0.6
+        }, textures.default);
+
+
+        // --- 5. 双击暂停/恢复逻辑 ---
+        let isPaused = false;
+        let resumeTimeout = null;
+        window.addEventListener('dblclick', () => {
+            if (!isPaused) {
+                isPaused = true;
+        
+                resumeTimeout = setTimeout(() => {
+                    resumeGame();
+                }, 3000);
+            } else {
+                if (resumeTimeout) {
+                    clearTimeout(resumeTimeout);
+                    resumeTimeout = null;
+                }
+                resumeGame();
+            }
+        });
+
+        function resumeGame() {
+            isPaused = false;
+        }
+
+        // --- 6. 动画循环 ---
+        const clock = new THREE.Clock();
+
+        const tick = () => {
+            const elapsedTime = clock.getElapsedTime();
+
+            if (!isPaused) {
+                // 减慢了旋转速度，因为在平视角度下，太快会晕
+                galaxyGroup.rotation.y = elapsedTime * 0.05;
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+            window.requestAnimationFrame(tick);
+        };
+
+        tick();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

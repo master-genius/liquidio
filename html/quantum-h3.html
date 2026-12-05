@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>量子电子云 - 高级视觉版</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #info {
+            position: absolute;
+            top: 25px;
+            left: 25px;
+            color: #00d4ff;
+            pointer-events: none;
+            text-shadow: 0 0 10px rgba(0,212,255,0.5);
+        }
+        #info h1 { margin: 0; font-size: 22px; letter-spacing: 2px; }
+        .controls {
+            position: absolute;
+            bottom: 30px;
+            right: 30px;
+            background: rgba(15, 15, 25, 0.85);
+            padding: 20px;
+            border-radius: 12px;
+            color: #eee;
+            border: 1px solid #334;
+            backdrop-filter: blur(10px);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            width: 200px;
+        }
+        .controls label { display: block; margin-bottom: 8px; font-size: 13px; color: #889; }
+        .controls input { width: 100%; margin-bottom: 15px; cursor: pointer; accent-color: #00d4ff; }
+        #orbital-name { font-weight: bold; color: #fff; margin-top: 5px; font-size: 18px; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="info"></div>
+
+    <div class="controls" style="font-size: 80%;padding:0.25rem;transform: rotateX(90deg);">
+        <label>主量子数 n: <span id="val-n" style="color:#00d4ff">1</span></label>
+        <input type="range" id="input-n" min="1" max="4" step="1" value="2" style="transform: scale(0.85);">
+        
+        <label>角量子数 l (形状): <span id="val-l" style="color:#00d4ff">0</span></label>
+        <input type="range" id="input-l" min="0" max="0" step="1" value="0" style="transform: scale(0.85);">
+        
+        <label>磁量子数 m (方向): <span id="val-m" style="color:#00d4ff">0</span></label>
+        <input type="range" id="input-m" min="0" max="0" step="1" value="0" style="transform: scale(0.85);">
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "./three/three.module.min.js",
+                "three/addons/": "./three/addons/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- 核心逻辑 ---
+        
+        // 1. 生成发光圆点贴图
+        function createGlowTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64;
+            canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+
+            // 径向渐变：中心不透明白色，边缘透明
+            const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            gradient.addColorStop(0.2, 'rgba(255, 255, 255, 0.8)');
+            gradient.addColorStop(0.5, 'rgba(255, 255, 255, 0.2)');
+            gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, 64, 64);
+
+            const texture = new THREE.CanvasTexture(canvas);
+            return texture;
+        }
+
+        // 2. 简化的量子波函数数学
+        const laguerre = (n, l, r) => {
+            if (n === 1) return 1;
+            if (n === 2 && l === 0) return 1 - r / 2;
+            if (n === 3 && l === 0) return 1 - r + r * r / 6;
+            return 1;
+        };
+
+        const angularPart = (l, m, theta, phi) => {
+            if (l === 0) return 1;
+            if (l === 1) {
+                if (m === 0) return Math.cos(theta); // pz
+                return Math.sin(theta) * Math.cos(phi); // px/py
+            }
+            if (l === 2) {
+                if (m === 0) return 3 * Math.pow(Math.cos(theta), 2) - 1;
+                return Math.sin(theta) * Math.cos(theta);
+            }
+            return 1;
+        };
+
+        // --- 初始化场景 ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(8, 8, 15);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        // 粒子系统
+        const PARTICLE_COUNT = 36000;
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+
+        const material = new THREE.PointsMaterial({
+            size: 0.18,
+            map: createGlowTexture(), // 使用模糊圆点贴图
+            transparent: true,
+            opacity: 0.8,
+            blending: THREE.AdditiveBlending, // 叠加模式，让密集处更亮
+            depthWrite: false, // 关键：关闭深度写入防止方块遮挡
+            vertexColors: true
+        });
+
+        const particleSystem = new THREE.Points(geometry, material);
+        scene.add(particleSystem);
+
+        // 更新轨道数据
+        function updateOrbitals() {
+            const n = parseInt(document.getElementById('input-n').value);
+            const l = parseInt(document.getElementById('input-l').value);
+            const m = parseInt(document.getElementById('input-m').value);
+            /* const n = 2;
+            const l = 0;
+            const m = 0; */
+
+            let count = 0;
+            const range = n * 5; 
+
+            while (count < PARTICLE_COUNT) {
+                const x = (Math.random() - 0.5) * range * 2;
+                const y = (Math.random() - 0.5) * range * 2;
+                const z = (Math.random() - 0.5) * range * 2;
+
+                const r = Math.sqrt(x*x + y*y + z*z);
+                if (r === 0) continue;
+                
+                const theta = Math.acos(z / r);
+                const phi = Math.atan2(y, x);
+
+                // 计算概率密度
+                const rho = (2 * r) / n;
+                const radial = Math.exp(-rho / 2) * Math.pow(rho, l) * laguerre(n, l, rho);
+                const angular = angularPart(l, m, theta, phi);
+                const prob = Math.pow(radial * angular, 2);
+                
+                // 蒙特卡洛接受判别
+                if (Math.random() < prob * 15) {
+                    positions[count * 3] = x;
+                    positions[count * 3 + 1] = y;
+                    positions[count * 3 + 2] = z;
+
+                    const color = new THREE.Color();
+                    // 颜色逻辑：核心偏白/青，外围偏蓝/紫
+                    const hue = 0.5 + (r / range) * 0.2;
+                    color.setHSL(hue, 0.8, 0.4 + prob * 0.5);
+                    
+                    colors[count * 3] = color.r;
+                    colors[count * 3 + 1] = color.g;
+                    colors[count * 3 + 2] = color.b;
+                    
+                    count++;
+                }
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            geometry.attributes.position.needsUpdate = true;
+            geometry.attributes.color.needsUpdate = true;
+            
+            const orbitalTypes = ['s', 'p', 'd', 'f'];
+            //document.getElementById('orbital-name').innerText = `${n}${orbitalTypes[l]}轨道 (m=${m})`;
+        }
+
+        // UI 交互
+        const inputN = document.getElementById('input-n');
+        const inputL = document.getElementById('input-l');
+        const inputM = document.getElementById('input-m');
+
+        function syncUI() {
+            const n = parseInt(inputN.value);
+            inputL.max = n - 1;
+            if (parseInt(inputL.value) > n - 1) inputL.value = n - 1;
+            
+            const l = parseInt(inputL.value);
+            inputM.min = -l;
+            inputM.max = l;
+            if (Math.abs(parseInt(inputM.value)) > l) inputM.value = 0;
+
+            document.getElementById('val-n').innerText = inputN.value;
+            document.getElementById('val-l').innerText = inputL.value;
+            document.getElementById('val-m').innerText = inputM.value;
+            
+            updateOrbitals();
+        }
+
+        [inputN, inputL, inputM].forEach(el => el.addEventListener('input', syncUI));
+
+        // 动画
+        function animate() {
+            requestAnimationFrame(animate);
+            particleSystem.rotation.y += 0.0015;
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        syncUI();
+        animate();
+    </script>
+</body>
+</html>

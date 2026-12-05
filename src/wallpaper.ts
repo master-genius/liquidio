@@ -456,7 +456,7 @@ export async function applyWallpaper(opts: {
     if (dirs.length >= 5) break;
   }
 
-  const source: WallpaperSource = opts.source ?? "builtinSvg";
+  const source: WallpaperSource = opts.source ?? "builtinImage";
 
   // 签名必须含**全部会影响加载的字段**：
   //   · 只取第一个目录的话，改第 2~5 个目录不会触发重载；
