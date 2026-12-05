@@ -267,13 +267,31 @@ export function allThemes(custom: ThemeDef[]): ThemeDef[] {
  *
  * 颗粒**同色系**：每个像素围绕主题背景色小幅抖动（±26/通道）——暗色主题出
  * 深色系颗粒、亮色主题出浅色系颗粒，绝不会在暗底上冒出发亮的灰白点。
- * alpha 由「磨砂程度」设置换算而来。按 (背景色, alpha) 缓存，换主题/调程度
- * 时才重新生成。
+ *
+ * ⚠ 贴图恒为**不透明**（alpha=255），强度由 CSS 的 --frost-alpha 表达。
+ *   这是性能关键，不是风格选择：早先把「磨砂程度」换算出的 alpha 烧进像素，
+ *   缓存 key 是 `${bg}:${alpha}`，于是拖滑杆每一格都 cache miss、重新编码。
+ *   P37 实测（WebKitGTK）：单次 79ms、拖 20 格 962ms（每格 45.8ms，
+ *   单帧预算 16.7ms 的 2.7 倍）—— 这就是「打开设置就卡、关掉玻璃也卡」的元凶。
+ *   alpha 本质是合成期参数，交给 ::before 的 opacity 即可，没有任何理由烘焙进纹理。
+ *   改后每格 0.095ms（P37 实测），约 480 倍。
+ *
+ * 编码用 **WebP quality=1.0**：本引擎在该取值下走无损路径。
+ *   P38 实测同一份噪点数据：
+ *     png            40ms / 185842 字节 / MAE 0
+ *     webp q=1.0      3ms /  16599 字节 / MAE 0      ← 无损且最快，选它
+ *     webp q=0.95    17ms /  46343 字节 / MAE 1.215
+ *     webp q=0.7     13ms /  23003 字节 / MAE 3.990
+ *   随机噪点是最大熵数据，PNG 的预测滤波完全失效、熵编码做大量无用功；
+ *   有损 WebP 反而更慢（要做 DCT+量化）且会衰减高频 —— 而高频正是噪点本身。
+ *   故无损 WebP 在速度与保真上同时占优，不存在取舍。
+ *
+ * 按背景色缓存：同一主题只生成一次，换主题才重算。
  */
 
 const frostCache = new Map<string, string>();
-export function frostNoiseUrl(bg: string, alpha: number): string {
-  const key = `${bg}:${alpha}`;
+export function frostNoiseUrl(bg: string): string {
+  const key = bg;
   const hit = frostCache.get(key);
   if (hit) return hit;
   const m = bg.replace("#", "");
@@ -294,12 +312,15 @@ export function frostNoiseUrl(bg: string, alpha: number): string {
     img.data[i] = clamp(br + j);
     img.data[i + 1] = clamp(bgc + j);
     img.data[i + 2] = clamp(bb + j);
-    img.data[i + 3] = alpha;
+    img.data[i + 3] = 255; // 恒不透明：强度交给 CSS --frost-alpha（见函数头注释）
   }
   ctx.putImageData(img, 0, 0);
-  const url = `url(${c.toDataURL("image/png")})`;
-  // 上限保留少量条目：既缓存玻璃(固定 alpha)与磨砂(可变 alpha)两张，又避免反复
-  // 调滑杆时无限累积 data URL。超出时淘汰最早插入的一条。
+  // WebP q=1.0 在本引擎为无损（P38 实测 MAE=0），3ms vs PNG 40ms。
+  // 若某引擎不支持 WebP 编码，toDataURL 会静默退回 image/png —— 仍然正确，只是慢，
+  // 因此不需要能力探测分支。
+  const url = `url(${c.toDataURL("image/webp", 1.0)})`;
+  // 缓存键只剩背景色：条目数 = 用过的主题数。留 6 条足够覆盖常用主题来回切换，
+  // 超出时淘汰最早插入的一条（避免长期使用后无限累积 data URL）。
   if (frostCache.size >= 6) frostCache.delete(frostCache.keys().next().value as string);
   frostCache.set(key, url);
   return url;

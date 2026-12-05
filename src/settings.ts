@@ -65,8 +65,12 @@ function applySettings() {
   root.dataset.frost = frosted ? "1" : "0";
   if (frosted) {
     const bg = activeTheme().colors.background ?? "#10151c";
+    // 贴图恒不透明，强度由 --frost-alpha 表达（0–100 → 0–0.45 ≈ 原 alpha 0–115/255）。
+    // ⚠ 不要把强度再烧回贴图：那会让缓存 key 随滑杆每格变化、每格重编码，
+    //   P37 实测每格 45.8ms（掉 2.7 帧），是设置面板卡顿的元凶。
     const alpha = Math.round(Math.min(100, Math.max(0, s.frostStrength)) * 0.45);
-    root.style.setProperty("--frost-noise", frostNoiseUrl(bg, alpha));
+    root.style.setProperty("--frost-noise", frostNoiseUrl(bg));
+    root.style.setProperty("--frost-alpha", String(alpha / 255));
   }
   for (const fn of listeners) fn(s);
   // 壁纸：目录/间隔变化才重载图片，压暗与顶栏透明度是纯 CSS 每次同步。

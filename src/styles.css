@@ -381,6 +381,11 @@ body {
   border-radius: inherit;
   background-image: var(--frost-noise, none);
   background-size: 128px 128px;
+  /* 颗粒强度：贴图恒不透明，浓淡全靠这里。
+     ⚠ opacity<1 会让本层成为合成层，但**不影响壁纸玻璃采样** ——
+       #app[data-wallpaper="1"]::before 是 display:none，两者互斥，
+       壁纸模式下本层根本不渲染，不存在采样冲突。 */
+  opacity: var(--frost-alpha, 0.18);
 }
 
 /*
