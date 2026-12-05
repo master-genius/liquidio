@@ -71,15 +71,22 @@ async function bootstrap() {
   const syncTabCounter = () => {
     if (!tabCounter) return;
     const all = tabs.tabs;
+    // 少于 2 个标签页时不显示：[1/1] 没有信息量，反而占着标题栏中央
     if (all.length < 2) {
       tabCounter.hidden = true;
       tabCounter.textContent = "";
       return;
     }
     const idx = all.findIndex((t) => t.id === tabs.activeTabId);
-    // findIndex 为 -1 表示此刻没有活动 tab（切换瞬间）；此时保留上一次文本，
-    // 不要显示 [0/N] —— 那是个不存在的序号。
-    if (idx < 0) return;
+    // 找不到活动 tab：说明 activeTabId 此刻不指向任何一个现存 tab。
+    // 此时必须隐藏而不是保留上次文本 —— 一个不指向任何 tab 的序号是错误信息。
+    // 正常路径下 activate 已有存在性守卫不会产生该状态，这里是防御：
+    // 宁可什么都不显示，也不要显示陈旧值。
+    if (idx < 0) {
+      tabCounter.hidden = true;
+      tabCounter.textContent = "";
+      return;
+    }
     tabCounter.hidden = false;
     tabCounter.textContent = `[${idx + 1}/${all.length}]`;
     tabCounter.title = `当前第 ${idx + 1} 个，共 ${all.length} 个标签页`;

@@ -321,6 +321,21 @@ export class TabManager {
   }
 
   activate(tabId: string) {
+    /**
+     * 存在性守卫：tabId 必须仍在这个 TabManager 里。
+     *
+     * 为什么必须有：`activate` 是无条件写 `activeTabId` 的，而几个调用方会
+     * 传入**已经关闭的 tab 对象引用** —— 最典型的是卡片浮层（dock.ts:160/212）：
+     * 关闭一个忙碌 tab 时 `requestCloseTab` 是 async（要 await 确认弹窗），
+     * 而卡片重建走 `setTimeout(120ms/400ms)`；在这个窗口内点到残留卡片，
+     * 就会把 activeTabId 指向一个已不存在的 tab。
+     *
+     * 后果不只是计数器显示陈旧 —— 那个悬空的 activeTabId 会让 `tabs.active`
+     * 返回 null，进而使跟随它的逻辑（终端 refit、面板同步、会话快照）静默跳过。
+     * 所以这是**先于计数器功能就存在**的状态管理缺陷，这里一并根治。
+     */
+    if (!this.tabs.some((t) => t.id === tabId)) return;
+
     const prevTab = this.active;
     // 旧标签页 pane 停止光标闪烁
     if (prevTab && prevTab.id !== tabId) {
@@ -557,6 +572,10 @@ export class TabManager {
       else {
         this.activeTabId = null;
         this.onLayoutChange?.();
+        // 已无任何标签页：计数器必须先隐藏。
+        // 不能只依赖 onNewTabRequest —— 默认模式（"local"）里它同步新建 tab 会连带
+        // 刷新，但 **"dialog" 模式下用户取消就不建任何 tab**，计数器会永久停在旧值。
+        this.onTabsChanged?.();
         this.onNewTabRequest?.();
       }
     } else {
