@@ -326,15 +326,13 @@ body {
 #titlebar {
   display: flex;
   align-items: stretch;
-  /* 顶栏是导航层，且要**突出暗色**：它压在最上方，若太亮会与下方内容抢注意力。
-     做法不是提高整体不透明度（那会变成实色板），而是：
-       ① 底色换成比主题更暗的一档，并叠一层暗罩压低亮度
-       ② 保留 backdrop-filter，材料感仍在，只是整体压暗
-     不透明度仍由「顶栏不透明度」设置控制（默认 0.05），但基色偏暗，
-     所以看起来是「一块暗玻璃」而不是「一层浅灰」。 */
-  background:
-    linear-gradient(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.42)),
-    color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100%), transparent);
+  /* 「顶栏不透明度」直接就是底色的 alpha，全量程线性：0 = 全透、1 = 实色。
+     ⚠ 这里曾叠一层 linear-gradient(rgba(0,0,0,.42)) 暗罩来「突出暗色」——
+       那层罩子**不受设置控制**，等于给不透明度设了 42% 的地板：
+       用户拖到 5% 实际仍有 ~45% 遮光，表现为「设了 5% 却不怎么透明」。
+       已移除。顶栏压暗靠主题基色本身（暗色主题天然暗），不靠额外罩子；
+       若将来还要压暗，必须让它随 --titlebar-alpha 一起缩放，不得设地板。 */
+  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.05) * 100%), transparent);
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
   border-bottom: 1px solid rgba(255, 255, 255, 0.10);
