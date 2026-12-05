@@ -43,6 +43,8 @@ export type HfileSpec = {
   withShell: boolean;
   dir: string | null;
   remote: string | null;
+  /** -w 浮层不透明度（null = 跟随终端玻璃设置）。来自 `liofile -w -a <0~1>` */
+  alpha: number | null;
 };
 
 /** liossh 控制面命令解析结果：out 为脚本预先 mktemp 的响应文件路径，
@@ -54,6 +56,19 @@ export type HctlSpec =
   | { mode: "killconn"; out: string; target: string; claim: string; force: boolean }
   | { mode: "dump"; out: string; lines: number; all: boolean }
   | { mode: "open"; out: string; name: string; by?: string };
+
+/**
+ * 解析 `-a/--alpha` 的不透明度参数。返回 null 表示「未指定，跟随终端玻璃」。
+ *
+ * 只接受 0~1 的有限数：越界或非法值一律当作未指定 —— 宁可退回默认观感，
+ * 也不要因为一个笔误得到「全透明看不清」或「全实心盖住终端」。
+ */
+function parseAlpha(raw: string): number | null {
+  if (!raw) return null;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 0 || v > 1) return null;
+  return v;
+}
 
 /** base64 → UTF-8 字符串（liossh 各字段单独 base64，避免分隔符冲突）。失败返回空串。 */
 function b64utf8(s: string): string {
@@ -206,7 +221,7 @@ export class Pane {
   /** 内建 lioexit 命令：仅本地终端触发，宿主据此直接退出 LiquidIO（跳过确认，仍保存会话） */
   onHexit: (() => void) | null = null;
   /** 内建 lioimage 命令：仅本地终端触发，paths 为图片绝对路径数组 */
-  onHimage: ((paths: string[], withShell: boolean, pane: Pane) => void) | null = null;
+  onHimage: ((paths: string[], withShell: boolean, pane: Pane, alpha: number | null) => void) | null = null;
   /** 内建 liofile 命令：仅本地终端触发，打开文件管理器面板 */
   onHfile: ((spec: HfileSpec, pane: Pane) => void) | null = null;
   /** 内建 liossh 控制面命令（listconn）：仅本地终端触发，宿主查合并视图并写响应文件 */
@@ -327,7 +342,13 @@ export class Pane {
           if (tok && tok === this.liosshToken) {
             const raw = b64utf8(f.paths ?? "");
             const paths = raw.split("\n").map((s) => s.trim()).filter(Boolean);
-            if (paths.length > 0) this.onHimage?.(paths, (f.w ?? "0") === "1", this);
+            if (paths.length > 0)
+              this.onHimage?.(
+                paths,
+                (f.w ?? "0") === "1",
+                this,
+                parseAlpha(b64utf8(f.a ?? "")),
+              );
           }
         }
       } catch {
@@ -352,6 +373,7 @@ export class Pane {
                 withShell: (f.w ?? "0") === "1",
                 dir: b64utf8(f.d ?? "") || null,
                 remote: b64utf8(f.r ?? "") || null,
+                alpha: parseAlpha(b64utf8(f.a ?? "")),
               },
               this,
             );

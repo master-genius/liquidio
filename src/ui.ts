@@ -594,6 +594,11 @@ export function showHimageViewer(
   items: { name: string; load: () => Promise<string> }[],
   anchor: DOMRect | null = null,
   mountTarget?: HTMLElement,
+  /**
+   * -w 浮层不透明度（0~1）。null = 跟随终端玻璃（--glass-alpha）。
+   * 由 `lioimage -w -a <0~1>` 指定；写入 CSS 变量 --lioimage-alpha 覆盖默认值。
+   */
+  alpha: number | null = null,
 ): void {
   if (items.length === 0) return;
   let idx = 0;
@@ -937,6 +942,8 @@ export function showHimageViewer(
   // anchor 模式：弹窗占满终端区域，不使用全屏 overlay（非独占，可多开）
   if (anchor) {
     modal.classList.add("iv-anchored", "iv-compact");
+    // -a 指定时覆盖默认（CSS 里 .iv-anchored 的 --lioimage-alpha 默认取 --glass-alpha）
+    if (alpha !== null) modal.style.setProperty("--lioimage-alpha", String(alpha));
     modal.style.left = `${anchor.left}px`;
     modal.style.top = `${anchor.top}px`;
     modal.style.width = `${anchor.width}px`;
