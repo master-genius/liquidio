@@ -27,8 +27,37 @@ let imgB: HTMLImageElement | null = null;
 let dimLayer: HTMLElement | null = null;
 /** 玻璃层：#app 的绝对定位子元素，承担液态玻璃材质（与面板同类型） */
 let glassLayer: HTMLElement | null = null;
-/** HTML 壁纸层：自带脚本与 WebGL 的动态背景，走 wallpaper:// 协议 */
-let htmlFrame: HTMLIFrameElement | null = null;
+
+/**
+ * HTML 壁纸双缓冲槽位：两个 iframe 交替使用，下标 0/1。
+ *
+ * 为什么需要两个：切换页面时必须让**旧页面保持可见**直到新页面加载完成，
+ * 否则加载期间会露出纯色底 —— 用户看到的就是「背景闪一下」甚至
+ * 「页面没加载完、整窗全透明」。这与图片档 imgA/imgB 交叉淡入是同一思路。
+ *
+ * 槽位按需创建、用完即销毁（摘 src + 摘 DOM），同时最多存在 2 个。
+ */
+const htmlSlots: (HTMLIFrameElement | null)[] = [null, null];
+/** 当前可见的槽位下标；-1 = 没有可见的 HTML 页面 */
+let htmlSlotActive = -1;
+/** 当前生效的来源，用于判定「同档切换」——同档才保留旧画面 */
+let activeSource: WallpaperSource | null = null;
+
+/** HTML iframe 加载未完成的超时句柄（null = 无在飞加载） */
+let htmlTimer: number | null = null;
+/** HTML 加载轮次令牌：自增，用于作废过期的 load/error/超时回调 */
+let htmlLoadToken = 0;
+/** HTML 页面加载上界：超过即判失败并回退（协议错误未必触发 error 事件） */
+const HTML_LOAD_TIMEOUT_MS = 8000;
+
+/** 作废当前在飞的 HTML 加载（不改变 DOM，只让旧回调失效） */
+function cancelHtmlLoad(): void {
+  if (htmlTimer !== null) {
+    window.clearTimeout(htmlTimer);
+    htmlTimer = null;
+  }
+  htmlLoadToken++;
+}
 
 /** 图片文件路径（按文件名排序） */
 let paths: string[] = [];
@@ -38,7 +67,7 @@ let showA = true;
 let timer: number | null = null;
 /** 当前生效的配置签名，用于判断是否需要真正重建 */
 let activeSignature = "";
-/** 每次重建递增，用于丢弃过期的异步结果 */
+/** generation 每次重建递增，用于丢弃过期的异步结果 */
 let generation = 0;
 
 /** data URL 缓存（容量 3），避免同一张图反复读盘+编码 */
@@ -396,45 +425,141 @@ function startTimer(intervalSec: number): void {
  * 只取列表第一张：HTML 是完整渲染上下文（WebGL/着色器），
  * 反复重建 iframe 的代价远高于换一张图，故本档不参与轮播。
  */
-function showHtml(paths: string[], picked: string): void {
+function showHtml(
+  files: string[],
+  picked: string,
+  onLoaded: (slot: number) => void,
+  onFail: () => void
+): void {
   // 按文件名匹配（配置里存的是文件名，不是全路径 —— 换机/换配置域仍有效）。
   // 找不到就退回首个：用户删了那个页面时不该整档黑屏。
   const hit = picked
-    ? paths.find((p) => (p.split("/").pop() ?? "") === picked)
+    ? files.find((p) => (p.split("/").pop() ?? "") === picked)
     : undefined;
-  const target = hit ?? paths[0];
-  if (!target) return;
+  const target = hit ?? files[0];
+  if (!target) {
+    onFail();
+    return;
+  }
   // 绝对路径 → 相对 wallpapers/ 的路径（后端协议以 wallpapers/ 为根）
   const marker = "/wallpapers/";
   const idx = target.lastIndexOf(marker);
   const rel = idx >= 0 ? target.slice(idx + marker.length) : target.split("/").pop() ?? "";
   const url = "wallpaper://localhost/" + rel.split("/").map(encodeURIComponent).join("/");
 
-  if (!htmlFrame) {
-    htmlFrame = document.createElement("iframe");
-    htmlFrame.id = "wallpaper-html";
-    htmlFrame.setAttribute("aria-hidden", "true");
-    // 不加 sandbox：内置页面都是自己的代码，且 sandbox 会连带禁掉脚本与同源，
-    // 那样 three.js 直接跑不起来。
-    const app = document.getElementById("app");
-    if (app) app.insertBefore(htmlFrame, app.firstChild);
-    else document.body.appendChild(htmlFrame);
+  // 同一 URL 已在可见槽里：无需重建（避免重复加载同一页面白烧一个 WebGL 上下文）。
+  // 但要顺手作废在飞的加载 —— 用户已经切回当前页，那个待切换的页面不该再上屏。
+  if (htmlSlotActive >= 0) {
+    const cur = htmlSlots[htmlSlotActive];
+    if (cur && cur.dataset.url === url) {
+      cancelHtmlLoad();
+      destroySlot(htmlSlotActive === 0 ? 1 : 0);
+      onLoaded(htmlSlotActive);
+      return;
+    }
   }
-  if (htmlFrame.src !== url) htmlFrame.src = url;
-  htmlFrame.classList.add("enabled");
+
+  // 上一轮未完成的加载作废：它的 load/error/超时回调不得再影响本轮状态。
+  cancelHtmlLoad();
+  const token = htmlLoadToken;
+
+  // 选一个空闲槽位：**绝不能复用当前可见的那个槽**，否则摘 src 的瞬间
+  // 旧画面就没了 —— 双缓冲的意义正在于此。
+  //   可见槽 = 0 → 用 1
+  //   可见槽 = 1 → 用 0
+  //   无可见槽 → 用 0（首次启用）
+  // 若目标槽里残留着上次未成功的加载，destroySlot 会先彻底回收再复用。
+  const slot = htmlSlotActive === 0 ? 1 : 0;
+  destroySlot(slot);
+
+  const frame = document.createElement("iframe");
+  frame.className = "wallpaper-html-frame";
+  frame.setAttribute("aria-hidden", "true");
+  frame.dataset.url = url;
+  // 加载期间不可见：靠 CSS 的 .active 控制，这里保持「未激活」。
+  // 不加 sandbox：内置页面都是自己的代码，且 sandbox 会连带禁掉脚本与同源，
+  // 那样 three.js 直接跑不起来。
+  htmlSlots[slot] = frame;
+
+  frame.onload = () => {
+    if (token !== htmlLoadToken) return; // 已被新一轮加载取代
+    if (htmlTimer !== null) {
+      window.clearTimeout(htmlTimer);
+      htmlTimer = null;
+    }
+    frame.onload = null;
+    frame.onerror = null;
+    // 只把「候选槽」交出去，**不在这里切换可见性**。
+    // 裁决权在 onLoaded：它还要过 gen 这一关（配置可能已变）。
+    // 若在此处就点亮并销毁旧槽，遇到 gen 失效时会出现「新画面已上屏、
+    // 旧画面已销毁，但状态仍是未启用」的半截状态。
+    onLoaded(slot);
+  };
+  frame.onerror = () => {
+    if (token !== htmlLoadToken) return;
+    failHtmlLoad(slot, onFail);
+  };
+
+  // 超时兜底：协议/资源错误在部分引擎里只表现为「一直空白」，
+  // error 事件可能永不触发，故必须有时间上界。
+  htmlTimer = window.setTimeout(() => {
+    if (token !== htmlLoadToken) return;
+    failHtmlLoad(slot, onFail);
+  }, HTML_LOAD_TIMEOUT_MS);
+
+  // ⚠ 顺序：**先设 src、后插入 DOM**。
+  //   新建的 iframe 一插入就会先加载 about:blank 并触发一次 load —— 若此时
+  //   处理器已挂上，那次 load 会被误判成「页面加载成功」，把空白 iframe 点亮，
+  //   于是又回到全透明。先设 src 再插入，整个过程只有一次导航（到目标 URL）。
+  frame.setAttribute("src", url);
+  const app = document.getElementById("app");
+  if (app) app.insertBefore(frame, app.firstChild);
+  else document.body.appendChild(frame);
 }
 
-/** 卸载 HTML 壁纸：移除 src 让页面销毁，释放 WebGL 上下文与 rAF 循环 */
-function teardownHtml(): void {
-  if (!htmlFrame) return;
-  htmlFrame.classList.remove("enabled");
-  // 必须先摘 src 再谈复用：留着 src 的隐藏 iframe 仍在跑 rAF 与 WebGL，
+/** 销毁一个槽位：摘处理器 → 摘 src（释放 WebGL/rAF）→ 摘 DOM → 清引用 */
+function destroySlot(index: number): void {
+  const frame = htmlSlots[index];
+  if (!frame) {
+    htmlSlots[index] = null;
+    return;
+  }
+  frame.onload = null;
+  frame.onerror = null;
+  // 必须先摘 src：留着 src 的隐藏 iframe 仍在跑 rAF 与 WebGL，
   // 那是「切走了但 GPU 还在烧」的典型泄漏。
-  //
-  // 摘 src 会让页面重建，所以**上游必须保证只在签名真变时才走到这里**。
-  // 若把「与加载无关的字段」混进 applyWallpaper 的签名，拖个透明度滑杆
-  // 就会让背景闪一下甚至消失 —— 那正是本模块签名注释反复强调的边界。
-  htmlFrame.removeAttribute("src");
+  frame.removeAttribute("src");
+  frame.remove();
+  htmlSlots[index] = null;
+  if (htmlSlotActive === index) htmlSlotActive = -1;
+}
+
+/** 销毁全部槽位（切换档 / 关闭壁纸时必须调用，确保不残留 WebGL 上下文） */
+function destroyAllSlots(): void {
+  cancelHtmlLoad();
+  destroySlot(0);
+  destroySlot(1);
+  htmlSlotActive = -1;
+}
+
+/**
+ * HTML 加载失败：只销毁**本次**的槽位，**不碰可见槽**。
+ *
+ * 这是「失败要保住旧画面」的关键：若把可见槽一起销毁，切换页面失败时
+ * 用户会突然失去背景（旧的也没了）—— 那正是要避免的退化。
+ * 无可见槽（首次启用即失败）时才真正回退到内置图片。
+ */
+function failHtmlLoad(slot: number, onFail: () => void): void {
+  cancelHtmlLoad();
+  destroySlot(slot);
+  onFail();
+}
+
+/** 卸载 HTML 壁纸：销毁全部槽位，释放 WebGL 上下文与 rAF 循环 */
+function teardownHtml(): void {
+  // 在飞加载必须一并作废：否则它的超时回调会在切走几秒后突然触发回退，
+  // 把用户已经切好的其它档顶掉。
+  destroyAllSlots();
 }
 
 /** 清空壁纸层（目录为空/无效/关闭时） */
@@ -472,13 +597,9 @@ function teardown(): void {
   document.getElementById("app")?.removeAttribute("data-wallpaper");
 }
 
-/**
- * 应用壁纸设置。幂等：配置未变时直接返回，不重载图片。
- *
- * 签名只含「会影响加载」的字段（目录 + 间隔）。压暗与顶栏透明度是纯 CSS，
- * 每次调用都同步应用，不触发图片重载。
- */
-export async function applyWallpaper(opts: {
+/** applyWallpaper 的入参。抽成具名类型：编排层与两个挂载单元共用同一份形状，
+ *  回退路径（fallbackToBuiltinImage）也要把整份配置传下去。 */
+export interface ApplyOpts {
   source: WallpaperSource;
   comboSvg: boolean;
   comboImage: boolean;
@@ -489,7 +610,15 @@ export async function applyWallpaper(opts: {
   glassAlpha: number;
   glassBlur: number;
   html: string;
-}): Promise<void> {
+}
+
+/**
+ * 应用壁纸设置。幂等：配置未变时直接返回，不重载图片。
+ *
+ * 签名只含「会影响加载」的字段（目录 + 间隔）。压暗与顶栏透明度是纯 CSS，
+ * 每次调用都同步应用，不触发图片重载。
+ */
+export async function applyWallpaper(opts: ApplyOpts): Promise<void> {
   applyDim(opts.dim);
   applyTitlebarAlpha(opts.titlebarAlpha);
   applyGlassAlpha(opts.glassAlpha);
@@ -516,7 +645,25 @@ export async function applyWallpaper(opts: {
   if (signature === activeSignature) return;
   activeSignature = signature;
 
-  teardown();
+  // 切换档（来源变了）才彻底拆除；同档（如 HTML 换另一页）保留旧画面。
+  //
+  // 这是双缓冲的前提：teardown() 会销毁全部槽位，同档换页时若调用它，
+  // 旧页面在新页面加载完成前就被移除 —— 用户看到纯色底闪一下，
+  // 正是「页面没加载完、背景消失」的观感来源。同档时把旧画面的清理
+  // 推迟到新页面 load 成功的那一刻（由 showHtml 的交换逻辑完成）。
+  const sameHtmlSource =
+    activeSource === "builtinHtml" && source === "builtinHtml" && htmlSlotActive >= 0;
+  if (!sameHtmlSource) {
+    teardown(); // 内部已 generation++
+  } else {
+    // 同档换页不走 teardown()，但 generation 必须照常递增：
+    // 它承担「作废所有在飞的异步结果（图片解码、列目录、旧回退）」的职责。
+    // 漏掉这一步会让上一轮的 await 在返回后误判自己是当前轮，
+    // 把已经过期的画面/定时器种回来。
+    generation++;
+    stopTimer(); // 轮播表属于旧页面，换页后必须停掉
+  }
+  activeSource = source;
   const gen = generation;
 
   // 真关闭：teardown() 已把壁纸/压暗/玻璃三层退场、摘掉 data-wallpaper、
@@ -534,6 +681,9 @@ export async function applyWallpaper(opts: {
     (source === "combo" && (opts.comboSvg || opts.comboImage));
   if (!hasBuiltin && dirs.length === 0) {
     document.title = "LiquidIO [wp:off]";
+    // 同档路径没走 teardown()：旧 HTML 画面此时必须显式销毁，
+    // 否则 iframe 留在 DOM 里继续跑 WebGL/rAF，成为无人回收的泄漏。
+    if (sameHtmlSource) teardown();
     return; // 关闭壁纸
   }
 
@@ -548,29 +698,34 @@ export async function applyWallpaper(opts: {
   if (gen !== generation) return;
   if (files.length === 0) {
     document.title = "LiquidIO [wp:empty]";
+    // 同上：列表为空时旧画面也在泄漏，显式收掉再退回纯色底。
+    if (sameHtmlSource) teardown();
     return; // 目录空/无效 → 静默退回纯色底
   }
 
-  // HTML 档：走 iframe，不建 img/玻璃层、不起轮播。
-  // 页面自己是完整渲染上下文（WebGL/着色器），与图片档是两套渲染路径。
+  // 分派到对应渲染路径。两条路径各自闭环，编排层不关心它们的内部状态。
   if (source === "builtinHtml") {
-    paths = files;
-    // ⚠ 顺序：先 ensureDom（只建 DOM），**再**设模式属性。
-    //   反过来会被 ensureDom 覆写（它曾无条件写 "1"），CSS 按图片档处理：
-    //   磨砂被隐藏、玻璃模糊保留，而图片层是空的 ⇒ 整窗全透明。
-    ensureDom();
-    document.getElementById("app")?.setAttribute("data-wallpaper", "html");
-    showHtml(files, opts.html ?? "");
-    // 玻璃层是 --glass-alpha 的唯一消费者，两档都要启用；
-    // HTML 档仅由 CSS 去掉 backdrop-filter，调节语义与图片档一致。
-    if (glassLayer) glassLayer.classList.add("enabled");
-    // 压暗层同样作用于 HTML 背景（z-index:1 在 iframe 之上、玻璃之下），
-    // 否则「壁纸压暗」滑杆在本档悬空 —— 与图片档行为不一致。
-    if (dimLayer && opts.dim > 0) dimLayer.classList.add("enabled");
-    console.info("[wallpaper] HTML 已启用", files.length, "个页面，选中", opts.html || "(首个)");
+    mountHtmlWallpaper(files, opts, gen);
     return;
   }
+  await mountImageWallpaper(files, opts, gen);
+}
 
+/**
+ * 挂载图片/SVG 档：让出底色 → 点亮三层 → 随机起点 → 起轮播。
+ *
+ * 为什么抽成独立单元而不是留在 applyWallpaper 里：
+ *   · HTML 档加载失败要复用它做回退，而回退**不能**递归调用 applyWallpaper ——
+ *     那会把 activeSignature 改成内置图片的签名，「配置里选的是 HTML」与
+ *     「实际显示的是图片」两个真相从此纠缠，用户下次改任意字段都会被
+ *     误判成签名未变而静默失效；
+ *   · 与 mountHtmlWallpaper 并列，两条渲染路径对称，编排层只做分派。
+ */
+async function mountImageWallpaper(
+  files: string[],
+  opts: ApplyOpts,
+  gen: number
+): Promise<void> {
   ensureDom();
   // 模式属性在 ensureDom 之后设（它只管 DOM，不碰模式）——
   // teardown 会清掉该属性，故每次启用都要补回，不能只在首次创建时设。
@@ -587,6 +742,7 @@ export async function applyWallpaper(opts: {
   // 反而会连续撞同一张、且有的图长期不出现。
   const start = Math.floor(Math.random() * paths.length);
   await showAt(start, gen, true);
+  if (gen !== generation) return; // 等解码期间配置已变：不再起表
   startTimer(opts.interval);
 
   // 启用汇总日志：壁纸失败时表现为「静默无图」，留一条带尺寸的日志便于排查
@@ -594,6 +750,103 @@ export async function applyWallpaper(opts: {
   const w = imgA?.naturalWidth ?? 0;
   const h = imgA?.naturalHeight ?? 0;
   console.info("[wallpaper] 已启用", paths.length, "张，起始", start, `${w}x${h}`);
+}
+
+/**
+ * 挂载 HTML 档。状态机（本档核心，也是历史 bug 的所在）：
+ *
+ *   空闲 ──showHtml──▶ 加载中 ──load──▶ 已启用
+ *                        │                │
+ *                        │                └─ 再次切页 ──▶ 加载中（旧页仍可见）
+ *                        └──error/超时──▶ 有旧页：保持不动 ／ 无旧页：回退图片
+ *
+ * 两条铁律：
+ *  ① 「加载中」绝不点亮新 iframe、也绝不设 data-wallpaper="html"。
+ *     旧实现跳过这一步直接进入「已启用」，于是 #app 让出底色而 iframe 还空白
+ *     ⇒ 整窗全透明（用户看到的「选择后失效、页面没加载完」）。
+ *  ② 同档换页时旧画面保留到新画面就绪（双缓冲）。这由 showHtml 的槽位
+ *     交换逻辑完成，本函数不参与。
+ */
+function mountHtmlWallpaper(files: string[], opts: ApplyOpts, gen: number): void {
+  ensureDom();
+  // ⚠ 此处**不**设 data-wallpaper="html"：要等 iframe 真正 load 成功。
+  // 也不写 paths：HTML 档不参与轮播（页面是完整渲染上下文，重建代价高），
+  // 写进去会让 resumeWallpaper 对 .html 路径起一个无意义的轮播表。
+  showHtml(
+    files,
+    opts.html ?? "",
+    (slot) => {
+      // 加载成功的唯一出口：这里才原子地「激活新槽 + 销毁旧槽 + 让出底色」。
+      // 三件事必须同处一个函数且中间无 await，否则任何一次 gen 失效都会
+      // 留下「画面已换但状态没换」或反过来的半截状态。
+      if (gen !== generation) {
+        // 迟到的成功回调：配置已变，本轮作废。
+        // 新槽是刚加载好的、从未上屏，直接回收即可（别让它成为隐形的
+        // WebGL 泄漏）；可见槽保持原样，用户不会看到任何闪动。
+        destroySlot(slot);
+        return;
+      }
+      const prev = htmlSlotActive;
+      htmlSlotActive = slot;
+      htmlSlots[slot]?.classList.add("active");
+      if (prev >= 0 && prev !== slot) destroySlot(prev);
+
+      document.getElementById("app")?.setAttribute("data-wallpaper", "html");
+      // 玻璃层是 --glass-alpha 的唯一消费者，两档都要启用；
+      // HTML 档仅由 CSS 去掉 backdrop-filter，调节语义与图片档一致。
+      if (glassLayer) glassLayer.classList.add("enabled");
+      // 压暗层同样作用于 HTML 背景（z-index:1 在 iframe 之上、玻璃之下），
+      // 否则「壁纸压暗」滑杆在本档悬空 —— 与图片档行为不一致。
+      if (dimLayer && opts.dim > 0) dimLayer.classList.add("enabled");
+      console.info("[wallpaper] HTML 已启用", files.length, "个页面，选中", opts.html || "(首个)");
+    },
+    () => {
+      // 加载失败/超时。
+      // 若还有可见页面（同档换页失败），旧画面仍完好 —— 保持不动即可，
+      // 绝不能回退成内置图片，那会把用户正在看的内容顶掉。
+      if (gen !== generation) return;
+      if (htmlSlotActive >= 0) {
+        console.warn("[wallpaper] HTML 页面加载失败，保留当前页面", opts.html || "(首个)");
+        return;
+      }
+      // 首次启用就没有可用画面 ⇒ 必须回退，不能停在「无壁纸」。
+      console.warn("[wallpaper] HTML 页面加载失败，回退到内置图片", opts.html || "(首个)");
+      void fallbackToBuiltinImage(opts);
+    }
+  );
+}
+
+/**
+ * HTML 档加载失败的回退：改用内置图片，再不行才退回纯色底。
+ *
+ * 刻意不改 activeSignature：用户的配置选择仍是 HTML，这里只是「本次渲染
+ * 降级」。否则配置与呈现会出现两个互相矛盾的真相（详见 mountImageWallpaper）。
+ * 用户重新选中另一页时签名自然会变，届时会重新尝试真正的 HTML 渲染。
+ */
+async function fallbackToBuiltinImage(opts: ApplyOpts): Promise<void> {
+  const gen = generation;
+  let files: string[] = [];
+  try {
+    files = await api.wallpaperList("builtinImage", true, true, []);
+  } catch (e) {
+    console.warn("[wallpaper] 回退时列内置图片失败", e);
+  }
+  if (gen !== generation) return;
+
+  if (files.length === 0) {
+    // 内置图片也没了：收干净 iframe，退回纯色底。
+    // 纯色底（--bg-rgba）与磨砂层在摘掉 data-wallpaper 后本就会生效。
+    teardown();
+    console.warn("[wallpaper] 内置图片为空，退回纯色底");
+    return;
+  }
+
+  // ⚠ 先销毁 HTML 槽位再挂图片：两条渲染路径互斥，同时存活等于
+  //   让一个看不见的 WebGL 上下文继续跑 rAF（GPU 持续占用）。这是本模块
+  //   最容易漏掉的一处回收 —— 回退路径绕过了 applyWallpaper 的 teardown()。
+  teardownHtml();
+  console.info("[wallpaper] 已回退到内置图片", files.length, "张");
+  await mountImageWallpaper(files, opts, gen);
 }
 
 /** 压暗强度：只写 CSS 变量，不擅自启用暗层（由 applyWallpaper 在有图时决定） */
@@ -616,7 +869,7 @@ export function applyGlassAlpha(alpha: number): void {
 
 /** 终端玻璃的模糊半径（0~120px）。只作用于终端，不影响面板/菜单/弹窗 */
 export function applyGlassBlur(px: number): void {
-  const v = Number.isFinite(px) ? Math.max(0, Math.min(120, Math.round(px))) : 0;
+  const v = Number.isFinite(px) ? Math.max(0, Math.min(120, Math.round(px))) : 25;
   document.documentElement.style.setProperty("--glass-blur", `${v}px`);
 }
 

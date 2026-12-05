@@ -431,9 +431,11 @@ fn default_glass_alpha() -> f64 {
 }
 
 fn default_glass_blur() -> u16 {
-    // 0 = 默认不做模糊：玻璃只保留半透明底色。
-    // 用户裁定的默认观感；需要模糊时在设置里调（0–120）。
-    0
+    // 25px：用户裁定的默认观感（原为 0 = 只保留半透明底色，
+    // 玻璃在壁纸上缺乏「材质感」，与液态玻璃档的 20px 观感割裂）。
+    // 取值理由：与 LIQUID_BLUR_PX（20）同量级，略高以补偿终端整屏面积的观感衰减；
+    // 仍在 0–120 全量程内，用户可自行调低到 0 退回旧行为。
+    25
 }
 
 /// 默认壁纸目录：~/.config/liquidio/wallpapers/（由包内素材首次启动播种而来）。
@@ -1622,5 +1624,33 @@ pub(crate) mod tests {
     /// 测试辅助：JSON 字面量 → Value（迁移判据看的是原始 JSON，不是反序列化结果）
     fn json(raw: &str) -> serde_json::Value {
         serde_json::from_str(raw).expect("测试 JSON 应合法")
+    }
+
+    /// glassBlur 默认 25，但 0 是**合法取值**，必须能往返。
+    ///
+    /// 这两件事容易混淆：默认值只回答「字段缺失时取什么」，
+    /// 不回答「0 该不该被当成没设置」。serde 的 `#[serde(default)]`
+    /// 只在键不存在时生效，显式的 0 走正常反序列化 —— 本测试锁死该语义，
+    /// 防止后人把默认值实现成「0 也算没设置」（如 `if v == 0 { default }`）。
+    #[test]
+    fn glass_blur_zero_is_a_real_value_not_missing() {
+        // ① 显式 0：保留 0，不得被默认值顶替
+        let s: Settings = serde_json::from_str(r#"{"glassBlur":0}"#).expect("应能解析");
+        assert_eq!(s.glass_blur, 0, "显式 0 必须保留：0 = 不模糊，是合法选择");
+
+        // ② 键缺失：才取默认 25
+        let s: Settings = serde_json::from_str(r#"{}"#).expect("应能解析");
+        assert_eq!(s.glass_blur, 25, "字段缺失才回落默认值");
+
+        // ③ 往返：0 → 序列化 → 反序列化，仍是 0
+        let mut s = Settings::default();
+        s.glass_blur = 0;
+        let text = serde_json::to_string(&s).expect("应能序列化");
+        let back: Settings = serde_json::from_str(&text).expect("应能反序列化");
+        assert_eq!(back.glass_blur, 0, "0 必须原样往返，不能在落盘/重载间漂移");
+
+        // ④ 上界方向同样不应被默认值干扰（对照组，确认默认值没覆盖合法值）
+        let s: Settings = serde_json::from_str(r#"{"glassBlur":120}"#).expect("应能解析");
+        assert_eq!(s.glass_blur, 120, "非默认的合法值同样必须保留");
     }
 }

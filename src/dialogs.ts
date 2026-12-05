@@ -1056,8 +1056,8 @@ export function showSettingsDialog() {
   input("glassAlpha").value = String(s.glassAlpha ?? 0.5);
   q<HTMLElement>(".wp-glass-alpha-val").textContent =
     `${Math.round((s.glassAlpha ?? 0.5) * 100)}%`;
-  input("glassBlur").value = String(s.glassBlur ?? 0);
-  q<HTMLElement>(".wp-glass-blur-val").textContent = `${s.glassBlur ?? 0} px`;
+  input("glassBlur").value = String(s.glassBlur ?? 25);
+  q<HTMLElement>(".wp-glass-blur-val").textContent = `${s.glassBlur ?? 25} px`;
   input("autoReconnect").checked = s.autoReconnect;
   input("showScrollbar").checked = s.showScrollbar;
   input("scrollback").value = String(sanitizeScrollback(s.scrollback));
