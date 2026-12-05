@@ -32,98 +32,98 @@ function t(
 // ---------- 暗色（16） ----------
 
 const DARK: ThemeDef[] = [
-  t("dark", "LiquidIO 暗色（默认）", "dark", "#d8dee9", "#10151c", "#88c0d0", "#3b4a5a80", [
-    "#7a7f86", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#c8ccd4",
-    "#767f89", "#ef7c86", "#a9d48a", "#f0cf8f", "#74bcf7", "#d48ae8", "#68c8d4", "#eceff4",
+  t("dark", "LiquidIO 暗色（默认）", "dark", "#d8dee9", "#0b1017", "#88c0d0", "#3b4a5a80", [
+    "#7a7f86", "#eb616b", "#96d26a", "#eec372", "#61afef", "#cd6bea", "#45c3d3", "#c8ccd4",
+    "#8c949c", "#f3a0a8", "#bee3a3", "#f6dfb2", "#9bcff9", "#e3a8f3", "#83d7e2", "#eceff4",
   ]),
-  t("one-dark", "One Dark", "dark", "#b1b8c4", "#282c34", "#46a1ec", "#3e445180", [
-    "#909397", "#e17078", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
-    "#8e939c", "#e17078", "#98c379", "#d19a66", "#61afef", "#c678dd", "#56b6c2", "#ffffff",
+  t("one-dark", "One Dark", "dark", "#c5cbd3", "#282c34", "#46a1ec", "#3e445180", [
+    "#909397", "#ed6a73", "#96d26a", "#eec372", "#61afef", "#cf72eb", "#45c3d3", "#abb2bf",
+    "#a4a8af", "#f18e95", "#acdb89", "#f2c396", "#86c2f3", "#db96f0", "#66cedb", "#ffffff",
   ]),
   t("dracula", "Dracula", "dark", "#f8f8f2", "#282a36", "#bd93f9", "#44475a90", [
     "#909196", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
     "#8390b7", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
   ]),
   t("nord", "Nord", "dark", "#d8dee9", "#2e3440", "#88c0d0", "#434c5e90", [
-    "#989ca4", "#cf888f", "#a3be8c", "#ebcb8b", "#81a1c1", "#b590af", "#88c0d0", "#e5e9f0",
-    "#969ca7", "#cf888f", "#a3be8c", "#ebcb8b", "#81a1c1", "#b590af", "#8fbcbb", "#eceff4",
+    "#989ca4", "#de818b", "#a2cb7e", "#f0cd86", "#75a2d0", "#c689bc", "#7cc7dc", "#e5e9f0",
+    "#acb1ba", "#e6a1a8", "#b7d79c", "#f4dcaa", "#93b7da", "#d3a5cc", "#9ce5e3", "#f2f4f7",
   ]),
   t("gruvbox-dark", "Gruvbox Dark", "dark", "#ebdbb2", "#282828", "#83a598", "#50494580", [
-    "#8e8e8e", "#dd6c67", "#98971a", "#d79921", "#61989a", "#bd7b99", "#689d6a", "#a89984",
-    "#9a8c7e", "#fb533f", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
+    "#8e8e8e", "#eb625b", "#9e9d14", "#dd9b1b", "#4eaaad", "#ce729c", "#55b059", "#a89984",
+    "#aea297", "#fc8173", "#e0e426", "#fbca57", "#88c9b0", "#dfa3b3", "#a5ce96", "#f4ecd7",
   ]),
-  t("solarized-dark", "Solarized Dark", "dark", "#aab6b6", "#002b36", "#839496", "#07364280", [
-    "#789198", "#e46462", "#859900", "#b58900", "#3694d5", "#dd629d", "#2aa198", "#eee8d5",
-    "#7f9095", "#d67147", "#859900", "#b58900", "#3694d5", "#8287cd", "#93a1a1", "#fdf6e3",
+  t("solarized-dark", "Solarized Dark", "dark", "#bcc5c5", "#002b36", "#839496", "#07364280", [
+    "#789198", "#eb5f5d", "#859900", "#b58900", "#2797e4", "#ea579d", "#1bb0a5", "#eee8d5",
+    "#95a3a7", "#efa281", "#a8c200", "#dea800", "#4ba8e9", "#888ff0", "#73eaea", "#fdf6e3",
   ]),
   t("tokyo-night", "Tokyo Night", "dark", "#c0caf5", "#1a1b26", "#7aa2f7", "#33467c80", [
-    "#828387", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
-    "#7e8298", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
+    "#828387", "#f7768e", "#9fdd5b", "#ebb15d", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+    "#9598aa", "#f99dae", "#b2e47d", "#efc281", "#a0bdf9", "#d4c0fa", "#a6deff", "#d3daf8",
   ]),
   t("catppuccin-mocha", "Catppuccin Mocha", "dark", "#cdd6f4", "#1e1e2e", "#89b4fa", "#585b7080", [
-    "#848692", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
-    "#838695", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
+    "#848692", "#f38ba8", "#9eec98", "#f9e2af", "#89b4fa", "#f7c2e9", "#8aecdc", "#bac2de",
+    "#999ba8", "#f7b0c4", "#bff2ba", "#fcf0d5", "#b0cdfc", "#fbe4f5", "#adf2e6", "#dfe2ec",
   ]),
   t("monokai", "Monokai", "dark", "#f8f8f2", "#272822", "#66d9ef", "#49483e90", [
-    "#8d8e8a", "#fa4988", "#a6e22e", "#e6db74", "#66d9ef", "#ae81ff", "#a1efe4", "#f8f8f2",
-    "#918e7e", "#fa4988", "#a6e22e", "#e6db74", "#66d9ef", "#ae81ff", "#a1efe4", "#f9f8f5",
+    "#8d8e8a", "#fa4988", "#a7e52b", "#ede16d", "#66d9ef", "#ae81ff", "#9df3e7", "#f8f8f2",
+    "#a8a699", "#fb71a2", "#b6e94f", "#f1e891", "#8be2f3", "#c8aaff", "#c1f7f0", "#fdfdfc",
   ]),
   t("github-dark", "GitHub Dark", "dark", "#c9d1d9", "#0d1117", "#58a6ff", "#1f6feb50", [
     "#777c83", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4",
     "#757d87", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc",
   ]),
   t("ayu-dark", "Ayu Dark", "dark", "#b3b1ad", "#0a0e14", "#59c2ff", "#273747a0", [
-    "#787a7f", "#ea6c73", "#91b362", "#f9af4f", "#53bdfa", "#fae994", "#90e1c6", "#c7c7c7",
-    "#7a7a7a", "#f07178", "#c2d94c", "#ffb454", "#59c2ff", "#ffee99", "#95e6cb", "#ffffff",
+    "#787a7f", "#ed6b73", "#94c451", "#f9af4f", "#53bdfa", "#fae994", "#85ecca", "#c7c7c7",
+    "#909090", "#f4969b", "#cde06e", "#ffc67d", "#82d1ff", "#fff5c2", "#b1f3dd", "#ffffff",
   ]),
   t("rose-pine", "Rosé Pine", "dark", "#e0def4", "#191724", "#9ccfd8", "#40384990", [
-    "#817f8d", "#eb6f92", "#4f889f", "#f6c177", "#9ccfd8", "#c4a7e7", "#ebbcba", "#e0def4",
-    "#817e96", "#eb6f92", "#4f889f", "#f6c177", "#9ccfd8", "#c4a7e7", "#ebbcba", "#e0def4",
+    "#817f8d", "#ed6f93", "#3d90b1", "#f6c177", "#92d6e2", "#c7a6f0", "#f3bab7", "#e0def4",
+    "#9794a8", "#f293ae", "#53a3c4", "#f9d29d", "#b2e2eb", "#ddc9f6", "#f9dbda", "#eeedf9",
   ]),
   t("rose-pine-moon", "Rosé Pine Moon", "dark", "#e0def4", "#232136", "#9ccfd8", "#44415a90", [
-    "#8a8899", "#eb6f92", "#4493b2", "#f6c177", "#9ccfd8", "#c4a7e7", "#ea9a97", "#e0def4",
-    "#8b879e", "#eb6f92", "#4493b2", "#f6c177", "#9ccfd8", "#c4a7e7", "#ea9a97", "#e0def4",
+    "#8a8899", "#ed6f93", "#329bc4", "#f6c177", "#92d6e2", "#c7a6f0", "#f29795", "#e0def4",
+    "#a19eb0", "#f293ae", "#4dacd2", "#f9d29d", "#b2e2eb", "#ddc9f6", "#f6bcb9", "#eeedf9",
   ]),
   t("kanagawa", "Kanagawa", "dark", "#dcd7ba", "#1f1f28", "#7e9cd8", "#2d4f6780", [
-    "#868689", "#cf6769", "#76946a", "#c0a36e", "#7e9cd8", "#957fb8", "#6a9589", "#c8c093",
-    "#878780", "#ec4f4f", "#98bb6c", "#e6c384", "#7fb4ca", "#938aa9", "#7aa89f", "#dcd7ba",
+    "#868689", "#df5c5f", "#6ea757", "#d0a85e", "#779de6", "#9a7bcb", "#57a891", "#c8c093",
+    "#9f9f99", "#f07474", "#acc888", "#edd4a6", "#99d4ec", "#aa98d7", "#89c2b7", "#eeebdd",
   ]),
-  t("everforest-dark", "Everforest Dark", "dark", "#d3c6aa", "#2d353b", "#7fbbb3", "#47525890", [
-    "#969da0", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#d3c6aa",
-    "#939da2", "#e67e80", "#a7c080", "#dbbc7f", "#7fbbb3", "#d699b6", "#83c092", "#fdf6e3",
+  t("everforest-dark", "Everforest Dark", "dark", "#ded5c0", "#2d353b", "#7fbbb3", "#47525890", [
+    "#969da0", "#ef7b7c", "#aace72", "#e7c073", "#70cabe", "#e394b9", "#75ce8b", "#d3c6aa",
+    "#a9b1b5", "#f39fa1", "#bcd990", "#edd096", "#8ed5cc", "#ebb4cf", "#93d9a4", "#fdf6e3",
   ]),
   t("night-owl", "Night Owl", "dark", "#d6deeb", "#011627", "#80a4c2", "#1d3b5380", [
-    "#748089", "#ef5350", "#22da6e", "#addb67", "#82aaff", "#c792ea", "#21c7a8", "#ffffff",
-    "#7e7e7e", "#ef5350", "#22da6e", "#ffeb95", "#82aaff", "#c792ea", "#7fdbca", "#ffffff",
+    "#748089", "#ef5350", "#1ce06d", "#b0e959", "#82aaff", "#ca90f2", "#1acead", "#ffffff",
+    "#939393", "#f27875", "#3ee784", "#fff3be", "#abc6ff", "#dcb5f6", "#92f1e0", "#ffffff",
   ]),
-  t("palenight", "Palenight", "dark", "#b3b9d5", "#292d3e", "#6b9aff", "#44425880", [
-    "#92949c", "#f07178", "#c3e88d", "#ffcb6b", "#82aaff", "#c792ea", "#89ddff", "#d0d0d0",
-    "#8d93b0", "#f07178", "#c3e88d", "#ffcb6b", "#82aaff", "#c792ea", "#89ddff", "#ffffff",
+  t("palenight", "Palenight", "dark", "#c8cde1", "#292d3e", "#6b9aff", "#44425880", [
+    "#92949c", "#f07178", "#c4f085", "#ffcb6b", "#82aaff", "#ca90f2", "#89ddff", "#d0d0d0",
+    "#a5aac1", "#f4969b", "#d6f4a9", "#ffd994", "#abc6ff", "#dcb5f6", "#b2e9ff", "#ffffff",
   ]),
   t("tomorrow-night", "Tomorrow Night", "dark", "#c5c8c6", "#1d1f21", "#81a2be", "#37383980", [
-    "#848687", "#cd6868", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
-    "#969896", "#cd6868", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#ffffff",
+    "#848687", "#dd5d5d", "#c2cd58", "#f0c674", "#75a4cd", "#bd8ecb", "#7cccc1", "#c5c8c6",
+    "#abacab", "#e47f7f", "#cdd677", "#f4d599", "#93b8d8", "#cdaad8", "#99d7cf", "#ffffff",
   ]),
-  t("oceanic-next", "Oceanic Next", "dark", "#c0c5ce", "#1b2b34", "#6699cc", "#33455080", [
-    "#889195", "#ec6269", "#99c794", "#fac863", "#6699cc", "#c594c5", "#5fb3b3", "#c0c5ce",
-    "#859199", "#ec6269", "#99c794", "#fac863", "#6699cc", "#c594c5", "#5fb3b3", "#d8dee9",
+  t("oceanic-next", "Oceanic Next", "dark", "#c3c8d0", "#1b2b34", "#6699cc", "#33455080", [
+    "#889195", "#ec6269", "#8fd388", "#fac863", "#599adb", "#d28cd2", "#4dc5c5", "#c0c5ce",
+    "#9ba5ac", "#f0868c", "#abdea6", "#fbd68b", "#7baee2", "#dda9dd", "#6ccfcf", "#dee3ed",
   ]),
   t("snazzy", "Snazzy", "dark", "#eff0eb", "#282a36", "#97979b", "#44475a90", [
     "#8f9197", "#ff5c57", "#5af78e", "#f3f99d", "#57c7ff", "#ff6ac1", "#9aedfe", "#f1f1f0",
-    "#919191", "#ff5c57", "#5af78e", "#f3f99d", "#57c7ff", "#ff6ac1", "#9aedfe", "#eff0eb",
+    "#a7a7a7", "#ff8480", "#81f9a9", "#f8fbc3", "#80d5ff", "#ff93d2", "#c2f4fe", "#fbfbfa",
   ]),
   t("cobalt2", "Cobalt2", "dark", "#ffffff", "#193549", "#ffc600", "#0d3a5880", [
-    "#9a9a9a", "#ff6868", "#38de21", "#ffe50a", "#6a9be3", "#ff619a", "#00bbbb", "#bbbbbb",
-    "#9a9a9a", "#f86d72", "#3bd01d", "#edc809", "#8e8eff", "#ff55ff", "#6ae3fa", "#ffffff",
+    "#9a9a9a", "#ff6868", "#34e31c", "#ffe50a", "#669ced", "#ff619a", "#00bbbb", "#bbbbbb",
+    "#aeaeae", "#ff9195", "#5ce740", "#ffde33", "#b7b7ff", "#ff8aff", "#8eedff", "#ffffff",
   ]),
-  t("zenburn", "Zenburn", "dark", "#dcdccc", "#3f3f3f", "#93e0e3", "#5f5f5f90", [
-    "#aaaaaa", "#d09d9d", "#96b196", "#e3ceab", "#8cd0d3", "#de92c6", "#93e0e3", "#dcdccc",
-    "#97afa3", "#dca3a3", "#bfebbf", "#f0dfaf", "#a2d7dd", "#ec93d3", "#b3ffff", "#ffffff",
+  t("zenburn", "Zenburn", "dark", "#e8e8de", "#3f3f3f", "#93e0e3", "#5f5f5f90", [
+    "#aaaaaa", "#dd9898", "#88bf88", "#ebd0a3", "#80dbdf", "#ea8bcc", "#89e9ed", "#dcdccc",
+    "#b6c7be", "#eabebe", "#def5de", "#f6edd1", "#bae8ee", "#f2b6e1", "#dcffff", "#ffffff",
   ]),
   // ——— Sweet 系列（糖果风：深蓝紫底 + 粉紫霓虹强调）———
   t("sweet", "Sweet 糖果", "dark", "#e3e6f0", "#222235", "#df5da0", "#6a5cdc55", [
     "#8a8a8e", "#f14f70", "#71f79f", "#f9dc5c", "#7cb7ff", "#ca56ee", "#00c1e4", "#dbe1e8",
-    "#888997", "#f25e77", "#93fab5", "#fce780", "#9ac8ff", "#d47ff2", "#4fd4ef", "#f2f4fa",
+    "#9e9faa", "#f58497", "#bafcd0", "#fdefa8", "#c3deff", "#e0a4f6", "#68e5ff", "#f2f4fa",
   ]),
   t("sweet-mars", "Sweet Mars 蜜桃", "dark", "#eadfe4", "#231a20", "#ff5c8a", "#a4506c55", [
     "#868386", "#ff5c8a", "#9ff28f", "#ffcc66", "#7aa5ff", "#e07dce", "#6cd8d0", "#e5dae0",
