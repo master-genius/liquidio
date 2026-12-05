@@ -525,6 +525,7 @@ usage() {
 用法: lioimage [选项] <图片路径|目录> [<图片路径|目录> ...]
 选项:
   -w, --with-shell    弹窗跟随当前终端分屏大小定位
+  -a, --alpha <0-1>   浮层不透明度（仅 -w 有效；缺省跟随终端玻璃设置）
   -h, --help          显示此帮助
 参数可以是图片文件或目录（目录自动扫描图片按名排序，上限 300 张）。
 支持格式: png jpg jpeg gif webp bmp svg ico
@@ -537,17 +538,27 @@ EOF
 _with_shell=0
 _paths=""
 _count=0
+# -w 浮层的不透明度（空 = 跟随终端玻璃设置）
+_alpha=""
 add_path() {
   _paths="${_paths}${1}
 "
   _count=$((_count + 1))
 }
 
-for _arg in "$@"; do
+# ⚠ 用 while 而非 for：-a 需要读取下一个参数（for 循环拿不到）
+while [ $# -gt 0 ]; do
+  _arg="$1"
   case "$_arg" in
     -h|--help) usage; exit 0 ;;
-    -w|--with-shell) _with_shell=1; continue ;;
+    -w|--with-shell) _with_shell=1; shift; continue ;;
+    -a|--alpha)
+      [ $# -ge 2 ] || { echo "lioimage: 选项 $_arg 缺少参数" >&2; exit 1; }
+      _alpha="$2"; shift 2; continue ;;
   esac
+  # ⚠ shift 必须放在末尾（读完 $_arg 之后）：
+  #   放在 case 之后就变成「先移走参数、再处理 $_arg」，
+  #   而 $_arg 已捕获所以路径仍对 —— 但会导致下一次循环少读一个参数。
   # 转绝对路径
   _abs=$(readlink -f -- "$_arg" 2>/dev/null) || _abs="$_arg"
   if [ -d "$_abs" ]; then
@@ -569,6 +580,7 @@ for _arg in "$@"; do
     [ $_count -ge 300 ] && break
     add_path "$_abs"
   fi
+  shift
 done
 
 if [ $_count -eq 0 ]; then
@@ -577,7 +589,7 @@ if [ $_count -eq 0 ]; then
 fi
 
 # 构造 OSC 载荷：tok=<b64>;paths=<b64>;w=<0|1>
-_payload="tok=$(b64 "${LIOSSH_TOKEN:-}");paths=$(printf '%s' "$_paths" | base64 | tr -d '\n');w=$_with_shell"
+_payload="tok=$(b64 "${LIOSSH_TOKEN:-}");paths=$(printf '%s' "$_paths" | base64 | tr -d '\n');w=$_with_shell;a=$(b64 "$_alpha")"
 emit "$_payload"
 "#;
 
@@ -592,7 +604,8 @@ const LIOFILE_SCRIPT: &str = r#"#!/bin/sh
 # 用法: liofile [选项] [-d <目录>]
 #       liofile -r <连接名> [选项] [-d <远程目录>]
 #       liofile -h, --help
-# -w/--with-shell: 浮动覆盖层跟随当前终端分屏大小定位
+# -w/--with-shell: 浮动覆盖层跟随当前终端分屏大小定位（材质跟随终端玻璃）
+# -a/--alpha <0~1>: 覆盖浮层不透明度（仅 -w 有效，缺省跟随终端玻璃设置）
 # -d/--dir <路径>: 指定打开目录（默认：本地→终端cwd，远程→主目录）
 # -r/--remote <连接名>: 打开远程文件面板（连接须已在 LiquidIO 中激活）
 OSC=1732
@@ -607,6 +620,7 @@ usage() {
 
 选项:
   -w, --with-shell    浮动覆盖层跟随当前终端分屏大小定位
+  -a, --alpha <0-1>   浮层不透明度（仅 -w 有效；缺省跟随终端玻璃设置）
   -d, --dir <路径>    指定打开目录（默认：本地→终端cwd，远程→主目录）
   -r, --remote <名称> 打开远程文件面板（连接须已激活）
   -h, --help          显示此帮助
@@ -620,6 +634,8 @@ EOF
 _with_shell=0
 _dir=""
 _remote=""
+# -w 浮层的不透明度（空 = 跟随终端玻璃设置）
+_alpha=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -627,12 +643,13 @@ while [ $# -gt 0 ]; do
     -w|--with-shell)  _with_shell=1; shift;;
     -d|--dir)         [ $# -ge 2 ] || { echo "liofile: 选项 $1 缺少参数" >&2; exit 1; }; _dir="$2"; shift 2;;
     -r|--remote)      [ $# -ge 2 ] || { echo "liofile: 选项 $1 缺少参数" >&2; exit 1; }; _remote="$2"; shift 2;;
+    -a|--alpha)       [ $# -ge 2 ] || { echo "liofile: 选项 $1 缺少参数" >&2; exit 1; }; _alpha="$2"; shift 2;;
     -*)               echo "liofile: 未知选项 $1" >&2; exit 1;;
     *)                echo "liofile: 多余参数 $1" >&2; exit 1;;
   esac
 done
 
-_payload="tok=$(b64 "${LIOSSH_TOKEN:-}");w=$_with_shell;d=$(b64 "$_dir");r=$(b64 "$_remote")"
+_payload="tok=$(b64 "${LIOSSH_TOKEN:-}");w=$_with_shell;d=$(b64 "$_dir");r=$(b64 "$_remote");a=$(b64 "$_alpha")"
 emit "$_payload"
 "#;
 

@@ -2716,11 +2716,33 @@ input[type="checkbox"] {
   max-height: none;
 }
 
+/* lioimage -w：与 liofile -w 同一套「跟随时终端格」的材质。
+ *
+ * 刻意复用终端玻璃令牌而不是 --mat-*：两者都精确覆盖一个 pane 的矩形，
+ * 视觉上都是「那块终端格换了内容」。用两套材质会让并排的两个 -w 浮层
+ * 观感不一致。
+ *
+ * 透明度可用 `lioimage -w -a 0.8` 单独覆盖（--lioimage-alpha）。
+ */
 .lioimage-viewer.iv-anchored {
   position: fixed;
-  border-radius: var(--radius);
+  --lioimage-alpha: var(--glass-alpha, 0.5);
+  background-color: color-mix(
+    in srgb,
+    var(--term-bg) calc(var(--lioimage-alpha) * 100%),
+    transparent
+  );
+  backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.9);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.9);
+  border: none;
+  box-shadow: none;
+  /* 直角：终端格是直角矩形，圆角会在四角露出底下的终端像素。
+     独立弹出（无 -w）仍用 --radius-modal。 */
+  border-radius: 0;
   z-index: 200;
 }
+
+
 
 .lioimage-viewer.iv-anchored .preview-body {
   height: auto;
@@ -3157,12 +3179,38 @@ input[type="checkbox"] {
 
 /* ---------- liofile 浮动覆盖层（-w 模式，跟随终端分屏定位） ---------- */
 
+/* liofile -w：**跟随时终端分屏格**的浮层。
+ *
+ * 与其余弹出层的区别（这是刻意的，不是遗漏）：
+ *   -w 精确覆盖某个 pane 的 getBoundingClientRect，视觉上它就是那块终端格
+ *   换了内容。所以它要「长得像终端格」，而不是「浮在终端上的弹出层」：
+ *
+ *   1. 材质沿用**终端玻璃**的同一组令牌（--glass-alpha / --glass-blur），
+ *      与 #wallpaper-glass 一致 —— 用户调终端玻璃不透明度/模糊时，这里跟着变，
+ *      不需要多一个设置项。
+ *   2. 直角：终端格是直角矩形，圆角会在四角露出底下的终端像素。
+ *   3. 无投影无切边：它不「浮起」，它就是那块区域本身。
+ *
+ * 透明度可用 `liofile -w -a 0.8` 单独覆盖（--liofile-alpha），
+ * 不指定时跟随 --glass-alpha。
+ */
 .liofile-overlay {
   position: fixed;
   z-index: 200;
-  /* 材质由覆盖层材质分组规则统一提供（liofile -w 浮动覆盖层同样属于弹出层） */
-  border: 1px solid var(--mat-rim);
-  border-radius: var(--radius);
+  /* 默认跟随终端玻璃不透明度；-a 参数会写入 --liofile-alpha 覆盖 */
+  --liofile-alpha: var(--glass-alpha, 0.5);
+  background-color: color-mix(
+    in srgb,
+    var(--term-bg) calc(var(--liofile-alpha) * 100%),
+    transparent
+  );
+  /* 与终端玻璃同款：blur(--glass-blur) saturate(1.9)。
+     glassBlur 默认 0 ⇒ 默认是「半透明底色 + 无模糊」，与终端观感一致。 */
+  backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.9);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 0px)) saturate(1.9);
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;

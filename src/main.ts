@@ -348,7 +348,12 @@ async function bootstrap() {
   };
 
   // lioimage：在终端内弹出图片查看器（多图可切换、缩放/旋转/底色复用现有组件）
-  const handleHimage = (paths: string[], withShell: boolean, pane: Pane) => {
+  const handleHimage = (
+    paths: string[],
+    withShell: boolean,
+    pane: Pane,
+    alpha: number | null = null,
+  ) => {
     const items = paths.map((p) => {
       const ext = p.split(".").pop()?.toLowerCase() ?? "png";
       const mime = IMAGE_MIME[ext] ?? "image/png";
@@ -361,7 +366,7 @@ async function bootstrap() {
     const anchor = withShell ? pane.element.getBoundingClientRect() : null;
     // -w 模式：挂到所属 tab 的 layout-root，切 tab 时 visibility:hidden 自动隐藏
     const mount = withShell ? tabs.findPane(pane.id)?.tab.layout.container : undefined;
-    showHimageViewer(items, anchor, mount);
+    showHimageViewer(items, anchor, mount, alpha);
   };
 
   /**
@@ -475,6 +480,9 @@ async function bootstrap() {
       const rect = pane.element.getBoundingClientRect();
       const overlay = document.createElement("div");
       overlay.className = "liofile-overlay";
+      // -a 指定时覆盖默认（CSS 里 .liofile-overlay 的 --liofile-alpha
+      // 默认取 --glass-alpha，即跟随终端玻璃）
+      if (spec.alpha !== null) overlay.style.setProperty("--liofile-alpha", String(spec.alpha));
       overlay.style.left = `${rect.left}px`;
       overlay.style.top = `${rect.top}px`;
       overlay.style.width = `${rect.width}px`;
@@ -670,7 +678,7 @@ async function bootstrap() {
     // 内建 lioexit 命令：跳过确认，保存会话后直接 destroy（会话下次启动恢复）
     pane.onHexit = () => void performHexit();
     // 内建 lioimage 命令：弹出图片查看器
-    pane.onHimage = (paths, withShell, p) => handleHimage(paths, withShell, p);
+    pane.onHimage = (paths, withShell, p, alpha) => handleHimage(paths, withShell, p, alpha);
     // 内建 liofile 命令：打开文件管理器面板
     pane.onHfile = (spec, p) => handleHfile(spec, p);
     // liossh 控制面命令（listconn）：查合并视图并写响应文件

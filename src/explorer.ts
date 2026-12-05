@@ -535,16 +535,16 @@ export class Explorer {
       const selIdxs = [...this.selection].sort((a, b) => a - b);
       const sel = selIdxs.map((i) => this.entries[i]);
       const multi = sel.length > 1;
+      // 本地面板**没有「上传」**：上传的语义是「本机 → 远端」，而本地面板的
+      // 目标是本机，上传到本机等于复制一份，没有任何入口需要它。
+      // 历史实现里保留了这个项，点下去 `uploadFiles` 会直接报
+      // 「本地终端无需上传」，是个纯噪音项 —— 移除。
+      //
+      // 保留的本地动作是「拖到终端里上传」：那是把本地面板的文件拖到
+      // **远程终端的 pane** 上，属于跨侧操作，仍然有意义（见 onDragStart）。
       const items =
         this.backend.kind === "local"
-          ? [
-              {
-                label: multi
-                  ? `上传 ${sel.length} 项到当前终端目录`
-                  : `上传 “${entry.name}” 到当前终端目录`,
-                action: () => this.onUploadRequest?.(sel.map((x) => x.path)),
-              },
-            ]
+          ? []
           : [
               {
                 label: multi
