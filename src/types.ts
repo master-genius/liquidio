@@ -108,6 +108,8 @@ export interface Settings {
   wallpaperDirs: string[];
   /** 壁纸来源：内置 SVG / 内置图片 / 自选目录 / 组合（默认内置 SVG） */
   wallpaperSource: WallpaperSource;
+  /** 内置 HTML 档选中的页面文件名（空 = 取首个）。本档不轮播，故需显式选择 */
+  wallpaperHtml: string;
   /** 组合模式：是否纳入内置 SVG（仅 wallpaperSource = "combo" 时生效） */
   wallpaperComboSvg: boolean;
   /** 组合模式：是否纳入内置图片（仅 wallpaperSource = "combo" 时生效） */

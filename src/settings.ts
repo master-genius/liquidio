@@ -85,6 +85,7 @@ function applySettings() {
     titlebarAlpha: s.titlebarAlpha ?? 0.05,
     glassAlpha: s.glassAlpha ?? 0.5,
     glassBlur: s.glassBlur ?? 0,
+    html: s.wallpaperHtml ?? "",
   });
 }
 

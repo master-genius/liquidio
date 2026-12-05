@@ -593,6 +593,11 @@ export function showSettingsDialog() {
             <div class="wp-combo-box"></div>
             <p class="section-desc">勾选的档位与上方目录一起轮播；全部不勾且无目录时退回纯色底。</p>
           </div>
+          <div class="settings-field wp-html-field">
+            <span>选择页面</span>
+            <div class="wp-html-picker"></div>
+            <p class="section-desc">HTML 背景不参与轮播，选定一个长期显示。</p>
+          </div>
           <div class="settings-field">
             <span>轮播间隔（秒，最长 7200 = 2 小时）</span>
             <div class="wp-interval-row">
@@ -817,6 +822,49 @@ export function showSettingsDialog() {
   const wpDirsField = q<HTMLElement>(".wp-dirs-field");
   const wpComboField = q<HTMLElement>(".wp-combo-field");
   const wpComboBox = q<HTMLElement>(".wp-combo-box");
+  const wpHtmlField = q<HTMLElement>(".wp-html-field");
+  const wpHtmlPicker = q<HTMLElement>(".wp-html-picker");
+  // 选中的 HTML 文件名（存文件名而非全路径，换配置域仍有效）
+  let wpHtml = s.wallpaperHtml ?? "";
+  // HTML 页面清单：**只取一次**，随弹窗生命周期固定。
+  // 取数据（异步）与渲染（同步）分开，渲染就成了纯函数 —— 幂等、无竞态，
+  // 不需要序号守卫那类补丁。清单变化只可能来自用户改目录，而那要重开面板。
+  let wpHtmlFiles: string[] = [];
+
+  /**
+   * 渲染 HTML 页面选择器：**同步纯函数**，输入 (清单, 选中项) → DOM。
+   *
+   * 配置变量 wpHtml 与显示高亮分离：
+   *   · 高亮回退到首个只影响观感；
+   *   · wpHtml 只由用户点击改写。
+   * 否则 commit 的全量提交会把「用户从未选过的文件名」写进配置，
+   * 使 applyWallpaper 签名变化 → teardown → iframe 摘 src → 背景消失。
+   */
+  const renderWpHtml = () => {
+    wpHtmlPicker.textContent = "";
+    if (wpHtmlFiles.length === 0) {
+      const p = document.createElement("p");
+      p.className = "section-desc";
+      p.textContent = "内置 HTML 目录为空。";
+      wpHtmlPicker.appendChild(p);
+      return;
+    }
+    const names = wpHtmlFiles;
+    const shown = wpHtml && names.includes(wpHtml) ? wpHtml : names[0];
+    for (const name of names) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mat-opt" + (name === shown ? " selected" : "");
+      b.title = name;
+      b.textContent = name.replace(/\.html$/i, "");
+      b.addEventListener("click", () => {
+        wpHtml = name; // 只有用户点击才写配置
+        renderWpHtml();
+        commit();
+      });
+      wpHtmlPicker.appendChild(b);
+    }
+  };
 
   const WP_SOURCES: Array<{ v: WallpaperSource; label: string; hint: string }> = [
     {
@@ -917,6 +965,9 @@ export function showSettingsDialog() {
     wpDirsField.style.display = showDirs ? "" : "none";
     wpComboField.style.display = showCombo ? "" : "none";
     if (showCombo) renderWpCombo();
+    const showHtml = wpSource === "builtinHtml";
+    wpHtmlField.style.display = showHtml ? "" : "none";
+    if (showHtml) renderWpHtml();
     const cur = WP_SOURCES.find((x) => x.v === wpSource);
     wpSourceDesc.textContent = (cur?.hint ?? "") + (builtinHint ? " " + builtinHint : "");
     syncWpDisabled();
@@ -953,7 +1004,7 @@ export function showSettingsDialog() {
     }
     // 目录与组合区在 off 档本就整体隐藏（见上），但仍显式禁用其输入，
     // 防止隐藏元素被键盘 Tab 聚焦后修改到已失效的配置。
-    for (const box of [wpDirsBox, wpComboBox]) {
+    for (const box of [wpDirsBox, wpComboBox, wpHtmlPicker]) {
       box.querySelectorAll<HTMLInputElement>("input, button").forEach((el) => {
         el.disabled = off;
       });
@@ -965,6 +1016,18 @@ export function showSettingsDialog() {
 
   renderWpSources();
   syncWpSourceUI();
+
+  // HTML 页面清单：面板初始化时取一次，同步进 wpHtmlFiles 后重渲染。
+  // 取数据与渲染分离后，renderWpHtml 就是纯同步函数 —— 可以任意多次调用，
+  // 结果恒等于当前状态，不存在重复插入。
+  void api
+    .wallpaperList("builtinHtml", true, true, [])
+    .then((files) => {
+      if (wpDialogClosed) return;
+      wpHtmlFiles = files.map((f) => f.split("/").pop() ?? "");
+      renderWpHtml();
+    })
+    .catch(() => {});
 
   // 目录行内容变化时，组合区的「所选目录（N 个）」要跟着变
   refreshComboDirCount = () => {
@@ -1352,6 +1415,7 @@ export function showSettingsDialog() {
       maxImageMb: Math.max(32, Math.min(512, parseInt(input("maxImageMb").value, 10) || 128)),
       wallpaperDirs: readWpDirs(),
       wallpaperSource: wpSource,
+      wallpaperHtml: wpHtml,
       wallpaperComboSvg: wpComboSvg,
       wallpaperComboImage: wpComboImage,
       // 轮播间隔：5 秒 ~ 2 小时（7200 秒）。上限按需求放到 2 小时，

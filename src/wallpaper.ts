@@ -404,13 +404,18 @@ function startTimer(intervalSec: number): void {
  * 只取列表第一张：HTML 是完整渲染上下文（WebGL/着色器），
  * 反复重建 iframe 的代价远高于换一张图，故本档不参与轮播。
  */
-function showHtml(paths: string[]): void {
-  const first = paths[0];
-  if (!first) return;
+function showHtml(paths: string[], picked: string): void {
+  // 按文件名匹配（配置里存的是文件名，不是全路径 —— 换机/换配置域仍有效）。
+  // 找不到就退回首个：用户删了那个页面时不该整档黑屏。
+  const hit = picked
+    ? paths.find((p) => (p.split("/").pop() ?? "") === picked)
+    : undefined;
+  const target = hit ?? paths[0];
+  if (!target) return;
   // 绝对路径 → 相对 wallpapers/ 的路径（后端协议以 wallpapers/ 为根）
   const marker = "/wallpapers/";
-  const idx = first.lastIndexOf(marker);
-  const rel = idx >= 0 ? first.slice(idx + marker.length) : first.split("/").pop() ?? "";
+  const idx = target.lastIndexOf(marker);
+  const rel = idx >= 0 ? target.slice(idx + marker.length) : target.split("/").pop() ?? "";
   const url = "wallpaper://localhost/" + rel.split("/").map(encodeURIComponent).join("/");
 
   if (!htmlFrame) {
@@ -433,6 +438,10 @@ function teardownHtml(): void {
   htmlFrame.classList.remove("enabled");
   // 必须先摘 src 再谈复用：留着 src 的隐藏 iframe 仍在跑 rAF 与 WebGL，
   // 那是「切走了但 GPU 还在烧」的典型泄漏。
+  //
+  // 摘 src 会让页面重建，所以**上游必须保证只在签名真变时才走到这里**。
+  // 若把「与加载无关的字段」混进 applyWallpaper 的签名，拖个透明度滑杆
+  // 就会让背景闪一下甚至消失 —— 那正是本模块签名注释反复强调的边界。
   htmlFrame.removeAttribute("src");
 }
 
@@ -487,6 +496,7 @@ export async function applyWallpaper(opts: {
   titlebarAlpha: number;
   glassAlpha: number;
   glassBlur: number;
+  html: string;
 }): Promise<void> {
   applyDim(opts.dim);
   applyTitlebarAlpha(opts.titlebarAlpha);
@@ -510,7 +520,7 @@ export async function applyWallpaper(opts: {
   // 用 \u0000 分隔（路径里不可能出现），避免 "a|b" 与 "a" + "|b" 撞签名。
   const signature =
     `${source}\u0000${opts.comboSvg ? 1 : 0}\u0000${opts.comboImage ? 1 : 0}` +
-    `\u0000${dirs.join("\u0000")}\u0000${opts.interval}`;
+    `\u0000${dirs.join("\u0000")}\u0000${opts.interval}\u0000${opts.html ?? ""}`;
   if (signature === activeSignature) return;
   activeSignature = signature;
 
@@ -553,8 +563,13 @@ export async function applyWallpaper(opts: {
   // 页面自己是完整渲染上下文（WebGL/着色器），与图片档是两套渲染路径。
   if (source === "builtinHtml") {
     paths = files;
-    showHtml(files);
-    console.info("[wallpaper] HTML 已启用", files.length, "个页面，取首个");
+    showHtml(files, opts.html ?? "");
+    // 与图片档共用同一个属性，只是取值不同（"html" vs "1"）：
+    // 该属性回答的唯一问题是「#app 要不要让出底色」，值则表明底色由谁承接。
+    // 本档不启用玻璃层，故底色由 #content-wrap 以 --bg-rgba 承接 ——
+    // 「背景不透明度」在本档因此仍然有效。
+    document.getElementById("app")?.setAttribute("data-wallpaper", "html");
+    console.info("[wallpaper] HTML 已启用", files.length, "个页面，选中", opts.html || "(首个)");
     return;
   }
 
