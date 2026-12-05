@@ -2319,18 +2319,22 @@ async function bootstrap() {
   // 启动：若开启「记住最后的会话」则恢复上次的标签页并自动连接；否则开一个本地终端。
   // 远程连接只恢复来自已保存连接项（含密钥）的会话；临时/手输、密码认证（未存密码）的一律跳过。
   /**
-   * 按布局快照重放分屏结构，并为每个 leaf 恢复其各自的连接。
+   * 按布局快照重放分屏结构，让每个 pane **出生就挂在正确的连接上**。
    *
-   * 外层已按 tab 级信息创建了首个 pane（本地或 SSH 已连接）。rebuild 递归 split
-   * 创建新 pane（继承被切分 pane 的连接），随后对每个 leaf 检查其保存的连接信息：
-   * - 与当前 connId 一致 → 无需切换
-   * - 本地终端 → switchConnection("local")
-   * - SSH 连接 → 建立连接后 switchPaneConnection
+   * 旧做法是「先继承被切分 pane 的连接，事后再逐个 switchConnection 纠正」。
+   * 问题在于 splitPane 建成即 pane.open()：继承来的连接会**真实建一条远端 shell**。
+   * 混合布局（一个远程分屏 + 若干本地分屏）恢复时，每个本地分屏都会先白开一次远程
+   * shell 再被拆掉；而切换瞬间旧 channel 的残余输出（motd / 登录提示）会落到
+   * term.reset() 之后，屏幕上就留下不属于该终端的远程内容。更糟的是同时占掉远端
+   * 进程与 sshd MaxSessions 名额。
    *
-   * 向后兼容：旧版 session.json 的 leaf 无 local/profileId 字段 → 回退到 tab 级信息，行为同旧版。
+   * 现在的顺序：① 先求每个 leaf 应有的连接 → ② 递归建树时直接以该连接创建 pane
+   * → ③ 回收预建了却没被用上的连接 → ④ 按 leaf↔pane 精确配对恢复浮层。
+   * 事后无需纠正，也不再有白开的连接。
+   *
+   * 向后兼容：旧版 session.json 的 leaf 无 local 字段 → 一律沿用 tab 级连接，与改动前一致。
    */
   const applySessionLayout = async (tab: Tab, snap?: SessionLayout | null) => {
-    /** 布局树中的 leaf 节点类型（从 discriminated union 中提取） */
     type LeafNode = Extract<SessionLayout, { type: "leaf" }>;
 
     /** 收集布局树中所有 leaf 的连接信息（按前序遍历，与 panes() 顺序一致）。
@@ -2349,63 +2353,59 @@ async function bootstrap() {
     };
     
 
-    const rebuild = async (node: SessionLayout, pane: Pane): Promise<void> => {
-      if (node?.type !== "split" || (node.dir !== "row" && node.dir !== "col")) return;
-      const ratio = typeof node.ratio === "number" ? node.ratio : 0.5;
-      // 新建 pane（node.b 侧）用快照中保存的 cwd 启动；深层递归时各 split 逐层提取首个 leaf cwd
-      const leafCwd = (n: SessionLayout): string | null | undefined =>
-        n.type === "leaf" ? n.cwd : (leafCwd(n.a) ?? leafCwd(n.b));
-      const created = await tabs.splitPane(tab, pane, node.dir, ratio, leafCwd(node.b)).catch(() => null);
-      if (!created) return;
-      await rebuild(node.a, pane);
-      await rebuild(node.b, created);
+    /** 子树中最左侧的 leaf（重建时代表该子树对应的 pane）。损坏/空子树返回 null */
+    const firstLeaf = (n: SessionLayout | null | undefined): LeafNode | null => {
+      if (!n) return null;
+      return n.type === "leaf" ? n : (firstLeaf(n.a) ?? firstLeaf(n.b));
     };
 
-    if (snap?.type === "split") await rebuild(snap, tab.layout.panes()[0]);
-
-    // 分屏结构重建后，逐 leaf 校正连接：splitPane 继承了源 pane 的 connId，
-    // 需按快照中各 leaf 自己的连接信息独立切换。
+    // ---------- ① 先求每个 leaf 应有的连接 ----------
+    // 根 pane 由外层（openLocalTab / connectAndOpenTab）建好，它的连接就是最终事实：
+    // 尤其 park 恢复时它是一块被挂起的本地 PTY（park 已把 connId 改成 SSH 连接，快照里
+    // 记为 local:false），若这里再给它建一条 SSH，随后的 parkForSsh 会因 pane.isLocal
+    // 为假而静默跳过，整条链就丢了。其余 leaf 才是本函数要决定的。
+    //
+    // 分屏天然共用一个连接（交互切分的继承语义即为此设计），所以绝大多数 leaf 会落到
+    // tab.connId 上、零开销；只有「快照里各分屏连接确实不同」时才需要额外建连。
     const leaves = collectLeaves(snap);
-    const panes = tab.layout.panes();
-    const profiles = leaves.some((l) => !l.local && l.profileId)
+    const rootLeaf = leaves[0] ?? null;
+    const tabProfileId = connMeta.get(tab.connId)?.profileId ?? null;
+    const connOf = new Map<LeafNode, string>();
+    if (rootLeaf) connOf.set(rootLeaf, tab.connId);
+    const profiles = leaves.some((l) => l.local === false && l.profileId)
       ? await api.profilesList().catch(() => [] as Profile[])
       : [];
+    /** 已为本 tab 建好的「profileId → connId」：同一连接项被多个分屏使用时复用一条连接 */
+    const connByProfile = new Map<string, string>();
 
-    for (let i = 0; i < leaves.length && i < panes.length; i++) {
-      const leaf = leaves[i];
-      const pane = panes[i];
-      // 向后兼容：旧版 leaf 无 local 字段 → 跳过（继承 tab 级连接，行为同旧版）
-      if (leaf.local === undefined) break;
-
-      if (leaf.local) {
-        if (!pane.isLocal) {
-          await tabs.switchPaneConnection(tab, pane, "local", leaf.name ?? "本地终端");
-        }
+    for (const leaf of leaves) {
+      if (leaf === rootLeaf) continue; // 根 pane 的连接已由外层确定
+      if (leaf.local === true) {
+        connOf.set(leaf, "local");
         continue;
       }
-
-      // SSH leaf：需要 profileId 且连接项仍存在
-      if (!leaf.profileId) continue;
-      const p = profiles.find((pr) => pr.id === leaf.profileId);
-      if (!p) continue;
-      const hasKey = !!(p.keyData || p.keyPath);
-      if (!hasKey && !p.password) continue;
-
-      // 已在同一连接上（外层 connectAndOpenTab 已为此 pane 建立连接）→ 无需切换
-      const info = connMeta.get(pane.connId);
-      if (info && !info.local && info.profileId === leaf.profileId) continue;
-
-      // 建立新 SSH 连接并切换（最多重试 3 次，全部失败则该 pane 回退本地终端）
-      const connParams = {
-        name: p.name, host: p.host, port: p.port, user: p.user,
-        auth: p.auth, password: p.password ?? undefined,
-        keyPath: p.keyPath ?? undefined, keyData: p.keyData ?? undefined,
-        keepalive: p.keepalive ?? undefined, timeout: p.timeout ?? undefined,
-      };
-      let connId: string | null = null;
+      // 旧快照（无 local 字段）/ 临时手输连接无法重建 / 连接项已删或无可用凭据
+      // → 一律沿用 tab 级连接。这正是改动前「继承被切分 pane 的连接」的语义，且零开销。
+      const p = leaf.local === false && leaf.profileId
+        ? profiles.find((pr) => pr.id === leaf.profileId)
+        : undefined;
+      const hasKey = !!(p?.keyData || p?.keyPath);
+      if (!p || (!hasKey && !p.password) || leaf.profileId === tabProfileId) {
+        connOf.set(leaf, tab.connId);
+        continue;
+      }
+      // 同一连接项的其它分屏已经建过 → 复用，不重复建连
+      const reuse = connByProfile.get(p.id);
+      if (reuse) {
+        connOf.set(leaf, reuse);
+        continue;
+      }
+      // 各分屏连接确实不同：先建连（3 次重试），让 pane 出生即挂在这条连接上
+      const params = profileToParams(p);
+      let id: string | null = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          connId = await api.sshConnect(connParams);
+          id = await api.sshConnect(params);
           break;
         } catch (err) {
           if (attempt < 3) {
@@ -2415,34 +2415,73 @@ async function bootstrap() {
           toast(`恢复分屏连接「${leaf.name}」失败（重试 3 次）：${err}`, true);
         }
       }
-      if (!connId) {
-        if (!pane.isLocal) {
-          await tabs.switchPaneConnection(tab, pane, "local", "本地终端").catch(() => {});
-        }
-        continue;
+      if (id) {
+        recordConn(id, params, p.id);
+        connByProfile.set(p.id, id);
+        connOf.set(leaf, id);
+      } else {
+        connOf.set(leaf, "local"); // 与改动前一致：全部重试失败则该分屏回退本地
       }
-      recordConn(connId, { name: p.name, host: p.host, port: p.port, user: p.user, auth: p.auth } as ConnParams, p.id);
-      try {
-        await tabs.switchPaneConnection(tab, pane, connId, p.name);
-      } catch (err) {
-        void api.sshDisconnect(connId).catch(() => {});
-        connMeta.delete(connId);
-        toast(`恢复分屏连接「${leaf.name}」失败：${err}`, true);
+    }
+
+    // ---------- ② 按各自的连接重建分屏树 ----------
+    // pairs 记录 leaf 与它实际对应的 pane：每个 leaf 恰好入列一次（只在 leaf 落点时记录，
+    // 不在递归入口记录），不依赖任何索引假设，超深/建失败都不会把连接绑到错误的分屏上。
+    const pairs: Array<{ leaf: LeafNode; pane: Pane }> = [];
+
+    /** node 对应的 pane 已存在（rootPane 或刚被 split 出来），据此向下补齐子树 */
+    const rebuild = async (node: SessionLayout, pane: Pane): Promise<void> => {
+      const leaf = firstLeaf(node);
+      if (!leaf) return;
+      // 叶子：当前 pane 就是它唯一的表示
+      if (node.type !== "split") {
+        pairs.push({ leaf, pane });
+        return;
       }
+      const aLeaf = firstLeaf(node.a);
+      const bLeaf = firstLeaf(node.b);
+      // 损坏到无法切分的子树：当前 pane 接管，不留下无 shell 的死分屏
+      if (!aLeaf || !bLeaf) {
+        pairs.push({ leaf: aLeaf ?? bLeaf ?? leaf, pane });
+        return;
+      }
+      // node.b 的 leaf 在切分之前就已知，故即使 node.a 子树部分建失败也不会取错连接。
+      // 新建 pane 用它自己的 cwd 与连接出生 —— 不再「先继承再纠正」。
+      const created = await tabs
+        .splitPane(tab, pane, node.dir, typeof node.ratio === "number" ? node.ratio : 0.5, bLeaf.cwd, connOf.get(bLeaf))
+        .catch(() => null);
+      if (!created) {
+        // 超深/打开失败：子树不建，现有 pane 接管 node.a 一侧
+        pairs.push({ leaf: aLeaf, pane });
+        return;
+      }
+      await rebuild(node.a, pane);
+      await rebuild(node.b, created);
+    };
+
+    const rootPane = tab.layout.panes()[0];
+    if (snap && rootPane) await rebuild(snap, rootPane);
+
+    // ---------- ③ 回收预建了却没被任何 pane 用上的连接 ----------
+    // 只处理「本函数新建」的连接：tab.connId 属 tab 级，由 tab 自身生命周期负责。
+    const used = new Set(pairs.map((x) => x.pane.connId));
+    for (const id of new Set(connOf.values())) {
+      if (id === "local" || id === tab.connId || used.has(id)) continue;
+      void api.sshDisconnect(id).catch(() => {});
+      connMeta.delete(id);
     }
 
     // ---------- 恢复 liofile -w 浮层 ----------
     //
     // 位置要求：浮层尺寸取自 pane 的 getBoundingClientRect()，所以必须等
-    // 分屏树建好、连接切完、DOM 完成布局。此处正是那个时刻。
+    // 分屏树建好、DOM 完成布局。此处正是那个时刻。
     // 再让出一帧，避免读到尚未布局的 0×0 矩形把浮层尺寸算塌。
-    if (leaves.some((l) => l.liofileW)) {
+    // 配对用 pairs（leaf 与它实际对应的 pane），不再靠「前序遍历下标相同」的假设。
+    if (pairs.some((x) => x.leaf.liofileW)) {
       await new Promise<void>((r) => requestAnimationFrame(() => r()));
-      for (let i = 0; i < leaves.length; i++) {
-        const lw = leaves[i].liofileW;
-        const pane = panes[i];
-        // leaf 与 pane 按前序遍历一一配对（与上面切连接同一套序）
-        if (!lw || !pane) continue;
+      for (const { leaf, pane } of pairs) {
+        const lw = leaf.liofileW;
+        if (!lw) continue;
         // 逐个独立兜底：一个浮层恢复失败不该牵连其余浮层
         await openLiofileW(pane, { dir: lw.dir, remote: lw.remote, alpha: lw.alpha }).catch((err) =>
           toast(`恢复 liofile 浮层失败：${String(err)}`, true),
