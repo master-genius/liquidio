@@ -297,7 +297,9 @@ function boardPlane(P, pj) {
       let x = sx + 18;
       for (let k = 0; k < 4; k++) { d += ` L ${x + 4} ${y0 - 5} L ${x + 10} ${y0 - 5} L ${x + 14} ${y0} L ${x + 20} ${y0}`; x += 20; }
       d += ` L ${ex - 4} ${y0} L ${ex} ${y0 + 6}`;
-      s += `<path d="${d}" fill="none" stroke="${P.trace}" stroke-width="1.2"/>`;
+      // ⚠ 必须走 projD：板面已改为透视，直接写原始坐标的 d 会让这束走线
+      //   停在「无投影」的位置（实测表现为整束线跑到板子上方）。
+      s += `<path d="${projD(d)}" fill="none" stroke="${P.trace}" stroke-width="1.2"/>`;
       s += pulse(d, 1.2, P.sig[(g * 5 + i) % 12], 2.6 + ((g * 5 + i) % 5) * 0.2, 25 + ((g * 5 + i) * 11) % 60);
     }
   }
