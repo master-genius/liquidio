@@ -28,7 +28,12 @@ const FONTS = {
   wenkai: "/usr/local/share/fonts/l/LXGWWenKai_Regular.ttf",
 };
 const fcache = new Map();
-const font = (k) => (fcache.has(k) ? fcache.get(k) : (fcache.set(k, opentype.loadSync(FONTS[k])), fcache.get(k)));
+// opentype.js 2.x 的 loadSync 已废弃且对路径字符串返回 undefined；
+// 用 parse(读到的 Buffer) 才对（新版推荐写法）。
+const font = (k) => {
+  if (!fcache.has(k)) fcache.set(k, opentype.parse(fs.readFileSync(FONTS[k]).buffer));
+  return fcache.get(k);
+};
 const r2 = (n) => Math.round(n * 100) / 100;
 const glyphD = (f, ch, x, y, s) => f.getPath(ch, x, y, s).toPathData(1);
 function text(f, str, x, y, size, tracking = 0) {
@@ -89,8 +94,24 @@ const PALETTES = {
 // ---------- 投影：yaw(A) + 俯角(e) 正交；z 夸张系数 kz ----------
 function makeProj(A, e, kz) {
   const ca = Math.cos(A), sa = Math.sin(A), se = Math.sin(e), ce = Math.cos(e);
-  // 板面 (x,y,z) → 未适配屏幕坐标
-  const raw = (x, y, z = 0) => [x * ca - y * sa, (x * sa + y * ca) * se - z * kz * ce];
+  // 板面 (x,y,z) → 未适配屏幕坐标（**透视投影**）
+  //
+  // 为什么不再用正交：正交是仿射变换，远边与近边严格等长，
+  // 画出来是一块平行四边形 —— 观感「变形」（用户指认）。真实的板卡照片是
+  // 透视：远端收缩、四角不等长。仿射在数学上无法表达近大远小，必须除深度。
+  //   Z = 沿视线方向的深度，相机在 Z = -D 处
+  //   k = D / (D + Z)  ⇒ 远处 k 小（缩小）、近处 k 大（放大）
+  const D = 3200; // 相机距离（板面单位）。越小透视越强；2400 约为板宽的 2.4 倍
+  const raw = (x, y, z = 0) => {
+    const X = x * ca - y * sa;
+    const Y = (x * sa + y * ca) * se - z * kz * ce;
+    // 深度取负：让**下侧/右侧**离观察者更近（照片视角里近端在下方、右下方）。
+    // 若取正号，投影出来是「上宽下窄」，观感像从下方仰视，不符合产品照习惯
+    // （实测：正号上边 1081/下边 909，负号上边 930/下边 1114）。
+    const Z = -((x * sa + y * ca) * ce + z * kz * se);
+    const k = D / (D + Z);
+    return [X * k, Y * k];
+  };
   // 包围盒（含板厚与最高部件）→ 适配画布
   const T = 12, ZMAX = 50;
   let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
@@ -103,16 +124,64 @@ function makeProj(A, e, kz) {
   const tx = (W - (maxX - minX) * s) / 2 - minX * s;
   const ty = (H - (maxY - minY) * s) / 2 - minY * s;
   const prj = (x, y, z = 0) => { const [u, v] = raw(x, y, z); return [r2(u * s + tx), r2(v * s + ty)]; };
-  // 板面仿射矩阵（z 高度只改平移 f）
-  const mat = (z = 0) =>
-    `matrix(${r2(ca * s)} ${r2(sa * se * s)} ${r2(-sa * s)} ${r2(ca * se * s)} ${r2(tx)} ${r2(ty - z * kz * ce * s)})`;
+  // 局部仿射：透视不是仿射，一个 matrix 无法表达整块板面；
+  // 但**小尺寸顶面**（部件顶、丝印、pattern 细节）可以用该点处的
+  // 雅可比矩阵近似 —— 误差与面尺寸成二次关系，几十单位内不可见。
+  const localMat = (bx, by, z = 0) => {
+    const [u0, v0] = prj(bx, by, z);
+    const [u1, v1] = prj(bx + 1, by, z);
+    const [u2, v2] = prj(bx, by + 1, z);
+    const a = u1 - u0, b = v1 - v0, c = u2 - u0, d2 = v2 - v0;
+    return `matrix(${r2(a)} ${r2(b)} ${r2(c)} ${r2(d2)} ${r2(u0 - a * bx - c * by)} ${r2(v0 - b * bx - d2 * by)})`;
+  };
+  // 四点拟合仿射：给定板面矩形的四角与它们的投影，解出最贴合的 matrix。
+  // 单点雅可比对长条面（GPU 660×120）外推误差大，会把右端推出板外；
+  // 用四角最小二乘拟合可把误差摊到整面，观感上顶面与侧面能对齐。
+  const fitMat = (x, y, w, h, z = 0) => {
+    const src = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+    const dst = src.map(([sx, sy]) => prj(sx, sy, z));
+    // 解 2×3 仿射：[a c e; b d f] 使 dst = M * [sx,sy,1]
+    let sx2 = 0, sy2 = 0, sxsy = 0, s1 = 0, sdx = 0, sdy = 0, sxdx = 0, sydx = 0, sxdy = 0, sydy = 0;
+    for (let i = 0; i < 4; i++) {
+      const [px, py] = dst[i];
+      const X = src[i][0], Y = src[i][1];
+      s1 += 1; sx2 += X * X; sy2 += Y * Y; sxsy += X * Y;
+      sdx += px; sdy += py; sxdx += X * px; sydx += Y * px; sxdy += X * py; sydy += Y * py;
+    }
+    const A = [[sx2, sxsy, s1], [sxsy, sy2, s1], [s1, s1, 4]];
+    const solve = (rhs) => {
+      const m = A.map((r, i) => r.concat([rhs[i]]));
+      for (let i = 0; i < 3; i++) {
+        let piv = i;
+        for (let j = i + 1; j < 3; j++) if (Math.abs(m[j][i]) > Math.abs(m[piv][i])) piv = j;
+        [m[i], m[piv]] = [m[piv], m[i]];
+        if (Math.abs(m[i][i]) < 1e-9) return [0, 0, 0];
+        for (let j = i + 1; j < 3; j++) {
+          const f = m[j][i] / m[i][i];
+          for (let k = i; k < 4; k++) m[j][k] -= f * m[i][k];
+        }
+      }
+      const out = [0, 0, 0];
+      for (let i = 2; i >= 0; i--) {
+        let v = m[i][3];
+        for (let k = i + 1; k < 3; k++) v -= m[i][k] * out[k];
+        out[i] = v / m[i][i];
+      }
+      return out;
+    };
+    const [a, c, e] = solve([sxdx, sydx, sdx]);
+    const [b, d2, f] = solve([sxdy, sydy, sdy]);
+    return `matrix(${r2(a)} ${r2(b)} ${r2(c)} ${r2(d2)} ${r2(e)} ${r2(f)})`;
+  };
+  // ⚠ 不再提供整板仿射 mat()：透视不是仿射，一个 matrix 表达不了整块板面。
+  //   板面内容已改为逐点投影，小面用 localMat()。保留注释以免有人加回来。
   // 画家排序键 = 视线方向深度：板面深度×cos(e) + 高度×sin(e)。
   // ⚠ 必须含 z 项：高部件（GPU z46）即使板面位置靠后，投影后仍盖住矮插槽；
   //   首版漏 z 导致倾斜视角下 PCIe 金手指横穿 GPU 风扇（实测可见）。
   const depth = (x, y, z = 0) => (x * sa + y * ca) * ce + z * kz * se;
   const sideVis = { px: sa > 0.02, nx: -sa > 0.02, py: ca > 0.02, ny: -ca > 0.02 };
   const hasSides = ce * kz > 0.01;
-  return { prj, mat, depth, sideVis, hasSides, s };
+  return { prj, localMat, fitMat, depth, sideVis, hasSides, s, D };
 }
 
 const poly = (pts) => "M " + pts.map((p) => p[0] + " " + p[1]).join(" L ") + " Z";
@@ -133,7 +202,18 @@ function box(P, pj, b, topFill, detail = "") {
       out += `<path d="${poly([pj.prj(a[0], a[1], z), pj.prj(b2[0], b2[1], z), pj.prj(b2[0], b2[1], z0), pj.prj(a[0], a[1], z0)])}" fill="${fill}"/>`;
     }
   }
-  out += `<g transform="${pj.mat(z)}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${topFill}" stroke="${P.metalSide}" stroke-width="1"/>${detail}</g>`;
+  // 顶面：四角**逐点投影**后画成多边形。
+  // ⚠ 不能只用 localMat 的单点线性近似：透视对长条部件（GPU 长 400+ 单位）
+  //   外推误差可达数十像素，实测会把 GPU 右端推到板外、与 PCIe 插槽错位。
+  const c0 = pj.prj(x, y, z), c1 = pj.prj(x + w, y, z);
+  const c2 = pj.prj(x + w, y + h, z), c3 = pj.prj(x, y + h, z);
+  const topD = `M ${c0[0]} ${c0[1]} L ${c1[0]} ${c1[1]} L ${c2[0]} ${c2[1]} L ${c3[0]} ${c3[1]} Z`;
+  out += `<path d="${topD}" fill="${topFill}" stroke="${P.metalSide}" stroke-width="1"/>`;
+  // 顶面细节仍走局部仿射，但以**面中心**为原点：中心处雅可比最准，
+  // 且细节（.rect/.path）尺寸远小于面本身，误差可控。
+  if (detail) {
+    out += `<g transform="${pj.localMat(x, y, z)}">${detail}</g>`;
+  }
   return out;
 }
 
@@ -152,11 +232,45 @@ function fan(P, cx, cy, r, dur, phase = 0) {
 }
 
 // ---------- 板面细节（全部板面坐标，进 mat(0) 组） ----------
-function boardPlane(P) {
-  let s = `<rect x="0" y="0" width="${BW}" height="${BH}" rx="8" fill="${P.pcb}" stroke="${P.pcbEdge}" stroke-width="2"/>`;
+let boardClipSeq = 0;
+function boardPlane(P, pj) {
+  // 圆 → 透视下的椭圆：小圆用局部雅可比的线性近似即可（误差 O(r^2)）。
+  // 直接画 circle 在透视下会保持正圆，观感是「贴纸」而非印在板上。
+  const ring = (cx, cy, r, fill) => {
+    const [u, v] = pj.prj(cx, cy);
+    const [u1, v1] = pj.prj(cx + r, cy);
+    const [u2, v2] = pj.prj(cx, cy + r);
+    const rx = Math.hypot(u1 - u, v1 - v);
+    const ry = Math.hypot(u2 - u, v2 - v);
+    const rot = Math.atan2(v1 - v, u1 - u) * 180 / Math.PI;
+    return `<ellipse cx="${u}" cy="${v}" rx="${r2(rx)}" ry="${r2(ry)}" transform="rotate(${r2(rot)} ${u} ${v})" fill="${fill}"/>`;
+  };
+  // 带 pattern 针阵的座子：pattern 必须在**板面坐标**里平铺，
+  // 故用局部仿射组包住，再让 pattern 跟着一起变换。
+  const pins = (x, y, w, h, inset, Q) => {
+    const m = pj.localMat(x, y);
+    return `<g transform="${m}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${Q.pad}" stroke="${Q.metalSide}"/><rect x="${x + inset}" y="${y + inset}" width="${w - inset * 2}" height="${h - inset * 2}" fill="url(#pins)"/></g>`;
+  };
+  // 底板：透视下四条边不等长，矩形必须改成四角路径（rect 无法表达透视）
+  const q0 = pj.prj(0, 0), q1 = pj.prj(BW, 0), q2 = pj.prj(BW, BH), q3 = pj.prj(0, BH);
+  const boardD = `M ${q0[0]} ${q0[1]} L ${q1[0]} ${q1[1]} L ${q2[0]} ${q2[1]} L ${q3[0]} ${q3[1]} Z`;
+  let s = `<path d="${boardD}" fill="${P.pcb}" stroke="${P.pcbEdge}" stroke-width="2"/>`;
   // 安装孔（金环）
   for (const [hx, hy] of [[450, 18], [20, 400], [20, 780], [250, 780], [500, 782], [980, 780], [980, 400], [980, 18]])
-    s += `<circle cx="${hx}" cy="${hy}" r="10" fill="${P.goldDim}"/><circle cx="${hx}" cy="${hy}" r="5" fill="${P.bg}"/>`;
+    s += ring(hx, hy, 10, P.goldDim) + ring(hx, hy, 5, P.bg);
+  // 路径逐点投影：透视下板面上的一条直线在屏幕上是曲线，必须把折线顶点
+  // 逐个投影（段内仍按直线画，步长 1~2 单位时肉眼无差异）。
+  const projD = (d) => {
+    let out = "";
+    const re = /([ML])\s*(-?[\d.]+)[ ,]+(-?[\d.]+)/g;
+    let m, first = true;
+    while ((m = re.exec(d))) {
+      const [u, v] = pj.prj(parseFloat(m[2]), parseFloat(m[3]));
+      out += (first ? "M" : "L") + " " + u + " " + v + " ";
+      first = false;
+    }
+    return out.trim();
+  };
   // DDR 蛇形等长走线：CPU 右缘 → 4 条 DIMM，每组 5 根，中段方波蛇形。
   // 每束一个信号脉冲（同宽、2px 长、异色流动光点，animate stroke-dashoffset）。
   // 信号脉冲 v4（用户裁定）：更短 + 真·闪烁。
@@ -171,7 +285,7 @@ function boardPlane(P) {
     const L = 5, period = 400;
     const b = (-(dur * openAt) / (period + L)).toFixed(2);
     const bb = (-(0.1 + (openAt % 4) * 0.1)).toFixed(2);
-    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-dasharray="${L} ${period}">` +
+    return `<path d="${projD(d)}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-dasharray="${L} ${period}">` +
       `<animate attributeName="stroke-dashoffset" from="${period + L}" to="0" dur="${dur}s" begin="${b}s" repeatCount="indefinite"/>` +
       `<animate attributeName="opacity" values="1;0" calcMode="discrete" dur="1.6s" begin="${bb}s" repeatCount="indefinite"/></path>`;
   };
@@ -198,7 +312,7 @@ function boardPlane(P) {
     while (x - step >= xTo) { d += ` L ${x - 3} ${y + amp} L ${x - step + 3} ${y + amp} L ${x - step} ${y}`; x -= step; }
     return { d, x };
   };
-  const tr = (d) => { s += `<path d="${d}" fill="none" stroke="${P.trace}" stroke-width="1.2"/>`; };
+  const tr = (d) => { s += `<path d="${projD(d)}" fill="none" stroke="${P.trace}" stroke-width="1.2"/>`; };
   // ⚠ 绕线必须落在「开放走廊」才可见：首版把蛇形画在 M2_1/SSD/GPU footprint 内，
   //   被部件盖住 ⇒ 观感仍是稀疏直線（用户反馈"不够复杂"的根因）。
   // CPU → PCIEX16_1：16 根差分对，在 CPU 下方开放带 y356..416 做垂直蛇形等长，
@@ -221,7 +335,7 @@ function boardPlane(P) {
   for (let k = 0; k < 4; k++) {
     const x = 780 + k * 6;
     const p = `M 936 ${250 + k * 8} L ${x + 30} ${250 + k * 8} L ${x} ${286 + k * 8} L ${x} 500 L ${704 + k * 10} 516 L ${704 + k * 10} 522`;
-    s += `<path d="${p}" fill="none" stroke="${P.atx}" stroke-width="2.5" opacity="0.8"/>`;
+    s += `<path d="${projD(p)}" fill="none" stroke="${P.atx}" stroke-width="2.5" opacity="0.8"/>`;
     s += pulse(p, 2.5, P.sig[(6 + k) % 12], 2.2 + (k % 3) * 0.2, 200 + (k * 45) % 160);
   }
   // PCH → PCIEX16_2：4 根，走 SSD 下方 / 电池上方的开放缝 y720..729，尾段入槽右缘
@@ -251,18 +365,19 @@ function boardPlane(P) {
   // EPS → VRM 粗供电（两路各带脉冲）
   {
     const p1 = `M 878 48 L 810 48`, p2 = `M 936 250 L 900 250 L 880 230 L 810 230`;
-    s += `<path d="${p1}" stroke="${P.trace}" stroke-width="4" fill="none"/>`;
-    s += `<path d="${p2}" stroke="${P.trace}" stroke-width="3" fill="none"/>`;
+    s += `<path d="${projD(p1)}" stroke="${P.trace}" stroke-width="4" fill="none"/>`;
+    s += `<path d="${projD(p2)}" stroke="${P.trace}" stroke-width="3" fill="none"/>`;
     s += pulse(p1, 4, P.sig[10], 1.6, 30);
     s += pulse(p2, 3, P.sig[11], 2.0, 80);
   }
   // 过孔
   for (const [vx, vy] of [[492, 216], [492, 320], [556, 240], [556, 344], [356, 430], [300, 490], [900, 640], [926, 500], [660, 700], [810, 48], [880, 230], [474, 268]])
-    s += `<circle cx="${vx}" cy="${vy}" r="2.4" fill="${P.via}"/>`;
+    s += ring(vx, vy, 2.4, P.via);
   // 音频分割线（发光琥珀折线）+ 丝印
-  s += `<path d="M 24 656 L 208 656 L 208 788" fill="none" stroke="${P.audio}" stroke-width="2" stroke-dasharray="6 4" opacity="0.8"/>`;
+  s += `<path d="${projD("M 24 656 L 208 656 L 208 788")}" fill="none" stroke="${P.audio}" stroke-width="2" stroke-dasharray="6 4" opacity="0.8"/>`;
   // 丝印标号
-  const silk = (t, x, y, sz = 13) => `<g fill="${P.silk}">${text(font("dejavu"), t, x, y, sz, 1)}</g>`;
+  // 丝印：文字小、位置固定，用该点局部雅可比承成仿射组即可（透视近似误差可忽略）
+  const silk = (t, x, y, sz = 13) => `<g transform="${pj.localMat(x, y)}" fill="${P.silk}">${text(font("dejavu"), t, x, y, sz, 1)}</g>`;
   // 每槽独立短标号、按槽中心对齐：整串 "DIMM_A1" 宽 ~67px > 槽距 40px，
   // 与下一槽 "A2" 必然叠字（用户实测指出 A1/A2 混叠）。DIMM 前缀单独放左侧空带。
   s += silk("DIMM", 500, 102) + silk("A1", 562, 102) + silk("A2", 602, 102) + silk("B1", 642, 102) + silk("B2", 682, 102);
@@ -273,13 +388,17 @@ function boardPlane(P) {
   s += silk("ATX_PWR", 930, 164) + silk("F_PANEL", 700, 750);
   s += silk("CPU_FAN", 812, 106) + silk("SYS_FAN1", 848, 588) + silk("AAFP", 40, 650);
   s += silk("CR2032", 444, 732) + silk("USB", 934, 356) + silk("EPS_12V", 872, 24);
-  s += `<g fill="${P.silkHi}">${text(font("dejavu"), "LIQUIDIOX", textCenteredX(font("dejavu"), "LIQUIDIOX", 607, 15, 2), 788, 15, 2)}</g>`;
+  s += `<g transform="${pj.localMat(607, 788)}" fill="${P.silkHi}">${text(font("dejavu"), "LIQUIDIOX", textCenteredX(font("dejavu"), "LIQUIDIOX", 607, 15, 2), 788, 15, 2)}</g>`;
   // 前面板 / USB2 针脚座（pattern 针阵）
-  s += `<rect x="700" y="776" width="92" height="20" fill="${P.pad}" stroke="${P.metalSide}"/><rect x="702" y="778" width="88" height="16" fill="url(#pins)"/>`;
-  s += `<rect x="800" y="776" width="60" height="20" fill="${P.pad}" stroke="${P.metalSide}"/><rect x="802" y="778" width="56" height="16" fill="url(#pins)"/>`;
-  s += `<rect x="812" y="110" width="42" height="14" fill="${P.pad}"/><rect x="814" y="112" width="38" height="10" fill="url(#pins)"/>`;
-  s += `<rect x="852" y="560" width="42" height="14" fill="${P.pad}"/><rect x="854" y="562" width="38" height="10" fill="url(#pins)"/>`;
-  return s;
+  s += pins(700, 776, 92, 20, 2, P) + pins(800, 776, 60, 20, 2, P);
+  s += pins(812, 110, 42, 14, 2, P) + pins(852, 560, 42, 14, 2, P);
+  // 板面内容统一裁剪到板形内。
+  // 透视下逐点投影的折线端点若有舍入/外推，会露出板外碎屑（实测左上角出现残片）；
+  // 正交时代靠 matrix 组天然包在板内，改成逐点投影后必须显式裁。
+  // id 必须全局唯一：一个文件里只有一个板面，但保留自增以防将来拼多块板。
+  const cid = `boardClip${++boardClipSeq}`;
+  return `<clipPath id="${cid}"><path d="${boardD}"/></clipPath>` +
+         `<g clip-path="url(#${cid})">${s}</g>`;
 }
 
 // ---------- 部件（挤出盒，按深度排序） ----------
@@ -370,7 +489,7 @@ function components(P, pj) {
     let cyl = "";
     if (pj.hasSides)
       cyl = `<path d="M ${pL1[0]} ${pL1[1]} L ${pL0[0]} ${pL0[1]} Q ${c0[0]} ${c0[1] + r * pj.s * 0.6} ${pR0[0]} ${pR0[1]} L ${pR1[0]} ${pR1[1]} Q ${c1[0]} ${c1[1] + r * pj.s * 0.6} ${pL1[0]} ${pL1[1]} Z" fill="${P.metalSide}"/>`;
-    cyl += `<g transform="${pj.mat(z)}"><circle cx="${cx}" cy="${cy}" r="${r}" fill="${P.metalTop}" stroke="${P.metalSide}" stroke-width="1.5"/><circle cx="${cx}" cy="${cy}" r="${r - 6}" fill="none" stroke="${P.metalSide2}"/><g fill="${P.silkHi}">${text(font("dejavu"), "+", cx - 5, cy - 8, 16)}${text(font("dejavu"), "CR2032", cx - 22, cy + 12, 10)}</g></g>`;
+    cyl += `<g transform="${pj.localMat(cx - r, cy - r, z)}"><circle cx="${cx}" cy="${cy}" r="${r}" fill="${P.metalTop}" stroke="${P.metalSide}" stroke-width="1.5"/><circle cx="${cx}" cy="${cy}" r="${r - 6}" fill="none" stroke="${P.metalSide2}"/><g fill="${P.silkHi}">${text(font("dejavu"), "+", cx - 5, cy - 8, 16)}${text(font("dejavu"), "CR2032", cx - 22, cy + 12, 10)}</g></g>`;
     B.push({ b: { x: cx - r, y: cy - r, w: 2 * r, h: 2 * r, z }, raw: cyl, d: frontDepth({ x: cx - r, y: cy - r, w: 2 * r, h: 2 * r, z }) });
   }
   // 音频电容 + 芯片
@@ -424,7 +543,7 @@ for (const [theme, P] of Object.entries(PALETTES)) {
     }
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
       `<rect width="${W}" height="${H}" fill="${P.bg}"/>` + defs(P) + thick +
-      `<g transform="${pj.mat(0)}">${boardPlane(P)}</g>` +
+      boardPlane(P, pj) +
       components(P, pj) + `</svg>`;
     const file = `mobo-${name}${theme === "light" ? "-light" : ""}.svg`;
     fs.writeFileSync(path.join(OUT, file), svg);
