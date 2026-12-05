@@ -204,14 +204,42 @@ async function showAt(index: number, gen: number, first: boolean): Promise<void>
   // 位图天然有固有尺寸，不受影响；有 viewBox 的 SVG 也走 cover。
   incoming.style.objectFit = isRatioSafeSvg(path) ? "cover" : "contain";
 
-  if (first) {
+  // showA 必须**同步**翻转：它决定下一次 showAt 用哪个层。
+  // 若放到 decode().then 里翻转，两个重叠的 showAt 会同时选中同一张 incoming。
+  const wasFirst = first;
+  showA = first ? true : !showA;
+
+  if (wasFirst) {
     // 首帧不做过渡：此时屏幕上什么都还没显示，淡入只会让用户多看 0.9s 空白。
     incoming.classList.add("active");
     outgoing.classList.remove("active", "leaving");
   } else {
-    startFade(incoming, outgoing);
+    // ⚠ 必须等图片**解码完成**再启动过渡。
+    //   incoming.src = url 是异步的：若此刻就启动 animation，动画跑在一块
+    //   空白元素上，等解码完真正显示时动画已过半或结束 ⇒ 观感就是瞬切。
+    //   lit-mountain.svg 有 1.37MB（base64 后 1.8MB），解码时间足以吃掉整个
+    //   0.9s 窗口，这正是「看不出淡入淡出」的原因。
+    // 用 decode() 而非 onload：decode() 保证位图已可用、可立即绘制，
+    // 不会在过渡第一帧出现空白。decode() 失败（旧引擎不支持）时退回 onload。
+    const ready = (async () => {
+      try {
+        await incoming.decode();
+      } catch {
+        if (!incoming.complete) {
+          await new Promise<void>((res) => {
+            const done = () => res();
+            incoming.addEventListener("load", done, { once: true });
+            incoming.addEventListener("error", done, { once: true });
+          });
+        }
+      }
+    })();
+    void ready.then(() => {
+      // 解码期间配置可能已经变了（用户改了设置），此时丢弃这次过渡
+      if (gen !== generation) return;
+      startFade(incoming, outgoing);
+    });
   }
-  showA = first ? true : !showA;
 
   cursor = index;
 
@@ -254,8 +282,19 @@ function startFade(incoming: HTMLImageElement, outgoing: HTMLImageElement): void
   for (const img of [imgA, imgB]) {
     if (!img) continue;
     img.classList.remove("leaving");
-    if (img !== incoming) img.classList.remove("active");
+    // ⚠ 只摘「既不是 incoming 也不是 outgoing」那一层的 active。
+    //   曾在实机上把 outgoing 的 active 也摘掉，后果：
+    //   outgoing 随后只带着 .leaving，而 .active 才是启动时的可见依据，
+    //   淡出动画虽然还在跑，但旧图已经不可见 ⇒ 观感变成
+    //   「新图淡入 + 旧图瞬间消失」，完全看不出交叉淡入淡出（实测复现）。
+    if (img !== incoming && img !== outgoing) img.classList.remove("active");
   }
+
+  // ⚠ 强制一次样式重算，否则上面的 remove 与下面的 add 在**同一个任务**里
+  //   会被合并成一次样式更新，浏览器认为 animation 声明从未变化 ⇒ 不重播。
+  //   表现：第二次及以后的切换没有淡入（第一帧有、后面都像瞬切）。
+  //   读一次 offsetWidth 是标准做法，开销可忽略。
+  void layer.offsetWidth;
 
   layer.classList.add("fading");
   outgoing.classList.add("leaving");
