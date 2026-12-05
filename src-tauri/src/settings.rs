@@ -194,7 +194,7 @@ pub struct Settings {
     /// 壁纸压暗 0.0–1.0：叠在图片上的暗层强度，保证终端文字可读
     #[serde(default = "default_wallpaper_dim")]
     pub wallpaper_dim: f64,
-    /// 顶栏不透明度 0.0–1.0（默认 0.05）。顶栏是导航层，需比内容层更透
+    /// 顶栏不透明度 0.0–1.0（默认 0.95）。语义是「不透明度」：0=全透、1=实色。
     #[serde(default = "default_titlebar_alpha")]
     pub titlebar_alpha: f64,
     /// 终端玻璃的底色不透明度 0.0–1.0（默认 0.5）。
@@ -420,7 +420,9 @@ fn default_wallpaper_dim() -> f64 {
 }
 
 fn default_titlebar_alpha() -> f64 {
-    0.05
+    // 0.95（用户裁定）：对应「5% 透明度」的原意。顶栏默认接近实色，
+    // 与内容区拉开层次；想要透玻璃顶栏的用户自行拖低。
+    0.95
 }
 
 fn default_glass_alpha() -> f64 {
@@ -975,6 +977,7 @@ fn migrate_legacy_blur(s: &mut Settings, raw: &serde_json::Value) -> bool {
 /// 分割线样式白名单：非法值收敛为默认，避免 CSS 拿到未知 data 值后静默无样式。
 pub(crate) fn normalize_divider_style(v: &str) -> String {
     match v {
+        "faint" => "faint".into(),
         "transparent" => "transparent".into(),
         _ => default_divider_style(),
     }
@@ -1248,6 +1251,7 @@ pub(crate) mod tests {
     #[test]
     fn divider_style_normalized() {
         assert_eq!(normalize_divider_style("default"), "default");
+        assert_eq!(normalize_divider_style("faint"), "faint");
         assert_eq!(normalize_divider_style("transparent"), "transparent");
         assert_eq!(normalize_divider_style("bogus"), "default");
         assert_eq!(normalize_divider_style(""), "default");
@@ -1442,6 +1446,8 @@ pub(crate) mod tests {
         let d = Settings::default();
         assert_eq!(d.overlay_material, OverlayMaterial::Liquid);
         assert_eq!(d.overlay_blur, 24.0);
+        // 顶栏默认 0.95（用户裁定：对应「5% 透明度」原意，接近实色拉开层次）
+        assert_eq!(d.titlebar_alpha, 0.95);
         // 终端侧只保留不透明度 + 磨砂
         assert_eq!(d.opacity, 0.85);
         assert!(d.frosted);
