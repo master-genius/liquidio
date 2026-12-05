@@ -520,8 +520,15 @@ export function showSettingsDialog() {
     const modal = overlay.querySelector(".modal")!;
     modal.innerHTML = `
       <h3>设置</h3>
-      <div class="settings-body">
-        <section>
+      <div class="settings-layout">
+        <nav class="settings-nav" role="tablist" aria-label="设置分组">
+          <button type="button" class="settings-nav-item active" data-pane="basic" role="tab">基本设置</button>
+          <button type="button" class="settings-nav-item" data-pane="terminal" role="tab">终端窗口</button>
+          <button type="button" class="settings-nav-item" data-pane="behavior" role="tab">行为使用</button>
+          <button type="button" class="settings-nav-item" data-pane="keys" role="tab">快捷键</button>
+        </nav>
+        <div class="settings-body">
+        <section data-pane="basic">
           <h4>字体</h4>
           <p class="section-desc">字重并入字体名（如 JetBrains Mono NL Light）。列表顶部为推荐字体，分隔线下为本机已装字体；等宽与 CJK 可各自选择。</p>
           <div class="row">
@@ -536,7 +543,7 @@ export function showSettingsDialog() {
             <label class="narrow">标签字号 <input name="tabFontSize" type="number" min="0" max="24" placeholder="12"></label>
           </div>
         </section>
-        <section>
+        <section data-pane="basic">
           <h4>主题</h4>
           <p class="section-desc">内置 25 套暗色、18 套亮色/中性（含 Sweet 糖果系列，按名称排序），可基于任一主题派生自定义配色。点击色板即可切换。</p>
           <div class="theme-picker-head">
@@ -550,7 +557,7 @@ export function showSettingsDialog() {
           </div>
           <div class="theme-editor" style="display:none"></div>
         </section>
-        <section>
+        <section data-pane="terminal">
           <h4>窗口</h4>
           <p class="section-desc">终端背景只有底色不透明度与磨砂颗粒（其背后是窗口外桌面，无法被采样）；面板、菜单、弹窗等覆盖层的材质在下方单独选择。</p>
           <label>背景不透明度 <span class="opacity-val"></span>
@@ -621,12 +628,12 @@ export function showSettingsDialog() {
             </div>
           </div>
         </section>
-        <section>
+        <section data-pane="terminal">
           <h4>标签页</h4>
           <label class="check"><input name="tabBarFill" type="checkbox"> 标签页平分横向宽度</label>
           <p class="section-desc">仅一个标签页时不显示标签栏；新建标签页用工具栏“+”或 Ctrl+Shift+T。</p>
         </section>
-        <section>
+        <section data-pane="behavior">
           <h4>行为</h4>
           <label>点击“+”新建标签页时 <span class="cs-mount" data-cs="newTabMode"></span></label>
           <label class="check"><input name="autoReconnect" type="checkbox"> 连接断开后自动重连</label>
@@ -647,7 +654,7 @@ export function showSettingsDialog() {
           </label>
           <p class="section-desc">空或"默认"按平台自动选择（Linux/macOS 用 $SHELL，Windows 用 PowerShell）；可填命令名（如 zsh）或绝对路径。启动失败时自动回退到默认。</p>
         </section>
-        <section>
+        <section data-pane="behavior">
           <h4>下载</h4>
           <label>默认下载目录（空 = 系统 Downloads）
             <div class="row">
@@ -658,7 +665,7 @@ export function showSettingsDialog() {
           <label class="check"><input name="askDownloadLocation" type="checkbox"> 每次下载都询问保存位置</label>
           <p class="section-desc">右键或 Ctrl+单击终端里的文件即可下载；Ctrl+拖到右侧文件管理器则下载到对应目录。</p>
         </section>
-        <section>
+        <section data-pane="keys">
           <h4>快捷键</h4>
           <p class="section-desc">点击右侧组合键即可修改；按下新组合键生效，Esc 取消。终端聚焦时快捷键优先于 shell。</p>
           <div class="keybind-list"></div>
@@ -666,6 +673,7 @@ export function showSettingsDialog() {
             <button type="button" class="btn kb-reset">恢复默认快捷键</button>
           </div>
         </section>
+        </div>
       </div>
       <div class="modal-actions">
         <button type="button" class="btn" data-act="close">关闭</button>
@@ -674,6 +682,33 @@ export function showSettingsDialog() {
 
   const q = <T extends HTMLElement>(sel: string) => overlay.querySelector(sel) as T;
   const input = (n: string) => overlay.querySelector(`[name="${n}"]`) as HTMLInputElement;
+
+  // ---------- 左侧菜单（分组切换）----------
+  // 只切换 section 的可见性，**不重建 DOM**：设置项的事件绑定、
+  // 主题卡片、快捷键列表都在 fillContent 里一次性建好，
+  // 重建会让「正在改的输入框」丢焦点、也会让实时预览闪一下。
+  const navItems = Array.from(overlay.querySelectorAll<HTMLElement>(".settings-nav-item"));
+  const paneSections = Array.from(overlay.querySelectorAll<HTMLElement>(".settings-body section"));
+
+  const showPane = (pane: string) => {
+    for (const btn of navItems) {
+      const on = btn.dataset.pane === pane;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    for (const sec of paneSections) {
+      sec.classList.toggle("visible", sec.dataset.pane === pane);
+    }
+    // 切换分组后回到该组的顶部，否则会停在上一个分组滚到的位置
+    const body = overlay.querySelector(".settings-body");
+    if (body) body.scrollTop = 0;
+  };
+
+  for (const btn of navItems) {
+    btn.addEventListener("click", () => showPane(btn.dataset.pane ?? "basic"));
+  }
+  // 默认落在「基本设置」
+  showPane("basic");
 
   input("fontSize").value = String(s.fontSize);
   input("opacity").value = String(s.opacity);
