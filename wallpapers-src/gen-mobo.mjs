@@ -524,9 +524,12 @@ function defs(P) {
     `</defs>`;
 }
 
+// 只出 product 与 top。
+// slight（yaw -7° / 俯角 76°）保留在下面注释里：用户已裁定不要，
+// 且删除了产物；留着参数以备将来需要时一行恢复，避免重跑生成器又把它带回来。
 const STYLES = [
   ["product", -18 * Math.PI / 180, 55 * Math.PI / 180, 1.5],
-  ["slight", -7 * Math.PI / 180, 76 * Math.PI / 180, 1.2],
+  // ["slight", -7 * Math.PI / 180, 76 * Math.PI / 180, 1.2],
   ["top", 0, Math.PI / 2, 0],
 ];
 // 只出暗色：亮色版未采用（用户已删），保留 palette 与 -light 分支以便随时恢复。
