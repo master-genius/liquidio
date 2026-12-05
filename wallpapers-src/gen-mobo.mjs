@@ -101,7 +101,7 @@ function makeProj(A, e, kz) {
   // 透视：远端收缩、四角不等长。仿射在数学上无法表达近大远小，必须除深度。
   //   Z = 沿视线方向的深度，相机在 Z = -D 处
   //   k = D / (D + Z)  ⇒ 远处 k 小（缩小）、近处 k 大（放大）
-  const D = 3200; // 相机距离（板面单位）。越小透视越强；2400 约为板宽的 2.4 倍
+  const D = 2000; // 相机距离（板面单位）。越小透视越强；3200 时上下边差 14%（偏弱），2000 约 20%
   const raw = (x, y, z = 0) => {
     const X = x * ca - y * sa;
     const Y = (x * sa + y * ca) * se - z * kz * ce;
@@ -527,7 +527,11 @@ const STYLES = [
   ["slight", -7 * Math.PI / 180, 76 * Math.PI / 180, 1.2],
   ["top", 0, Math.PI / 2, 0],
 ];
+// 只出暗色：亮色版未采用（用户已删），保留 palette 与 -light 分支以便随时恢复。
+// 需要亮色时：MOBO_THEME=light node gen-mobo.mjs <outdir>
+const ONLY_THEME = process.env.MOBO_THEME || "dark";
 for (const [theme, P] of Object.entries(PALETTES)) {
+  if (theme !== ONLY_THEME) continue;
   for (const [name, A, e, kz] of STYLES) {
     const pj = makeProj(A, e, kz);
     // 板厚侧面（先画）
