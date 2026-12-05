@@ -12,6 +12,7 @@ import type {
   Preview,
   Profile,
   SessionTab,
+  SessionSnapshot,
   Settings,
   TransferProgressEvent,
   WallpaperSource,
@@ -38,8 +39,9 @@ export const api = {
 
   sessionAcquire: () => invoke<number>("session_acquire"),
   sessionRelease: () => invoke<void>("session_release"),
-  sessionGet: () => invoke<SessionTab[]>("session_get"),
-  sessionSet: (tabs: SessionTab[]) => invoke<void>("session_set", { tabs }),
+  sessionGet: () => invoke<SessionSnapshot>("session_get"),
+  sessionSet: (tabs: SessionTab[], active: number | null) =>
+    invoke<void>("session_set", { tabs, active }),
 
   sshConnect: (params: ConnParams) => invoke<string>("ssh_connect", { params }),
   /** 请求放弃连接。返回 true=已拆除；false=已记账，等传输结束/引用归零后自动拆除 */

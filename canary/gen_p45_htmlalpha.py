@@ -73,17 +73,21 @@ const glass=document.getElementById('wallpaper-glass');
 function setHtmlMode(op) {{
   app.setAttribute('data-wallpaper','html');
   frame.classList.add('enabled');
-  glass.classList.remove('enabled');
-  document.documentElement.style.setProperty('--bg-rgba','rgba(16,21,28,'+op+')');
+  document.documentElement.style.setProperty('--glass-alpha',String(op));
+  glass.classList.add('enabled');
 }}
 function offMode() {{
   app.removeAttribute('data-wallpaper');
   frame.classList.remove('enabled');
   glass.classList.remove('enabled');
 }}
-function alphaOf(rgba) {{
-  const m=/rgba?\\(([^)]+)\\)/.exec(rgba);
-  if(!m) return rgba==='transparent'?0:-1;
+function alphaOf(c) {{
+  // color-mix 的 computed 值是 color(srgb r g b / a)，不是 rgba() —— 两种都要认
+  const cm=/^color\\([^)]*?\\/\\s*([\\d.]+)\\s*\\)$/.exec(c);
+  if(cm) return parseFloat(cm[1]);
+  if(/^color\\(/.test(c)) return 1;          // 无 / a 段 = 不透明
+  const m=/rgba?\\(([^)]+)\\)/.exec(c);
+  if(!m) return c==='transparent'?0:-1;
   const p=m[1].split(',').map(x=>x.trim());
   return p.length>3?parseFloat(p[3]):1;
 }}
@@ -92,7 +96,9 @@ function snap(tag) {{
     tag,
     appBg:getComputedStyle(app).backgroundColor,
     cwBg:getComputedStyle(cw).backgroundColor,
-    cwAlpha:+alphaOf(getComputedStyle(cw).backgroundColor).toFixed(3),
+    glassBg:getComputedStyle(glass).backgroundColor,
+    glassAlphaVal:+alphaOf(getComputedStyle(glass).backgroundColor).toFixed(3),
+    glassBackdrop:getComputedStyle(glass).backdropFilter||getComputedStyle(glass).webkitBackdropFilter,
     frameDisplay:getComputedStyle(frame).display,
     glassDisplay:getComputedStyle(glass).display,
     hasHtmlAttr:app.getAttribute('data-wallpaper')==='html',
@@ -140,15 +146,17 @@ fetch('http://127.0.0.1:{PORT}/',{{method:'POST',
         r = by[key]
         ck(f"opacity={op}: #app 透明（iframe 可透出）",
            r["appBg"] in ("rgba(0, 0, 0, 0)", "transparent"), f"appBg={r['appBg']}")
-        ck(f"opacity={op}: 内容区 alpha 线性跟随",
-           abs(r["cwAlpha"] - op) < 0.02, f"cwAlpha={r['cwAlpha']} 期望{op}")
+        ck(f"glassAlpha={op}: 玻璃层底色 alpha 线性跟随",
+           abs(r["glassAlphaVal"] - op) < 0.02, f"实际{r['glassAlphaVal']} 期望{op}")
+        ck(f"glassAlpha={op}: HTML 档无模糊", r["glassBackdrop"] == "none", str(r["glassBackdrop"]))
         ck(f"opacity={op}: iframe 显示", r["frameDisplay"] != "none", r["frameDisplay"])
-        ck(f"opacity={op}: 玻璃层不参与", r["glassDisplay"] == "none", r["glassDisplay"])
+        ck(f"glassAlpha={op}: 玻璃层参与（它是唯一消费者）", r["glassDisplay"] != "none", r["glassDisplay"])
     o = by["off"]
     ck("关闭后标记已清", not o["hasHtmlAttr"])
     ck("关闭后 iframe 退场", o["frameDisplay"] == "none", o["frameDisplay"])
-    ck("关闭后内容区不再自带底色",
+    ck("关闭后内容区不自带底色",
        o["cwBg"] in ("rgba(0, 0, 0, 0)", "transparent"), o["cwBg"])
+    ck("关闭后玻璃层退场", o["glassDisplay"] == "none", o["glassDisplay"])
     print()
     if fails:
         print(f"===== 失败 {len(fails)} 项 ====="); return 1

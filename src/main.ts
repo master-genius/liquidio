@@ -32,7 +32,7 @@ import {
   updateTransferEndpoints,
 } from "./transfers";
 import type { LayoutNode } from "./layout";
-import type { ConnParams, Profile, SessionLayout } from "./types";
+import type { ConnParams, Profile, SessionLayout, SessionSnapshot } from "./types";
 
 const PREVIEW_MAX_BYTES = 512 * 1024;
 
@@ -1876,7 +1876,10 @@ async function bootstrap() {
       if (!info || info.local) return { local: true, name: info?.name ?? "本地终端", layout, cwd };
       return { local: false, name: info.name, profileId: info.profileId ?? null, layout };
     }));
-    return api.sessionSet(snap).catch(() => {});
+    // 活动标签序号：恢复时据此聚焦，而不是永远落在最后创建的标签上。
+    // 用序号而非 id：tab id 是运行期生成的，跨进程无意义；序号与快照数组同序。
+    const activeIdx = tabs.tabs.findIndex((t) => t.id === tabs.activeTabId);
+    return api.sessionSet(snap, activeIdx >= 0 ? activeIdx : null).catch(() => {});
   };
   let saveTimer: number | undefined;
   const scheduleSaveSession = () => {
@@ -2325,7 +2328,13 @@ async function bootstrap() {
     if (first) tab.activePaneId = first.id;
   };
 
-  const session = getSettings().restoreSession ? await api.sessionGet().catch(() => []) : [];
+  const empty: SessionSnapshot = { tabs: [], active: null };
+  const snapshot = getSettings().restoreSession
+    ? await api.sessionGet().catch(() => empty)
+    : empty;
+  const session = snapshot.tabs ?? [];
+  // 关闭时的活动标签序号；越界/缺失回退首个（旧格式无此字段）
+  const savedActive = snapshot.active ?? null;
   if (session.length === 0) {
     await openLocalTab();
     snapshotSession();
@@ -2418,7 +2427,14 @@ async function bootstrap() {
       restoring = false;
       if (tabs.tabs.length === 0) void openLocalTab();
       tabs.reorderRestored();
-      // 恢复完成后，聚焦活动标签页的活动 pane
+      // 聚焦「关闭时活动的标签」而非最后创建的那个。
+      // 序号基于快照数组；恢复失败的标签会被跳过，故按 order 归位后的
+      // 实际数组可能短于快照 —— 越界时回退首个，绝不落在随机标签上。
+      const target =
+        savedActive !== null && savedActive < tabs.tabs.length
+          ? tabs.tabs[savedActive]
+          : tabs.tabs[0];
+      if (target) tabs.activate(target.id);
       tabs.activePane()?.focus();
       snapshotSession();
     });
