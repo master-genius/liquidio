@@ -172,6 +172,13 @@ pub struct Settings {
     /// 不需要在读取、迁移、前端三处各归一一次 —— 那正是判据漂移的来源。
     #[serde(default)]
     pub wallpaper_source: WallpaperSource,
+    /// 内置 HTML 档选中的页面**文件名**（仅 wallpaper_source = builtinHtml 时生效）。
+    ///
+    /// 存文件名而非全路径：配置域路径随用户/平台变，存全路径换机即失效。
+    /// 空串 = 未选，取列表首个。HTML 档不轮播（页面是完整渲染上下文，
+    /// 反复重建 iframe 的代价远高于换图），故需要一个显式选择项。
+    #[serde(default)]
+    pub wallpaper_html: String,
     /// 组合模式：是否纳入内置 SVG（仅 wallpaper_source = combo 时生效）
     #[serde(default = "default_true")]
     pub wallpaper_combo_svg: bool,
@@ -383,6 +390,7 @@ impl Default for Settings {
                 if d.is_empty() { Vec::new() } else { vec![d] }
             },
             wallpaper_source: WallpaperSource::default(),
+            wallpaper_html: String::new(),
             wallpaper_combo_svg: true,
             wallpaper_combo_image: true,
             wallpaper_interval: default_wallpaper_interval(),

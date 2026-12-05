@@ -231,22 +231,37 @@ body {
    挡在采样范围外。
    做在 #content-wrap 而不是每个 .pane：分屏时每格各画一道边会互相打架，
    整块一层才是「一块玻璃里分格」的层次（也符合 Apple「避免玻璃叠玻璃」）。 */
-#app[data-wallpaper="1"] {
+/* data-wallpaper 是**一个属性、三种状态**，回答「#app 要不要让出底色」：
+     不存在  → 无壁纸，#app 自己用 --bg-rgba 画底
+     "1"     → 图片/SVG 档，底色由玻璃层以 --glass-alpha 承接
+     "html"  → HTML 档，不叠玻璃，底色由 #content-wrap 以 --bg-rgba 承接
+   两种壁纸档都要让出底色，故共用同一条规则；差别只在承接者。 */
+#app[data-wallpaper] {
   /* 壁纸模式下 #app 几乎全让出：只留一点点色偏锚定色相。
      ⚠ 这里刻意**不**用 var(--bg-alpha) 参与乘法 —— 实测教训：
      写 calc(var(--bg-alpha) * 8%) 会把 0.3~1.0 的可调范围压成 2.4%~8%，
      用户拖「背景不透明度」几乎看不出变化（被反馈「调透明度无效」）。
-     让 #app 彻底透明，透明度调节权交给下面的 #content-wrap（线性映射）。 */
+     让 #app 彻底透明，透明度调节权交给承接者（线性映射）。 */
   background: transparent;
   /* 解除隔离：isolation:isolate 会把 #app 封成独立合成上下文，
      使子元素 #content-wrap 的 backdrop-filter 跨不过边界、采不到壁纸像素。 */
   isolation: auto;
 }
 
-/* 壁纸模式下关掉磨砂颗粒层：
+/* HTML 档的底色承接者：本档不启用玻璃层（页面自己是完整渲染上下文），
+   若没人承接，终端就全透、「背景不透明度」滑杆失效。
+   直接用 --bg-rgba —— 它就是「主题背景色 × 不透明度」，全量程线性，
+   不做任何乘法压缩（那正是上面注释里踩过的坑）。 */
+#app[data-wallpaper="html"] #content-wrap {
+  background: var(--bg-rgba);
+}
+
+/* 图片/SVG 档关掉磨砂颗粒层：
    ① 壁纸本身就是纹理，再叠噪点只会脏；
    ② 它靠 z-index:-1 + isolation 定位，isolation 解除后会跑到壁纸后面成为无效层，
-      留着反而让层叠关系含糊。 */
+      留着反而让层叠关系含糊。
+   ⚠ 精确匹配 "1"，**不含 html 档** —— HTML 档不叠玻璃，终端仍是「一块有底色的
+     面板」，磨砂颗粒在那里是有意义的表面质感，应当保留。 */
 #app[data-wallpaper="1"]::before {
   display: none;
 }
@@ -2172,6 +2187,14 @@ input[type="checkbox"] {
 
 /* 来源选择器：复用材质选择器的分段按钮观感（.mat-opt 由下方统一提供） */
 .wp-source-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* HTML 页面选择器：与来源选择器同一套分段按钮观感 */
+.wp-html-picker {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
