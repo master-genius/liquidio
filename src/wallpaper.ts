@@ -204,8 +204,13 @@ async function showAt(index: number, gen: number, first: boolean): Promise<void>
   // 位图天然有固有尺寸，不受影响；有 viewBox 的 SVG 也走 cover。
   incoming.style.objectFit = isRatioSafeSvg(path) ? "cover" : "contain";
 
-  incoming.classList.add("active");
-  outgoing.classList.remove("active");
+  if (first) {
+    // 首帧不做过渡：此时屏幕上什么都还没显示，淡入只会让用户多看 0.9s 空白。
+    incoming.classList.add("active");
+    outgoing.classList.remove("active", "leaving");
+  } else {
+    startFade(incoming, outgoing);
+  }
   showA = first ? true : !showA;
 
   cursor = index;
@@ -215,6 +220,81 @@ async function showAt(index: number, gen: number, first: boolean): Promise<void>
     const nextPath = paths[(index + 1) % paths.length];
     if (!cache.has(nextPath)) void loadImage(nextPath).catch(() => {});
   }
+}
+
+/**
+ * 交叉淡入淡出（0.9s）。
+ *
+ * ⚠ 过渡是**临时**的，结束必须清理干净：
+ *   静止期只要还留着 opacity < 1 的元素，它就会被当成合成层，
+ *   终端玻璃的 backdrop-filter 随之失效（0.1.1 踩过的坑）。
+ *   所以 #wallpaper 上的 .fading 类与 outgoing 的 .leaving 类都要摘掉，
+ *   让最终状态回到「一张 opacity:1 + 一张 visibility:hidden」。
+ *
+ * 用 transitionend + 定时器双保险：transitionend 在标签页隐藏、
+ * 元素被隐藏等情况下可能不触发，只靠它会导致 .fading 永久残留。
+ */
+const FADE_MS = 900;
+let fadeCleanup: number | null = null;
+
+function startFade(incoming: HTMLImageElement, outgoing: HTMLImageElement): void {
+  if (!layer) {
+    incoming.classList.add("active");
+    outgoing.classList.remove("active", "leaving");
+    return;
+  }
+  // 先把两张图恢复到干净静止态（只留 incoming 的 active），
+  // 再开始新的过渡。否则连续快速切换时残留的 leaving/active 会互相叠加，
+  // 最终两张都失去 active ⇒ 整屏变黑（纯逻辑推演已复现）。
+  if (fadeCleanup !== null) {
+    window.clearTimeout(fadeCleanup);
+    fadeCleanup = null;
+  }
+  layer.classList.remove("fading");
+  for (const img of [imgA, imgB]) {
+    if (!img) continue;
+    img.classList.remove("leaving");
+    if (img !== incoming) img.classList.remove("active");
+  }
+
+  layer.classList.add("fading");
+  outgoing.classList.add("leaving");
+  incoming.classList.add("active");
+
+  const done = () => finishFade(incoming);
+  // CSS 用的是 animation（@keyframes 两端写死，不依赖前值），
+  // 所以监听 animationend 而不是 transitionend。
+  outgoing.addEventListener("animationend", done, { once: true });
+  // 双保险：即使事件没来也强制收尾（元素被隐藏时事件可能不触发）
+  fadeCleanup = window.setTimeout(done, FADE_MS + 120);
+}
+
+/**
+ * 结束过渡：摘掉 .fading/.leaving，回到无 opacity<1 的静止态。
+ *
+ * keep 用来排除「本轮即将显示的那张」：连续快速切换时，上一轮的 leaving
+ * 可能恰好是本轮的 incoming，无差别清理会把新图一起隐藏掉（花屏）。
+ */
+function finishFade(keep?: HTMLImageElement | null): void {
+  if (fadeCleanup !== null) {
+    window.clearTimeout(fadeCleanup);
+    fadeCleanup = null;
+  }
+  // ⚠ 顺序要紧：先摘 leaving/active（让旧图 visibility:hidden），
+  //   再摘 .fading。反过来的话，.fading 一移除旧图就恢复 opacity:1，
+  //   而它此刻还 visible ⇒ 会闪一帧旧画面。
+  //
+  // 遍历时不跳过 keep 的 leaving——keep 只保护「不能失去 active」，
+  // 但它的 leaving 标记必须清掉，否则下一次它会被当成 outgoing 再叠一层。
+  for (const img of [imgA, imgB]) {
+    if (!img) continue;
+    if (img.classList.contains("leaving")) {
+      img.classList.remove("leaving");
+      // 只有非 keep 才摘 active：keep 是即将显示的那张，摘了就全黑
+      if (img !== keep) img.classList.remove("active");
+    }
+  }
+  if (layer) layer.classList.remove("fading");
 }
 
 /** 扩展名是否为 svg（大小写无关） */
@@ -266,6 +346,7 @@ function startTimer(intervalSec: number): void {
 /** 清空壁纸层（目录为空/无效时） */
 function teardown(): void {
   stopTimer();
+  finishFade(); // 关键：清掉 .fading/.leaving，否则静止态残留 opacity<1 会毁掉玻璃模糊
   generation++;
   paths = [];
   cursor = 0;

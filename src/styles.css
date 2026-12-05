@@ -124,15 +124,53 @@ body {
        露出底色带；也不要用 100% 宽高 + 无 object-fit，那会直接拉伸变形。 */
   object-fit: cover;
   object-position: center center;
-  /* 用 visibility 切换而不是 opacity / display：
-     · opacity < 1 会创建合成层（同 will-change，破坏 backdrop-filter 采样）
-     · display:none 切换会闪
-     visibility 不创建合成层，且能保留图片已解码的位图，切换更快。 */
+  /* 轮播切换：默认瞬时（visibility），过渡期才临时淡入淡出。
+     为什么不能一直挂着 opacity 过渡（0.1.1 踩过，见该提交说明）：
+       opacity < 1 与 will-change 都会把图片提升为**独立合成层**，
+       而 WebKit 的 backdrop-filter 采样不到合成层内容 ⇒ 终端玻璃只剩
+       半透明底色、完全没有模糊。
+     折中做法（本次）：
+       · 静止期：在显示的那张 opacity 恒为 1、另一张 visibility:hidden
+         完全不参与渲染 ⇒ 不存在任何 opacity<1 的元素，最坏情况被绕开；
+       · 过渡期：只在切换的 0.9s 内由 .fading 临时启用 opacity 过渡。
+     代价：过渡那 0.9s 内玻璃可能短暂失去模糊。用 0.9s（而非 1.2s）
+     换更短的暴露窗口 —— 用户要求「快一点」。 */
   visibility: hidden;
 }
 
 .wallpaper-img.active {
   visibility: visible;
+}
+
+/* 过渡期专用：两张图同时可见，靠 opacity 交叉。
+   .fading 由 JS 在切换时加上、过渡结束（或超时）后移除，
+   保证静止期不残留 opacity<1 的状态。
+
+   为什么用 animation 而不是 transition：
+     transition 需要「明确的起始值」才能插值，而新图刚从
+     visibility:hidden 变为可见，计算样式里没有可用的前值，
+     WebKit 上会直接跳到终值（= 没有淡入）。@keyframes 把两端都写死，
+     不依赖前值，行为确定。
+   两个动画都不设 fill，结束后元素回到自身 CSS 的 opacity（1），
+   不会残留 opacity<1。 */
+@keyframes wp-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes wp-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+#wallpaper.fading .wallpaper-img.active {
+  visibility: visible;
+  animation: wp-fade-in 900ms ease-in-out;
+}
+
+#wallpaper.fading .wallpaper-img.leaving {
+  visibility: visible;
+  animation: wp-fade-out 900ms ease-in-out;
 }
 
 /* 压暗层：保证终端文字在任意图片上都可读。
