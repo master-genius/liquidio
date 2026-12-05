@@ -1577,6 +1577,14 @@ fn wallpaper_list(
 ) -> Result<Vec<String>> {
     const MAX_DIRS: usize = 5;
     const MAX_IMAGES: usize = 300;
+
+    // 真关闭：连目录都不扫，直接空列表。
+    // 放在归一化之前短路 —— 「关闭」的语义就是「什么都不做」，
+    // 此时还去 trim 5 个目录、拼 PathBuf 纯属浪费。
+    if source == WallpaperSource::Off {
+        return Ok(Vec::new());
+    }
+
     // 组合模式下内置两档的开关缺省为 true：前端漏传时按「全都要」处理，
     // 总比静默变成空列表好（空列表 = 壁纸直接消失，用户看不出原因）。
     let want_svg = combo_svg.unwrap_or(true);
@@ -1602,6 +1610,8 @@ fn wallpaper_list(
     let mut targets: Vec<(std::path::PathBuf, bool)> = Vec::new();
     // 单档来源不看组合开关；组合模式才由两个复选框决定内置档的取舍。
     let (want_builtin_svg, want_builtin_image) = match source {
+        // Off 已在函数开头短路返回，这里给 (false, false) 只为让 match 穷举成立
+        WallpaperSource::Off => (false, false),
         WallpaperSource::BuiltinSvg => (true, false),
         WallpaperSource::BuiltinImage => (false, true),
         WallpaperSource::Directory => (false, false),
@@ -1867,6 +1877,24 @@ mod wallpaper_tests {
     #[test]
     fn empty_input_returns_empty() {
         assert!(list_dirs(vec![]).unwrap().is_empty());
+    }
+
+    /// 「关闭」必须连内置素材都不返回 —— 它不是「某一路为空」，
+    /// 而是整体关停。若这里返回了内置图，前端就会照常建轮播、起定时器、
+    /// 开玻璃层，「关闭」形同虚设。
+    #[test]
+    fn off_source_returns_nothing_even_with_builtin_and_dirs() {
+        let t = Tmp::new("off");
+        t.file("a.png");
+        // 传入真实存在的目录 + 两个组合开关都为 true：最容易「漏出来」的组合
+        let got = super::wallpaper_list(
+            WallpaperSource::Off,
+            Some(true),
+            Some(true),
+            vec![t.s("")],
+        )
+        .unwrap();
+        assert!(got.is_empty(), "Off 来源必须返回空列表，实际 {:?}", got);
     }
 
     /// SVG 必须与位图一样被识别为壁纸素材。

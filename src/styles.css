@@ -249,6 +249,11 @@ body {
      玻璃必须在压暗之上，它采样的就是「壁纸 + 压暗」合成后的结果。 */
   z-index: 2;
   pointer-events: none;
+  /* 默认不参与合成：关闭壁纸 / 无素材时这一层必须彻底退场。
+     backdrop-filter 是全屏面积的实时卷积，是壁纸模式下最贵的一笔开销；
+     只靠「没有壁纸可采」并不会让它变便宜，层在就得算。
+     由 .enabled 显式打开（仅壁纸真正加载成功后）。 */
+  display: none;
   /* 底色不透明度由独立设置项 glassAlpha 驱动（0~1，直接取值，不做乘法）：
      0  = 彻底透明，只剩模糊（用户可能就要这个）
      1  = 近乎实色，壁纸几乎看不见
@@ -269,6 +274,12 @@ body {
      终端玻璃是全屏面积，边缘渐变尤其显眼，故一并去掉。
      材料感由上面的真模糊 + glassAlpha 底色承担，不需要边缘发光。
      ⚠ 不要在此恢复 inset 光路：面板已改为平玻璃，两者必须一致。 */
+}
+
+/* 壁纸真正加载成功后才让玻璃层参与合成。
+   紧跟在 #wallpaper-glass 之后 —— 同为 (1,0,0) 特异性，靠顺序覆盖 display:none。 */
+#wallpaper-glass.enabled {
+  display: block;
 }
 
 /* 最大化时圆角变直角，填满整个窗口区域（避免四角露出桌面小孔） */
@@ -2122,6 +2133,18 @@ input[type="checkbox"] {
   font-size: 11.5px;
   color: color-mix(in srgb, var(--term-fg) 60%, transparent);
   white-space: nowrap;
+}
+
+/* 壁纸关闭时，壁纸专属滑杆置灰。
+   disabled 只让控件本身变灰，label 里的文字仍是正常色 —— 看起来像「能拖但拖不动」，
+   所以整行一起淡化，读起来才是「当前不可用」。 */
+.modal.settings label.is-disabled,
+.modal.settings .settings-field.is-disabled {
+  opacity: 0.45;
+}
+.modal.settings label.is-disabled input,
+.modal.settings .settings-field.is-disabled input {
+  cursor: not-allowed;
 }
 
 /* 来源选择器：复用材质选择器的分段按钮观感（.mat-opt 由下方统一提供） */

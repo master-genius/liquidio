@@ -114,7 +114,16 @@ async function loadImage(path: string): Promise<string> {
 
 /** 构建（或复用）DOM 结构。只在首次调用时创建。 */
 function ensureDom(): void {
-  if (layer) return;
+  if (layer) {
+    // ⚠ 复用分支也必须把「壁纸已启用」标记补回去。
+    //   这个属性由 teardown() 在关闭时移除，若只在创建路径里设置，
+    //   那么「启用 → 关闭 → 再启用」后它会永久缺失：
+    //   #app 仍走 background:var(--bg-rgba)、磨砂层不被隐藏、玻璃层拿不到
+    //   壁纸模式的定位 —— 表现就是「壁纸图在，但整窗不是玻璃、还盖着磨砂噪点」。
+    //   DOM 是复用的，状态标记不能跟着创建路径一起被跳过。
+    document.getElementById("app")?.setAttribute("data-wallpaper", "1");
+    return;
+  }
 
   layer = document.createElement("div");
   layer.id = "wallpaper";
@@ -382,7 +391,7 @@ function startTimer(intervalSec: number): void {
   }, ms);
 }
 
-/** 清空壁纸层（目录为空/无效时） */
+/** 清空壁纸层（目录为空/无效/关闭时） */
 function teardown(): void {
   stopTimer();
   finishFade(); // 关键：清掉 .fading/.leaving，否则静止态残留 opacity<1 会毁掉玻璃模糊
@@ -392,6 +401,9 @@ function teardown(): void {
   // 比例判定表与 data URL 缓存同生共死：换了来源/目录后旧的 path 永不再用，
   // 留着只会让两条 Map 随配置切换不断变长（各自内容不大，但没必要留）。
   svgHeadCache.clear();
+  // ⚠ data URL 缓存必须一并清掉：单张解码后 46~129MB，关闭壁纸却留着 base64
+  //   字符串等于「关了但内存还占着」。这是「关闭要真省资源」的必要一步。
+  cache.clear();
   if (imgA) {
     imgA.removeAttribute("src");
     imgA.classList.remove("active");
@@ -402,6 +414,15 @@ function teardown(): void {
   }
   if (layer) layer.classList.remove("enabled");
   if (dimLayer) dimLayer.classList.remove("enabled");
+  // 玻璃层必须显式摘掉：它没有自己的 .enabled 类（靠 #app[data-wallpaper] 选择器定位），
+  // 但 backdrop-filter 的合成开销是真金白银 —— 关闭壁纸后必须让它退场。
+  if (glassLayer) glassLayer.classList.remove("enabled");
+  // ⚠ 这一行是「关闭后终端设置与磨砂重新生效」的总开关：
+  //   · #app[data-wallpaper="1"] 的 background:transparent / isolation:auto
+  //   · 磨砂颗粒层 ::before 的 display:none
+  //   全靠这个属性。只在 ensureDom() 里设、从不清除，会导致「启用过一次壁纸
+  //   就永久透明」，纯色底与磨砂再也回不来。
+  document.getElementById("app")?.removeAttribute("data-wallpaper");
 }
 
 /**
@@ -450,6 +471,12 @@ export async function applyWallpaper(opts: {
   teardown();
   const gen = generation;
 
+  // 真关闭：teardown() 已把壁纸/压暗/玻璃三层退场、摘掉 data-wallpaper、
+  // 释放 data URL 缓存并停掉了轮播表。这里直接返回，**不调用 wallpaper_list** ——
+  // 「关闭」不该为了算一张空列表去扫 5 个目录。
+  // 返回前不再给 document.title 打调试标记：这是用户的正常选择，不是异常。
+  if (source === "off") return;
+
   // 关闭条件按来源分：内置档永远有素材可试；目录/组合档若一个目录都没有，
   // 且组合里没勾内置档，则确实无内容可放。
   const hasBuiltin =
@@ -479,6 +506,7 @@ export async function applyWallpaper(opts: {
   paths = files;
 
   if (layer) layer.classList.add("enabled");
+  if (glassLayer) glassLayer.classList.add("enabled");
   if (dimLayer && opts.dim > 0) dimLayer.classList.add("enabled");
 
   // 起点随机：固定从第 0 张开始会让每次启动都看到同一张（目录按文件名排序，
