@@ -1,6 +1,7 @@
 /** 通用 UI 组件：上下文菜单、确认框、tooltip、文件预览、自定义下拉 */
 
 import type { FileMeta, Preview } from "./types";
+import { followRect, type RectFollower } from "./overlayFollower";
 
 // ---------- 自定义下拉（替代原生 select，避免 webkit2gtk 白底弹出列表不跟随主题）----------
 
@@ -592,7 +593,13 @@ function hasTransparency(img: HTMLImageElement): boolean {
 
 export function showHimageViewer(
   items: { name: string; load: () => Promise<string> }[],
-  anchor: DOMRect | null = null,
+  /**
+   * `-w` 跟随模式的宿主终端格元素（null = 独立弹出）。
+   *
+   * 传元素而不是一次性 `DOMRect`：-w 浮层要跟着终端格走，
+   * 窗口最大化/还原、拖边框、拖分割线后几何都会变，快照矩形做不到跟随。
+   */
+  anchor: HTMLElement | null = null,
   mountTarget?: HTMLElement,
   /**
    * -w 浮层不透明度（0~1）。null = 跟随终端玻璃（--glass-alpha）。
@@ -604,6 +611,8 @@ export function showHimageViewer(
   let idx = 0;
   let maximized = false;
   let thumbsOpen = false;
+  /** -w 跟随模式的几何跟随句柄（null = 独立弹出，无需跟随） */
+  let follower: RectFollower | null = null;
   const cache: Map<number, string> = new Map();
   const pending: Map<number, Promise<string>> = new Map();
   const PRECACHE_COUNT = 10;
@@ -869,10 +878,17 @@ export function showHimageViewer(
 
   // ESC 确认关闭
   let closing = false;
+  /** close 幂等：ESC / ✕ / 浮层被 layout.render() 摘除 三条路径都可能触发 */
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
     if (playTimer) clearInterval(playTimer);
     thumbObserver?.disconnect();
     thumbObserver = null;
+    // 先解除几何跟随：注册表持有 DOM 节点，不释放会随窗口变化继续操作死节点
+    follower?.release();
+    follower = null;
     cache.clear();
     pending.clear();
     // anchor 模式：modal 直接挂在 body 上；非 anchor：modal 在 overlay 内
@@ -944,13 +960,19 @@ export function showHimageViewer(
     modal.classList.add("iv-anchored", "iv-compact");
     // -a 指定时覆盖默认（CSS 里 .iv-anchored 的 --lioimage-alpha 默认取 --glass-alpha）
     if (alpha !== null) modal.style.setProperty("--lioimage-alpha", String(alpha));
-    modal.style.left = `${anchor.left}px`;
-    modal.style.top = `${anchor.top}px`;
-    modal.style.width = `${anchor.width}px`;
-    modal.style.height = `${anchor.height}px`;
     modal.style.maxWidth = "none";
     modal.style.maxHeight = "none";
     (mountTarget ?? document.body).appendChild(modal);
+    // 跟随终端格几何：窗口最大化/还原、拖边框、拖分割线都只改终端格，模态需据此重排。
+    // 首次定位走同一个 applyRect，不另写一份。
+    // 第 4 参：模态被 layout.render() 从容器摘除时走真正的关闭（解监听、停定时器）。
+    follower = followRect(anchor, modal, (rect) => {
+      modal.style.left = `${rect.left}px`;
+      modal.style.top = `${rect.top}px`;
+      modal.style.width = `${rect.width}px`;
+      modal.style.height = `${rect.height}px`;
+    }, close);
+    follower.sync();
   } else {
     overlay.appendChild(modal);
     document.body.appendChild(overlay);

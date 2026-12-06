@@ -24,6 +24,7 @@ import {
 import { type Action, matchAction, resolveBindings } from "./keybindings";
 import { feedPane } from "./feed";
 import { initPanelResize } from "./panelResize";
+import { followRect, type RectFollower } from "./overlayFollower";
 import {
   baseName,
   confirmDialog, confirmOverwriteDialog, formatSize, IMAGE_MIME, showFileTooltip, showHimageViewer, showMenu, showPreview,
@@ -367,10 +368,9 @@ async function bootstrap() {
         load: () => api.imagePreview("local", p).then((r) => `data:${mime};base64,${r.data}`),
       };
     });
-    const anchor = withShell ? pane.element.getBoundingClientRect() : null;
-    // -w 模式：挂到所属 tab 的 layout-root，切 tab 时 visibility:hidden 自动隐藏
+    // -w 模式：跟随终端格几何，挂到所属 tab 的 layout-root（切 tab 时 visibility:hidden 自动隐藏）
     const mount = withShell ? tabs.findPane(pane.id)?.tab.layout.container : undefined;
-    showHimageViewer(items, anchor, mount, alpha);
+    showHimageViewer(items, withShell ? pane.element : null, mount, alpha);
   };
 
   /**
@@ -504,20 +504,25 @@ async function bootstrap() {
     // （重复敲 `liofile -w` 的语义是「换个目录看」，不是「叠一层」）
     pane.liofileW?.close();
 
-    const rect = pane.element.getBoundingClientRect();
     const overlay = document.createElement("div");
     overlay.className = "liofile-overlay";
     // -a 指定时覆盖默认（CSS 里 .liofile-overlay 的 --liofile-alpha
     // 默认取 --glass-alpha，即跟随终端玻璃）
     if (opts.alpha !== null) overlay.style.setProperty("--liofile-alpha", String(opts.alpha));
-    overlay.style.left = `${rect.left}px`;
-    overlay.style.top = `${rect.top}px`;
-    overlay.style.width = `${rect.width}px`;
-    overlay.style.height = `${rect.height}px`;
+
+    // 唯一的几何出口：首次定位与后续跟随共用同一段代码，不会各写一份而漂移。
+    const applyRect = (rect: DOMRect) => {
+      overlay.style.left = `${rect.left}px`;
+      overlay.style.top = `${rect.top}px`;
+      overlay.style.width = `${rect.width}px`;
+      overlay.style.height = `${rect.height}px`;
+    };
 
     let backend: ExplorerBackend;
     let uploadConnId: string | null = null;
     let connCreated = false;
+    /** 几何跟随句柄：挂到 DOM 后创建，关闭时释放（下面 closeOverlay 会用到） */
+    let follower: RectFollower | null = null;
 
     if (opts.remote) {
       const result = await ensureRemoteConn(opts.remote);
@@ -543,7 +548,14 @@ async function bootstrap() {
     const ex = new Explorer(backend);
 
     // ESC 关闭（capture 阶段，防止 xterm 截获）
+    // 幂等：ESC / ✕ / 浮层被 layout.render() 摘除 三条路径都可能触发
+    let closed = false;
     const closeOverlay = () => {
+      if (closed) return;
+      closed = true;
+      // 先解除几何跟随：注册表持有 DOM 节点，不释放会随窗口变化继续操作死节点
+      follower?.release();
+      follower = null;
       overlay.remove();
       window.removeEventListener("keydown", onEsc, true);
       // 从 pane 上摘掉登记 —— 快照据此判断「这个终端还有没有浮层」
@@ -592,6 +604,12 @@ async function bootstrap() {
     const found = tabs.findPane(pane.id);
     if (!found) return;
     found.tab.layout.container.appendChild(overlay);
+
+    // 挂上跟随：窗口最大化/还原、拖边框、拖分割线都只改 pane 几何，浮层需据此重排。
+    // sync() 立刻落一次几何，不等下一帧 —— 避免浮层先出现在 (0,0) 再跳位。
+    // 第 4 参：浮层被 layout.render() 从容器摘除时走真正的关闭（清登记、解监听、回收连接）。
+    follower = followRect(pane.element, overlay, applyRect, closeOverlay);
+    follower.sync();
 
     // 登记到 pane：会话快照据此写入 liofileW，恢复时重建
     pane.liofileW = {
