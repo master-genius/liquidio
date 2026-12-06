@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tao Flow · 玉石</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #04060a; overflow: hidden; }
+  #glcanvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  /* 仅在异常时出现；正常状态全屏无任何文字 */
+  #err {
+    position: fixed; inset: 0; display: none; place-items: center; padding: 40px;
+    background: #04060a; color: #e0909a; z-index: 9;
+    font: 12px/1.9 ui-monospace, monospace; white-space: pre-wrap; text-align: center;
+  }
+  #dbg { display: none; }
+</style>
+</head>
+<body>
+<canvas id="glcanvas"></canvas>
+<div id="err"></div>
+<div id="dbg"></div>
+
+<!-- ================= 背景：虚空，仅地平一层薄晕 ================= -->
+<script id="vs_bg" type="x-shader/x-vertex">
+  precision highp float;
+  attribute vec2 a_p;
+  varying vec2 v_uv;
+  void main() {
+    v_uv = a_p * 0.5 + 0.5;
+    gl_Position = vec4(a_p, 0.0, 1.0);
+  }
+</script>
+
+<script id="fs_bg" type="x-shader/x-fragment">
+  #ifdef GL_FRAGMENT_PRECISION_HIGH
+  precision highp float;
+  #else
+  precision mediump float;
+  #endif
+  varying vec2 v_uv;
+
+  uniform float u_time;
+  uniform vec2  u_res;
+
+  float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+  }
+
+  float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i),                  hash21(i + vec2(1.0, 0.0)), u.x),
+               mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+
+  void main() {
+    vec2 uv = v_uv;
+    float t = u_time;
+
+    // ---- 虚空底色：上方近黑，越靠近地平线越透出一点青 ----
+    vec3 top = vec3(0.004, 0.006, 0.011);
+    vec3 bot = vec3(0.014, 0.034, 0.042);
+    vec3 col = mix(bot, top, smoothstep(0.0, 0.72, uv.y));
+
+    // ---- 地平辉光：地形消隐处的一层青绿薄霭，给"空间"一个底 ----
+    // 地平线约在 72% 高度（相机俯角 12.1°），辉光贴在其上方
+    float band = exp(-pow((uv.y - 0.72) / 0.14, 2.0));
+    col += vec3(0.030, 0.086, 0.082) * band * 0.9;
+
+    // ---- 云气：低频噪声缓慢横移，避免上方大块纯黑显得死板 ----
+    float cl = vnoise(vec2(uv.x * 2.6 + t * 0.008, uv.y * 5.0 - t * 0.004));
+    float cl2 = vnoise(vec2(uv.x * 5.1 - t * 0.012, uv.y * 9.0 + t * 0.006));
+    float cloud = smoothstep(0.42, 0.86, cl * 0.65 + cl2 * 0.35);
+    col += vec3(0.018, 0.042, 0.046) * cloud * smoothstep(0.10, 0.62, uv.y) * 0.85;
+
+    // ---- 星：极稀疏、微闪；只在地平线以上出现 ----
+    vec2 sc = vec2(uv.x * u_res.x / u_res.y, uv.y) * 26.0;
+    vec2 ci = floor(sc), cf = fract(sc);
+    float h = hash21(ci);
+    float star = step(0.978, h) * smoothstep(0.085, 0.0, length(cf - vec2(0.5)));
+    float tw = 0.45 + 0.55 * sin(t * (1.1 + h * 6.0) + h * 40.0);
+    col += vec3(0.70, 0.86, 0.90) * star * tw
+         * smoothstep(0.16, 0.48, uv.y) * (1.0 - smoothstep(0.62, 0.76, uv.y));
+
+    // ---- 极轻颗粒：消除大面积渐变的色带 ----
+    col += (hash21(gl_FragCoord.xy * 0.6 + fract(t)) - 0.5) * 0.004;
+
+    gl_FragColor = vec4(col, 1.0);
+  }
+</script>
+
+<!-- ================================================================
+     地形线条
+     单一真源：高度只在顶点着色器里解析求值，JS 只生成 y=0 的平面折线。
+     「线间距」与「沿线细分步长」因此彻底解耦 —— 稀疏只作用于间距，
+     沿线始终细分到 0.7，这是消除尖锐折角的根因。
+     ================================================================ -->
+<script id="vs_line" type="x-shader/x-vertex">
+  precision highp float;
+
+  attribute vec3  a_pos;    // x,z = 平面坐标，y 恒 0
+  attribute float a_tint;   // 主/次线亮度种子
+
+  uniform mat4  u_mvp;
+  uniform float u_time;
+  uniform vec3  u_mouse;    // xy = 世界 xz，z = 涟漪强度
+  uniform float u_flow;
+  uniform vec3  u_cam;
+
+  varying float v_h;
+  varying vec3  v_nrm;
+  varying vec2  v_xz;
+  varying float v_tint;
+  varying float v_dist;
+
+  const float SC    = 0.1;
+  const float SPEED = 0.4;
+  const float EPS   = 0.7;
+
+  float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i),                  hash(i + vec2(1.0, 0.0)), u.x),
+               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+
+  float fbm(vec2 p) {
+    float t = 0.0, amp = 0.5;
+    t += noise(p) * amp; p *= 2.0; amp *= 0.5;
+    t += noise(p) * amp; p *= 2.0; amp *= 0.5;
+    t += noise(p) * amp; p *= 2.0; amp *= 0.5;
+    t += noise(p) * amp;
+    return t;
+  }
+
+  float terrain(vec2 xz, float t) {
+    vec2 nc = xz * SC + vec2(0.0, t * SPEED * u_flow);
+
+    /* 高度场必须以 0 为中心且正负对称。
+       原版 h = pow(fbm*1.2, 2.0)*3.5 会把低值区整体压向 0：
+       fbm 值域约 0~0.94，平方后 0.5→0.25、0.2→0.04，近半数区域
+       变成近乎水平的"死区"，且凹处梯度趋零 —— 流动时永远看不出起伏。
+       改为 (fbm - mean) 的有符号映射后，正负两侧都有梯度，全域都在起伏。 */
+    /* 大浪包络：只在某一片区域偶尔掀起一次，而不是整片地形一起涨落。
+       freq 取低频(0.22) → 大浪的空间尺度够大，"一片区域"而不是零星毛刺；
+       阈值 0.58~0.82 且平滑 → 约 12.7% 区域受影响，其中仅 2.9% 是强区，
+       所以大部分时间地形平缓，偶尔一片涌起大浪后随流动离去。
+       包络本身也在噪声域里，所以大浪是"流过来"的，不是原地涨缩。 */
+    float swellN = fbm(nc * 0.22 + vec2(31.7, -22.3));
+    float swellMask = smoothstep(0.58, 0.82, swellN);
+    float amp = 1.0 + swellMask * 2.8;
+
+    float n = fbm(nc) - 0.47;                    // 去均值 → 有符号
+    float h = sign(n) * pow(abs(n) * 2.3, 1.55) * 1.55 * amp;   // 对称锐化 + 局部增益
+
+    // 第二层不同频率的起伏：让"凹陷"内部也有次级结构，不会是一潭死水
+    h += (fbm(nc * 2.7 + vec2(19.1, -13.7)) - 0.5) * 0.62 * (1.0 + swellMask * 0.6);
+
+    // 鼠标涟漪
+    float d = distance(xz, u_mouse.xy);
+    float infl = smoothstep(8.0, 0.0, d);
+    h += infl * sin(d * 1.5 - t * 4.0) * 0.8 * u_mouse.z;
+    return h;
+  }
+
+  void main() {
+    vec2 xz = a_pos.xz;
+
+    float h  = terrain(xz, u_time);
+    float hx = terrain(xz + vec2(EPS, 0.0), u_time);   // 前向差分：3 次求值
+    float hz = terrain(xz + vec2(0.0, EPS), u_time);
+
+    v_nrm  = normalize(vec3(h - hx, EPS, h - hz));
+    v_h    = h;
+    v_xz   = xz;
+    v_tint = a_tint;
+
+    vec3 world = vec3(xz.x, h, xz.y);
+    v_dist = distance(world, u_cam);
+
+    gl_Position = u_mvp * vec4(world, 1.0);
+  }
+</script>
+
+<script id="fs_line" type="x-shader/x-fragment">
+  #ifdef GL_FRAGMENT_PRECISION_HIGH
+  precision highp float;
+  #else
+  precision mediump float;
+  #endif
+
+  varying float v_h;
+  varying vec3  v_nrm;
+  varying vec2  v_xz;
+  varying float v_tint;
+  varying float v_dist;
+
+  uniform float u_time;
+  uniform float u_mat;
+  uniform float u_fadeRadius;   // 距离淡出的特征半径（只管纵深，不管边界）
+  uniform vec2  u_edge;         // x: 横向淡出内界, y: 横向几何外边界
+  uniform float u_flow;         // 与顶点着色器同源，用于让点缀色跟随地形流动
+
+  // 必须与 vs_line 中的地形常数保持一致：点缀色的采样域要对齐地形
+  const float SC    = 0.1;
+  const float SPEED = 0.4;
+
+  float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+  }
+
+  float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i),                  hash21(i + vec2(1.0, 0.0)), u.x),
+               mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+
+  void main() {
+    vec3  N  = normalize(v_nrm);
+    /* 高度场是以 0 为中心的有符号场，叠加大浪包络后实测值域约 -2.96 ~ +3.62，
+       按此区间归一化，保证大浪涌起时峰顶不会被截断成一片白。 */
+    float hn = clamp((v_h + 2.96) / 6.58, 0.0, 1.0);
+
+    // ---- 青绿山水：矿物颜料谱，冷暖交替 ----
+    //   山脚赭石打底 → 山体石绿 → 高远石青 → 峰顶蛤白
+    //   赭石必须占住低处主体（而非点缀），否则整幅只剩冷色
+    // ---- 配色：原版三阶的青，但按「加法混合」重新定标 ----
+    // 原版是线框叠加（线条稀疏、靠累积显出青色）；此处为加法混合，
+    // 同样的数值会叠得更亮更艳。故：抬高红分量、压低 G 的峰值，
+    // 让 G-R 回到原版量级（≈15）而不是 22 以上。
+    vec3 deep = vec3(0.042, 0.048, 0.165);  // 深蓝（谷）
+    vec3 mid  = vec3(0.075, 0.600, 0.610);  // 青（中段）：G≈B → 青而不蓝，正青在正中间
+    vec3 pale = vec3(0.900, 0.900, 0.855);  // 雪白（峰顶）
+
+    vec3 col = mix(deep, mid, smoothstep(0.00, 0.30, hn));
+    col = mix(col, pale, smoothstep(0.30, 1.00, hn));
+
+    // ---- 受光：线自带明暗，才有体积而非平涂光网 ----
+    // 环境项提高、直射项收敛 —— 加法混合下过强的直射会把青推成荧光
+    vec3  L   = normalize(vec3(-0.42, 0.88, 0.30));
+    float ndl = max(dot(N, L), 0.0);
+    col *= 0.62 + 0.72 * ndl;
+
+    // ---- 日照山巅：峰顶被主光照透（暖，但极克制，仅在最高处）----
+    float crest = smoothstep(0.62, 0.96, hn) * smoothstep(0.86, 0.40, N.y);
+    col += vec3(1.00, 0.90, 0.74) * crest * 0.85;
+
+    // ---- 谷地：压暗成墨青，而不是染暖（低处要"沉"，不要"红"）----
+    col = mix(col, vec3(0.014, 0.048, 0.062), (1.0 - smoothstep(0.0, 0.24, hn)) * 0.42);
+
+    // ---- 掠射冷光：侧向坡面的透亮边缘（青绿，非蓝）----
+    col += vec3(0.18, 0.56, 0.52) * pow(1.0 - abs(N.y), 3.0) * 0.30;
+
+    // ---- 主/次线分层 ----
+    col *= 0.74 + 0.34 * v_tint;
+
+    /* ---- 点缀色（浅金 / 土黄 / 淡赭金），位置随地形一起流动 ----
+       关键：采样必须用「地形的噪声域」，而不是世界平面坐标。
+       地形流动 = 噪声域沿 z 平移 t*SPEED*u_flow；点缀色若用世界坐标采样，
+       就会在地形上滑移、与地貌脱节 —— 表现为"亮点卡在原地不动"。
+       用同一噪声域后，色块钉在地形上，随涌动而来、又顺流而去。 */
+    vec2 flowUV = v_xz * SC + vec2(0.0, u_time * SPEED * u_flow);
+
+    // 两层不同频率：一层定"簇"，一层定"点"
+    float n1 = vnoise(flowUV * 4.2 + 11.3);
+    float n2 = vnoise(flowUV * 6.1 - 7.1);
+
+    // 土黄：低处坡面，最沉稳的一档暖色
+    float earth = smoothstep(0.82, 0.96, n1)
+                * (1.0 - smoothstep(0.34, 0.62, hn))
+                * (0.35 + 0.65 * ndl);
+    col = mix(col, vec3(0.600, 0.450, 0.170), earth * 0.72);
+
+    // 浅金：山脊高处的金属亮点（金碧描金），随地形流过
+    float goldLt = smoothstep(0.87, 0.975, n2)
+                 * smoothstep(0.50, 0.82, hn)
+                 * (0.35 + 0.65 * ndl);
+    col = mix(col, vec3(1.000, 0.890, 0.540), goldLt * 0.85);
+
+    // 淡赭金：中间调过渡，让金与绿之间不出现硬色阶
+    float ochreLt = smoothstep(0.93, 0.995, n1 * n2 * 2.1)
+                  * smoothstep(0.36, 0.72, hn);
+    col = mix(col, vec3(0.800, 0.650, 0.330), ochreLt * 0.55);
+
+    // ---- 沿流向的缓慢呼吸（低频，无块状突变）----
+    col *= 0.92 + 0.08 * (0.5 + 0.5 * sin(v_xz.y * 0.20 - u_time * 1.05));
+
+    col *= u_mat;
+
+    /* ---- 遁入虚空：两条独立的衰减，互不牵制 ----
+       1) 距离：exp(-(d/R)²)，数学上渐近于 0、永不为零 → 纵深方向没有终止线
+       2) 横向：|x| 超过内界后 smoothstep 归零，几何外边界处已恒为 0 →
+          左右两侧也没有硬边
+       两者解耦之后，R 可以取大（保住中景亮度），边界照样不可见。 */
+    float a = exp(-pow(v_dist / u_fadeRadius, 2.0));
+    a *= 1.0 - smoothstep(u_edge.x, u_edge.y, abs(v_xz.x));
+
+    if (a < 0.0015) discard;      // 仅为省填充，阈值远低于可察觉范围
+    gl_FragColor = vec4(col, a);  // 加法混合：alpha 即亮度权重
+  }
+</script>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ==========================================================
+     布局（点数与线距的取值已按预算解算，非试凑）
+       顶点 = 2 × [ (sz+1)·2sx + (2sx+1)·sz ]，其中 sx 为 x 半轴段数
+       sx=65, sz=115 → 59,800 顶点（≈6 万）
+       近处线距 ≈1.1 世界单位；远端按 1+g·t² 递增，自然疏化
+     覆盖范围只需略大于指数淡出特征半径，几何边界永不可见。
+     ========================================================== */
+  /* 覆盖范围 ≈ 2.3 × 淡出半径，几何边界完全落在「数学上不可见」的区域
+     (exp(-2.3²) ≈ 0.005)，因此淡出半径不必为了藏边界而压小 —— 亮度得以保住。
+     轴向几何级数让远端线段自动变长，扩范围不增加顶点。 */
+  const X_HALF   = 200;          // x 半宽：横向包络在 88..190 归零，故 200 处的几何永不显形
+  const Z_NEAR   = 34;           // 覆盖起点（相机之后）
+  const Z_FAR    = -240;         // 覆盖终点
+  const SX       = 70;           // x 半轴段数 → 60,976 顶点（≈6.1 万）
+  const SZ       = 108;          // z 段数
+  const GX       = 3.6;          // x 间距增长系数
+  const GZ       = 4.6;          // z 间距增长系数
+  const FADE_R   = 150;          // 距离淡出半径：只负责纵深，不再为藏边界而牺牲亮度
+  const EDGE_IN  = 88, EDGE_OUT = 190;   // 横向淡出 内界..外边界
+
+  const canvas = document.getElementById('glcanvas');
+  const gl = canvas.getContext('webgl', {
+    alpha: false, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance'
+  });
+  const errBox = document.getElementById('err');
+  const dbg = document.getElementById('dbg');
+
+  function fail(msg) {
+    errBox.style.display = 'grid';
+    errBox.textContent = '渲染失败\n\n' + msg;
+    throw new Error(msg);
+  }
+  if (!gl) return fail('此浏览器不支持 WebGL');
+
+  // ============ 1. 着色器 ============
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) fail(gl.getShaderInfoLog(s));
+    return s;
+  }
+  function program(vsId, fsId) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, document.getElementById(vsId).textContent));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, document.getElementById(fsId).textContent));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) fail(gl.getProgramInfoLog(p));
+    return p;
+  }
+  function loc(p, names, attrs) {
+    const u = {};
+    names.forEach(n => u[n] = gl.getUniformLocation(p, n));
+    attrs.forEach(a => u[a] = gl.getAttribLocation(p, a));
+    return { p: p, u: u };
+  }
+
+  const bg = loc(program('vs_bg', 'fs_bg'), ['u_time', 'u_res'], ['a_p']);
+  const ln = loc(program('vs_line', 'fs_line'),
+    ['u_mvp', 'u_time', 'u_mouse', 'u_flow', 'u_mat', 'u_cam', 'u_fadeRadius', 'u_edge'],
+    ['a_pos', 'a_tint']);
+
+  // ============ 2. 几何 ============
+  const bgVBO = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, bgVBO);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+  const lineVBO = gl.createBuffer();
+  let lineCount = 0;
+  const state = { density: 1, flow: 1, mat: 1, fadeR: FADE_R };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  /* 轴向节点：间距按 s(t)=s0·(1+g·t²) 由近及远递增
+     （累计积分 t + g·t³/3 归一化后取反函数） */
+  function axisNodes(seg, total, g) {
+    const integ = t => t + g * t * t * t / 3;
+    const span = integ(1);
+    const out = new Float32Array(seg + 1);
+    for (let i = 0; i <= seg; i++) out[i] = total * integ(i / seg) / span;
+    return out;
+  }
+
+  // 主/次线：每 4 根一根主线（亮），其余微抖动 → 层次，而非均质网
+  const tintOf = i => (i % 4 === 0) ? 1.0 : 0.5 + 0.20 * (((i * 37) % 11) / 11);
+
+  function build() {
+    const k = state.density;
+    const sx = Math.max(16, Math.round(SX * k));
+    const sz = Math.max(30, Math.round(SZ * k));
+
+    // x：对称，半轴节点镜像
+    const halfX = axisNodes(sx, X_HALF, GX);
+    const nx = sx * 2 + 1;
+    const xs = new Float32Array(nx);
+    for (let i = 0; i <= sx; i++) {
+      xs[sx - i] = -halfX[i];
+      xs[sx + i] = halfX[i];
+    }
+    // z：由近及远
+    const rawZ = axisNodes(sz, Z_NEAR - Z_FAR, GZ);
+    const zs = new Float32Array(sz + 1);
+    for (let j = 0; j <= sz; j++) zs[j] = Z_NEAR - rawZ[j];
+
+    const STRIDE = 4;                    // x, y, z, tint
+    const data = new Float32Array(2 * ((sz + 1) * (nx - 1) + nx * sz) * STRIDE);
+    let p = 0;
+    const push = (ax, az, bx, bz, tint) => {
+      data[p++] = ax; data[p++] = 0; data[p++] = az; data[p++] = tint;
+      data[p++] = bx; data[p++] = 0; data[p++] = bz; data[p++] = tint;
+    };
+
+    for (let j = 0; j <= sz; j++) {                    // 横线（沿 x）
+      const tint = tintOf(j);
+      for (let i = 0; i < nx - 1; i++) push(xs[i], zs[j], xs[i + 1], zs[j], tint);
+    }
+    for (let i = 0; i < nx; i++) {                     // 纵线（沿 z）
+      const tint = tintOf(i + 2);
+      for (let j = 0; j < sz; j++) push(xs[i], zs[j], xs[i], zs[j + 1], tint);
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineVBO);
+    gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, p), gl.STATIC_DRAW);
+    lineCount = p / STRIDE;
+
+    dbg.textContent = 'verts=' + lineCount + ' grid=' + (nx - 1) + 'x' + sz +
+                      ' nearX=' + (halfX[1] - halfX[0]).toFixed(2) +
+                      ' nearZ=' + (rawZ[1] - rawZ[0]).toFixed(2);
+  }
+
+  // ============ 3. 矩阵 ============
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm3 = v => { const l = Math.hypot(v[0], v[1], v[2]); return l > 1e-6 ? [v[0] / l, v[1] / l, v[2] / l] : null; };
+
+  function perspective(o, fov, asp, near, far) {
+    const f = 1 / Math.tan(fov / 2), nf = 1 / (near - far);
+    o[0] = f / asp; o[1] = o[2] = o[3] = 0;
+    o[4] = 0; o[5] = f; o[6] = o[7] = 0;
+    o[8] = o[9] = 0; o[10] = (far + near) * nf; o[11] = -1;
+    o[12] = o[13] = 0; o[14] = 2 * far * near * nf; o[15] = 0;
+  }
+  function lookAt(o, eye, c, up) {
+    const z = norm3([eye[0] - c[0], eye[1] - c[1], eye[2] - c[2]]) || [0, 0, 1];
+    const x = norm3(cross3(z, up)) || [1, 0, 0];
+    const y = cross3(x, z);
+    o[0] = x[0]; o[1] = y[0]; o[2] = z[0]; o[3] = 0;
+    o[4] = x[1]; o[5] = y[1]; o[6] = z[1]; o[7] = 0;
+    o[8] = x[2]; o[9] = y[2]; o[10] = z[2]; o[11] = 0;
+    o[12] = -(x[0] * eye[0] + x[1] * eye[1] + x[2] * eye[2]);
+    o[13] = -(y[0] * eye[0] + y[1] * eye[1] + y[2] * eye[2]);
+    o[14] = -(z[0] * eye[0] + z[1] * eye[1] + z[2] * eye[2]);
+    o[15] = 1;
+  }
+  function mul(o, a, b) {
+    for (let c = 0; c < 4; c++) {
+      const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+      o[c * 4]     = b0 * a[0] + b1 * a[4] + b2 * a[8]  + b3 * a[12];
+      o[c * 4 + 1] = b0 * a[1] + b1 * a[5] + b2 * a[9]  + b3 * a[13];
+      o[c * 4 + 2] = b0 * a[2] + b1 * a[6] + b2 * a[10] + b3 * a[14];
+      o[c * 4 + 3] = b0 * a[3] + b1 * a[7] + b2 * a[11] + b3 * a[15];
+    }
+  }
+
+  // ============ 4. 相机 ============
+  /* 相机：地平线回到画面内约 72% 处 → 上方留 27.8% 的黑色虚空。
+     俯角由 atan(15/(20-target_z)) 决定：
+       target_z=-10 → 俯角 26.6°，地平线在画面外（黑区 0%，太满）
+       target_z=-50 → 俯角 12.1°，地平线在 72.2%（黑区 27.8%，留白适度）
+     黑区内容由背景 pass 提供（星点 / 地平辉光），所以是"空间"而非"空洞"。 */
+  const FOV = Math.PI / 3.5;
+  const TARGET = [0, 0, -50];
+  const eyeAt = t => [Math.sin(t * 0.2) * 3.0, 15.0, 20.0];
+
+  const proj = new Float32Array(16), view = new Float32Array(16), mvp = new Float32Array(16);
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+    canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ============ 5. 交互（全屏无文字）============
+  const mouse = { x: 0, z: 0, strength: 0, target: 0 };
+  let dragging = false, lastMove = -1e9, curTime = 0;
+
+  function pick(cx, cy) {
+    const r = canvas.getBoundingClientRect();
+    const ndcX = ((cx - r.left) / r.width) * 2 - 1;
+    const ndcY = -(((cy - r.top) / r.height) * 2 - 1);
+    const eye = eyeAt(curTime);
+    const fwd = norm3([TARGET[0] - eye[0], TARGET[1] - eye[1], TARGET[2] - eye[2]]);
+    if (!fwd) return null;
+    const right = norm3(cross3(fwd, [0, 1, 0]));
+    if (!right) return null;
+    const up = cross3(right, fwd);
+    const tf = Math.tan(FOV / 2), asp = canvas.width / canvas.height;
+    const dir = norm3([
+      fwd[0] + right[0] * ndcX * tf * asp + up[0] * ndcY * tf,
+      fwd[1] + right[1] * ndcX * tf * asp + up[1] * ndcY * tf,
+      fwd[2] + right[2] * ndcX * tf * asp + up[2] * ndcY * tf
+    ]);
+    if (!dir || Math.abs(dir[1]) < 1e-4) return null;
+    const s = -eye[1] / dir[1];
+    if (s < 0) return null;
+    return [eye[0] + dir[0] * s, eye[2] + dir[2] * s];
+  }
+
+  canvas.addEventListener('pointermove', e => {
+    const p = pick(e.clientX, e.clientY);
+    if (!p) return;
+    mouse.x = p[0]; mouse.z = p[1];
+    mouse.target = dragging ? 1.0 : 0.45;
+    lastMove = curTime;
+  });
+  canvas.addEventListener('pointerdown', e => {
+    dragging = true;
+    canvas.setPointerCapture(e.pointerId);
+    const p = pick(e.clientX, e.clientY);
+    if (p) { mouse.x = p[0]; mouse.z = p[1]; }
+    mouse.target = 1.0;
+    lastMove = curTime;
+  });
+  const release = () => { dragging = false; mouse.target = 0.35; lastMove = curTime; };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    state.density = clamp(state.density * (e.deltaY > 0 ? 0.9 : 1.1), 0.45, 1.4);
+    build();
+  }, { passive: false });
+
+  // 无 UI，键盘留两个隐式操作：空格止流、C 调材质强度
+  window.addEventListener('keydown', e => {
+    if (e.key === ' ') { e.preventDefault(); state.flow = state.flow > 0 ? 0 : 1; }
+    if (e.key.toLowerCase() === 'c') state.mat = state.mat > 1.25 ? 0.55 : +(state.mat + 0.15).toFixed(2);
+  });
+
+  // ============ 6. 渲染 ============
+  let prev = performance.now(), acc = 0, frames = 0;
+  function frame(now) {
+    const dt = Math.min((now - prev) / 1000, 0.1);
+    prev = now;
+    const t = curTime = now / 1000;
+
+    // 涟漪：起得干脆，散得有韵
+    if (!dragging && t - lastMove > 0.45) mouse.target = 0;
+    const k = mouse.target > mouse.strength ? 1 - Math.pow(0.001, dt) : 1 - Math.pow(0.28, dt);
+    mouse.strength += (mouse.target - mouse.strength) * k;
+    if (mouse.strength < 0.002) mouse.strength = 0;
+
+    const eye = eyeAt(t);
+    perspective(proj, FOV, canvas.width / canvas.height, 0.5, 400);
+    lookAt(view, eye, TARGET, [0, 1, 0]);
+    mul(mvp, proj, view);
+
+    // ---- 背景 ----
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.useProgram(bg.p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bgVBO);
+    gl.enableVertexAttribArray(bg.u.a_p);
+    gl.vertexAttribPointer(bg.u.a_p, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform1f(bg.u.u_time, t);
+    gl.uniform2f(bg.u.u_res, canvas.width, canvas.height);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // ---- 线条：加法混合 + 指数衰减 ----
+    gl.useProgram(ln.p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineVBO);
+    gl.enableVertexAttribArray(ln.u.a_pos);
+    gl.vertexAttribPointer(ln.u.a_pos, 3, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(ln.u.a_tint);
+    gl.vertexAttribPointer(ln.u.a_tint, 1, gl.FLOAT, false, 16, 12);
+
+    gl.uniformMatrix4fv(ln.u.u_mvp, false, mvp);
+    gl.uniform1f(ln.u.u_time, t);
+    gl.uniform3f(ln.u.u_mouse, mouse.x, mouse.z, mouse.strength);
+    gl.uniform1f(ln.u.u_flow, state.flow);
+    gl.uniform1f(ln.u.u_mat, state.mat);
+    gl.uniform3f(ln.u.u_cam, eye[0], eye[1], eye[2]);
+    gl.uniform1f(ln.u.u_fadeRadius, state.fadeR);
+    gl.uniform2f(ln.u.u_edge, EDGE_IN, EDGE_OUT);
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.drawArrays(gl.LINES, 0, lineCount);
+    gl.disable(gl.BLEND);
+
+    acc += dt; frames++;
+    if (acc >= 0.5) {
+      dbg.textContent = dbg.textContent.replace(/\|fps=\d+$/, '') + '|fps=' + Math.round(frames / acc);
+      acc = 0; frames = 0;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  build();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

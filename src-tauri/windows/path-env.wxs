@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  把安装目录加入系统 PATH，使 liosshx 等命令可直接在任意终端调用（同 Node.js 的安装行为）。
+
+  为什么是独立 Fragment 而不是改 main.wxs：
+  tauri-bundler 用自带的 main.wxs 模板渲染，改它要 fork 整个模板；而 bundle > windows > wix
+  的 fragmentPaths + componentGroupRefs 是官方扩展点，由 main.wxs 的 <Feature Id="External">
+  以 ComponentGroupRef 引入（tauri-bundler 2.11.0 msi/mod.rs:687,692,793；main.wxs:275）。
+
+  依据：
+  · INSTALLDIR 由 main.wxs:130 定义，且 Package InstallScope="perMachine"（main.wxs:28），
+    故 System="yes" 与安装范围一致，本就以管理员身份安装。
+  · Environment 元素无 KeyPath 属性，Windows Installer 又要求组件必须有 key path，
+    因此额外声明一条注册表值作 key path（写法同 main.wxs:126,140,216）。
+  · Action="set" + Part="last"：追加到 PATH 末尾；卸载时由 Windows Installer 按
+    Environment 表自动回滚，不需要写任何清理逻辑。
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="LiquidIOPathEnvComponent" Guid="*" Win64="yes">
+        <Environment Id="LiquidIOPathEntry"
+                     Name="PATH"
+                     Value="[INSTALLDIR]"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+        <!-- 组件的 key path：让 Windows Installer 有可追踪的引用计数锚点 -->
+        <RegistryValue Root="HKLM"
+                       Key="Software\LiquidIO\PATH"
+                       Name="PathEntry"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <ComponentGroup Id="LiquidIOPathEnv">
+      <ComponentRef Id="LiquidIOPathEnvComponent" />
+    </ComponentGroup>
+  </Fragment>
+</Wix>
