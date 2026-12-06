@@ -170,14 +170,34 @@
 
   void main() {
     vec2 xz = a_pos.xz;
+    float t = u_time;
 
-    float h  = terrain(xz, u_time);
-    float hx = terrain(xz + vec2(EPS, 0.0), u_time);   // 前向差分：3 次求值
-    float hz = terrain(xz + vec2(0.0, EPS), u_time);
+    /* ---- 时空弯曲（warp）----
+       用与地形同源的低频噪声去扭曲平面坐标本身：
+       越往远处（-z 方向）弯曲越强，于是空间像被"吸入"中轴，
+       网格线在大尺度上弯成弧 —— 这是"进入虚空"的视差来源，
+       而不仅是高度上的起伏。 */
+    vec2 wn = xz * 0.014 + vec2(0.0, t * 0.035 * u_flow);
+    float w1 = fbm(wn) - 0.5;
+    float w2 = fbm(wn * 1.7 + vec2(7.3, -4.1)) - 0.5;
+
+    // 纵深权重：近处几乎不弯（保持脚下稳定），远处逐渐被拉向中轴
+    float depthW = smoothstep(20.0, -140.0, xz.y);
+
+    // 向心收缩：x 向中轴收拢，制造"通道/隧洞"的透视压缩
+    float pull = depthW * depthW * 0.55;
+    xz.x *= 1.0 - pull;
+
+    // 噪声扭曲：横向与纵向各一处，幅度随纵深增大
+    xz += vec2(w1, w2) * (2.2 + depthW * 16.0);
+
+    float h  = terrain(xz, t);
+    float hx = terrain(xz + vec2(EPS, 0.0), t);   // 前向差分：3 次求值
+    float hz = terrain(xz + vec2(0.0, EPS), t);
 
     v_nrm  = normalize(vec3(h - hx, EPS, h - hz));
     v_h    = h;
-    v_xz   = xz;
+    v_xz   = a_pos.xz;      // 保留未弯曲的原始坐标，供着色器内的空间纹理使用
     v_tint = a_tint;
 
     vec3 world = vec3(xz.x, h, xz.y);
@@ -202,8 +222,8 @@
 
   uniform float u_time;
   uniform float u_mat;
-  uniform float u_fadeRadius;   // 距离淡出的特征半径（只管纵深，不管边界）
-  uniform vec2  u_edge;         // x: 横向淡出内界, y: 横向几何外边界
+  uniform float u_fadeRadius;   // 距离淡出半径
+  uniform vec2  u_edge;         // 椭圆边界半径: x=横向 Rx, y=纵深 Rz
   uniform float u_flow;         // 与顶点着色器同源，用于让点缀色跟随地形流动
 
   // 必须与 vs_line 中的地形常数保持一致：点缀色的采样域要对齐地形
@@ -260,46 +280,53 @@
     // ---- 主/次线分层 ----
     col *= 0.74 + 0.34 * v_tint;
 
-    /* ---- 点缀色（浅金 / 土黄 / 淡赭金），位置随地形一起流动 ----
-       关键：采样必须用「地形的噪声域」，而不是世界平面坐标。
-       地形流动 = 噪声域沿 z 平移 t*SPEED*u_flow；点缀色若用世界坐标采样，
-       就会在地形上滑移、与地貌脱节 —— 表现为"亮点卡在原地不动"。
-       用同一噪声域后，色块钉在地形上，随涌动而来、又顺流而去。 */
+    /* ---- 点缀色：纯金 / 浅青绿 / 淡青白，土黄仅作极少量点缀 ----
+       采样用「地形的噪声域」，因此色块钉在地形上、随涌动而来、顺流而去。
+       各色用不同频率的噪声分别取样，所以它们是散落的点簇，而非一片同色。 */
     vec2 flowUV = v_xz * SC + vec2(0.0, u_time * SPEED * u_flow);
 
-    // 两层不同频率：一层定"簇"，一层定"点"
     float n1 = vnoise(flowUV * 4.2 + 11.3);
     float n2 = vnoise(flowUV * 6.1 - 7.1);
+    float n3 = vnoise(flowUV * 8.4 + 23.7);
+    float n4 = vnoise(flowUV * 3.3 - 31.5);
 
-    // 土黄：低处坡面，最沉稳的一档暖色
-    float earth = smoothstep(0.82, 0.96, n1)
-                * (1.0 - smoothstep(0.34, 0.62, hn))
+    // ---- 纯金：山脊高处最亮的一档，稀疏而夺目（主点缀）----
+    float gold = smoothstep(0.83, 0.96, n2)
+               * smoothstep(0.46, 0.80, hn)
+               * (0.30 + 0.70 * ndl);
+    col = mix(col, vec3(1.000, 0.870, 0.400), gold * 0.95);
+
+    // ---- 浅青绿：中高处的薄荷青，与主色同族但更亮，提亮画面又不夺主 ----
+    float mint = smoothstep(0.80, 0.94, n3)
+               * smoothstep(0.30, 0.72, hn)
+               * (0.45 + 0.55 * ndl);
+    col = mix(col, vec3(0.400, 0.930, 0.800), mint * 0.60);
+
+    // ---- 淡青白：最高处的一层冷白釉光，替代原来的暖白堆叠 ----
+    float ice = smoothstep(0.86, 0.975, n4)
+              * smoothstep(0.62, 0.92, hn);
+    col = mix(col, vec3(0.760, 0.985, 0.960), ice * 0.55);
+
+    // ---- 土黄：仅低处极少量，频率高、门限高，避免成片发土 ----
+    float earth = smoothstep(0.94, 0.995, n1)
+                * (1.0 - smoothstep(0.26, 0.48, hn))
                 * (0.35 + 0.65 * ndl);
-    col = mix(col, vec3(0.600, 0.450, 0.170), earth * 0.72);
-
-    // 浅金：山脊高处的金属亮点（金碧描金），随地形流过
-    float goldLt = smoothstep(0.87, 0.975, n2)
-                 * smoothstep(0.50, 0.82, hn)
-                 * (0.35 + 0.65 * ndl);
-    col = mix(col, vec3(1.000, 0.890, 0.540), goldLt * 0.85);
-
-    // 淡赭金：中间调过渡，让金与绿之间不出现硬色阶
-    float ochreLt = smoothstep(0.93, 0.995, n1 * n2 * 2.1)
-                  * smoothstep(0.36, 0.72, hn);
-    col = mix(col, vec3(0.800, 0.650, 0.330), ochreLt * 0.55);
+    col = mix(col, vec3(0.560, 0.430, 0.180), earth * 0.34);
 
     // ---- 沿流向的缓慢呼吸（低频，无块状突变）----
     col *= 0.92 + 0.08 * (0.5 + 0.5 * sin(v_xz.y * 0.20 - u_time * 1.05));
 
     col *= u_mat;
 
-    /* ---- 遁入虚空：两条独立的衰减，互不牵制 ----
-       1) 距离：exp(-(d/R)²)，数学上渐近于 0、永不为零 → 纵深方向没有终止线
-       2) 横向：|x| 超过内界后 smoothstep 归零，几何外边界处已恒为 0 →
-          左右两侧也没有硬边
-       两者解耦之后，R 可以取大（保住中景亮度），边界照样不可见。 */
+    /* ---- 遁入虚空：三条独立的衰减，互不牵制 ----
+       1) 距离：exp(-(d/R)²)，渐近于 0、永不为零 → 纵深没有终止线
+       2) 椭圆边界：把矩形 |x| 截断改为椭圆径向衰减，边缘没有直线轮廓，
+          左右两侧因此不会出现"布匹"式的梯形硬边；正前方因 Rz 较小而更快没入虚空。
+       3) 椭圆的横向半径远大于可视范围 → 侧边永远在屏幕之外。 */
     float a = exp(-pow(v_dist / u_fadeRadius, 2.0));
-    a *= 1.0 - smoothstep(u_edge.x, u_edge.y, abs(v_xz.x));
+
+    vec2 oval = vec2(v_xz.x / u_edge.x, v_xz.y / u_edge.y);
+    a *= 1.0 - smoothstep(0.72, 1.0, length(oval));
 
     if (a < 0.0015) discard;      // 仅为省填充，阈值远低于可察觉范围
     gl_FragColor = vec4(col, a);  // 加法混合：alpha 即亮度权重
@@ -320,15 +347,20 @@
   /* 覆盖范围 ≈ 2.3 × 淡出半径，几何边界完全落在「数学上不可见」的区域
      (exp(-2.3²) ≈ 0.005)，因此淡出半径不必为了藏边界而压小 —— 亮度得以保住。
      轴向几何级数让远端线段自动变长，扩范围不增加顶点。 */
-  const X_HALF   = 200;          // x 半宽：横向包络在 88..190 归零，故 200 处的几何永不显形
-  const Z_NEAR   = 34;           // 覆盖起点（相机之后）
-  const Z_FAR    = -240;         // 覆盖终点
-  const SX       = 70;           // x 半轴段数 → 60,976 顶点（≈6.1 万）
-  const SZ       = 108;          // z 段数
-  const GX       = 3.6;          // x 间距增长系数
-  const GZ       = 4.6;          // z 间距增长系数
-  const FADE_R   = 150;          // 距离淡出半径：只负责纵深，不再为藏边界而牺牲亮度
-  const EDGE_IN  = 88, EDGE_OUT = 190;   // 横向淡出 内界..外边界
+  /* 构图：横向大幅加宽、纵深收紧。
+     左右边界必须落在屏幕之外，否则矩形面片的侧边被透视投成梯形 —— 那正是"布匹感"的来源。
+     横向 X_HALF=340 使侧边在任何视角下都不可见；纵深收到 174 让正前方更快进入虚空。
+     淡出改为「椭圆」而非矩形 |x| 截断，边界因此没有直线轮廓。 */
+  const X_HALF   = 340;          // x 半宽（原 120 → 340，侧边移出屏幕）
+  const Z_NEAR   = 30;           // 覆盖起点（相机之后）
+  const Z_FAR    = -144;         // 覆盖终点（原 -170 → -144，更快进虚空）
+  const SX       = 215;          // x 半轴段数
+  const SZ       = 240;          // z 段数 → 414,140 顶点（41.4 万）
+  const GX       = 4.5;          // x 间距增长系数
+  const GZ       = 3.8;          // z 间距增长系数
+  const FADE_R   = 92;           // 距离淡出半径（比原 118 更早收净）
+  const EDGE_RX  = 300;          // 横向椭圆半径（远大于可视范围 → 侧边不可见）
+  const EDGE_RZ  = 96;           // 纵深椭圆半径（正前方更快没入虚空）
 
   const canvas = document.getElementById('glcanvas');
   const gl = canvas.getContext('webgl', {
@@ -594,7 +626,7 @@
     gl.uniform1f(ln.u.u_mat, state.mat);
     gl.uniform3f(ln.u.u_cam, eye[0], eye[1], eye[2]);
     gl.uniform1f(ln.u.u_fadeRadius, state.fadeR);
-    gl.uniform2f(ln.u.u_edge, EDGE_IN, EDGE_OUT);
+    gl.uniform2f(ln.u.u_edge, EDGE_RX, EDGE_RZ);
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
