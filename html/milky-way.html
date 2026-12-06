@@ -266,7 +266,16 @@
         // --- 6. 动画循环 ---
         const clock = new THREE.Clock();
 
-        const tick = () => {
+        /* 帧率门控：装饰性壁纸不需要跟随刷新率全速重绘。
+           12ms 重置制 —— 60/120Hz 恰好 60fps，75Hz 不触发，144Hz 落 72fps。
+           elapsedTime 是绝对时间，降帧不改变银河转速。 */
+        const MIN_FRAME_MS = 12;
+        let lastPaint = -1e9;
+
+        const tick = (now) => {
+            window.requestAnimationFrame(tick);          // 唯一调度点
+            if (now - lastPaint < MIN_FRAME_MS) return;  // 未到间隔：只排帧，不重绘
+            lastPaint = now;
             const elapsedTime = clock.getElapsedTime();
 
             if (!isPaused) {
@@ -276,10 +285,11 @@
 
             controls.update();
             renderer.render(scene, camera);
-            window.requestAnimationFrame(tick);
         };
 
-        tick();
+        // 首调用必须走 rAF 而非 tick()：tick 现在是「带 now 的门控帧」，
+        // 直接调用会拿到 undefined → now - lastPaint 为 NaN → 永久不绘制。
+        window.requestAnimationFrame(tick);
 
         window.addEventListener('resize', () => {
             camera.aspect = window.innerWidth / window.innerHeight;
