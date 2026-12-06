@@ -74,14 +74,28 @@
     float cloud = smoothstep(0.42, 0.86, cl * 0.65 + cl2 * 0.35);
     col += vec3(0.018, 0.042, 0.046) * cloud * smoothstep(0.10, 0.62, uv.y) * 0.85;
 
-    // ---- 星：极稀疏、微闪；只在地平线以上出现 ----
-    vec2 sc = vec2(uv.x * u_res.x / u_res.y, uv.y) * 26.0;
-    vec2 ci = floor(sc), cf = fract(sc);
-    float h = hash21(ci);
-    float star = step(0.978, h) * smoothstep(0.085, 0.0, length(cf - vec2(0.5)));
-    float tw = 0.45 + 0.55 * sin(t * (1.1 + h * 6.0) + h * 40.0);
-    col += vec3(0.70, 0.86, 0.90) * star * tw
-         * smoothstep(0.16, 0.48, uv.y) * (1.0 - smoothstep(0.62, 0.76, uv.y));
+    /* ---- 星：任何分辨率下位置一致，且不落在正前方 ----
+       采样用 v_uv（与像素分辨率无关），换屏不漂移、不多出星点。
+       ⚠ 关键：GLSL 的 uv.y=0 在屏幕「底部」。地平线在 72% 高度处，
+       天空区是 uv.y ∈ (0.72, 1)。星的可见区间必须落在地平线之上；
+       若写在地平线以下，星会全被线框遮住 —— 等于没有星。 */
+    vec2 starGrid = vec2(uv.x, uv.y) * vec2(44.0, 38.0);
+    vec2 sCell = floor(starGrid), sFrac = fract(starGrid);
+    float sh = hash21(sCell);
+
+    // 阈值 0.966 → 天空带内约 8~9 颗，疏密适中
+    float star = step(0.966, sh) * smoothstep(0.055, 0.0, length(sFrac - vec2(0.5)));
+
+    // 排除正前方中轴（视线焦点，孤立亮点会被读成故障）
+    star *= smoothstep(0.12, 0.34, abs(uv.x - 0.5));
+
+    // 闪烁：相位频率 0.785~1.257 → 周期 8.0~5.0 秒（周期=2π/ω 反解所得）
+    float twinkle = 0.78 + 0.22 * sin(t * (0.785 + sh * 0.472) + sh * 40.0);
+
+    // 可见区间：只在地平线（0.72）之上，向上淡入、接近顶端淡出
+    float skyBand = smoothstep(0.735, 0.80, uv.y) * (1.0 - smoothstep(0.93, 1.0, uv.y));
+
+    col += vec3(0.62, 0.80, 0.86) * star * twinkle * 0.9 * skyBand;
 
     // ---- 极轻颗粒：消除大面积渐变的色带 ----
     col += (hash21(gl_FragCoord.xy * 0.6 + fract(t)) - 0.5) * 0.004;
@@ -411,7 +425,11 @@
 
   const lineVBO = gl.createBuffer();
   let lineCount = 0;
+  /* 默认即最高密度：基准 215×240 = 41.4 万顶点就是峰值。
+     密度只允许往下调（滑轮/滚轮降密），不再向上放大，
+     否则 1.4 倍会到 81 万顶点，超出 30~50 万的预算。 */
   const state = { density: 1, flow: 1, mat: 1, fadeR: FADE_R };
+  const DENSITY_MAX = 1.0, DENSITY_MIN = 0.45;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
   /* 轴向节点：间距按 s(t)=s0·(1+g·t²) 由近及远递增
@@ -572,7 +590,7 @@
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    state.density = clamp(state.density * (e.deltaY > 0 ? 0.9 : 1.1), 0.45, 1.4);
+    state.density = clamp(state.density * (e.deltaY > 0 ? 0.9 : 1.1), DENSITY_MIN, DENSITY_MAX);
     build();
   }, { passive: false });
 
