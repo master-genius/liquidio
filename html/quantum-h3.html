@@ -219,9 +219,19 @@
 
         [inputN, inputL, inputM].forEach(el => el.addEventListener('input', syncUI));
 
-        // 动画
-        function animate() {
-            requestAnimationFrame(animate);
+        /* 动画。帧率门控：装饰性壁纸不需要跟随刷新率全速重绘。
+           12ms 重置制 —— 60/120Hz 恰好 60fps，75Hz 不触发，144Hz 落 72fps。
+           ⚠ 这里的 rotation.y += 0.0015 是**帧率耦合**的，按用户裁定保留：
+           粒子转速随刷新率变化（60Hz ≈ 0.09 rad/s、144Hz 门控后 ≈ 0.108 rad/s），
+           被接受为「量子态的不确定性」表达。若将来判定需要恒定转速，
+           改法是用绝对时间赋值 rotation.y = (now/1000) * SPEED，而非 += SPEED*dt。 */
+        const MIN_FRAME_MS = 12;
+        let lastPaint = -1e9;
+
+        function animate(now) {
+            requestAnimationFrame(animate);              // 唯一调度点
+            if (now - lastPaint < MIN_FRAME_MS) return;  // 未到间隔：只排帧，不重绘
+            lastPaint = now;
             particleSystem.rotation.y += 0.0015;
             controls.update();
             renderer.render(scene, camera);
@@ -234,7 +244,9 @@
         });
 
         syncUI();
-        animate();
+        // 首调用必须走 rAF：animate 现在是「带 now 的门控帧」，
+        // 直接调用会拿到 undefined → now - lastPaint 为 NaN → 永久不绘制。
+        requestAnimationFrame(animate);
     </script>
 </body>
 </html>

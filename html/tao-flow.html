@@ -344,7 +344,16 @@
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
+    /* 帧率门控：装饰性壁纸不需要跟随刷新率全速重绘。
+       12ms 重置制 —— 60/120Hz 恰好 60fps，75Hz 不触发，144Hz 落 72fps。
+       本页全程用绝对时间 time，故降帧不改变任何运动速度。 */
+    const MIN_FRAME_MS = 12;
+    let lastPaint = -1e9;
+
     function render(time) {
+        requestAnimationFrame(render);              // 唯一调度点，必须在 return 之前
+        if (time - lastPaint < MIN_FRAME_MS) return; // 未到间隔：只排帧，不重绘
+        lastPaint = time;
         time *= 0.001;
 
         // 清空颜色 (背景色 #131313)
@@ -369,8 +378,6 @@
 
         // 绘制线条
         gl.drawArrays(gl.LINES, 0, vertexData.length / 3);
-
-        requestAnimationFrame(render);
     }
     requestAnimationFrame(render);
 
