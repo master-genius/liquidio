@@ -561,112 +561,123 @@ pub fn builtin_html_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 把包内自带的壁纸播种到配置目录（幂等，**缺什么补什么**）。
+/// 内置素材播种的版本戳文件：`<配置域>/wallpapers/.seeded-version`
 ///
-/// 规则：
-///   · 目标子目录**不存在或为空** → 整目录复制过去；
-///   · 目标子目录**已有任意图片** → 整体跳过，绝不去掺沙子。
-///     这条是为「用户换了自己的图」让路：把用户删掉的内置图反复复活，
-///     等于用户永远清不干净。
-///   · 任何失败都静默（壁纸是装饰，不能因此让应用起不来）。
+/// 为什么不靠「目录是否为空」判断：内置素材会随版本增删（本次新增 tao-flow2.html
+/// 就是例子），只看目录非空会把**新版本新增的素材永久挡在门外** —— 升级用户的
+/// 设置面板里根本列不出新页面。用版本戳记录「上次按哪一版同步过」，版本一变
+/// 就重新对比一次，才是可随版本演进收敛的做法。
 ///
-/// `bundled` 是包内 wallpapers/ 的实际路径（由调用方用 resource_dir 定位），
-/// 其下应有 `svgs/` 与 `images/` 两个子目录。
+/// 为什么不是每档一个戳：三档（svgs/images/html）由同一次安装一起播种，
+/// 共用一个戳能保证它们始终处于同一版本，不会出现「图片更新了、SVG 没更新」
+/// 的半新半旧状态。
+fn seed_version_path() -> Result<PathBuf> {
+    Ok(wallpapers_dir()?.join(".seeded-version"))
+}
+
+/// 读取已播种版本。读不到 / 内容非法 → None（视为从未播种过）。
+fn read_seed_version() -> Option<String> {
+    let p = seed_version_path().ok()?;
+    let s = std::fs::read_to_string(p).ok()?;
+    let s = s.trim();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+/// 把包内自带的壁纸同步到配置目录。
+///
+/// 判据是**版本戳文本**（`wallpapers/.seeded-version`）：
+///   · 文本一致 → 直接返回，什么都不做。**用户删掉的素材不会被补回**，
+///     删除是用户的正当意图；想拿回内置素材，删掉版本戳文件再重启即可。
+///   · 文本不同 / 文件不存在 → 同步一次，然后写入新版本。
+///
+/// 同步规则（只在版本变化时发生）：
+///   · `html/` **顶层** → 只补配置域缺失的 `.html` 页面，不覆盖已有页面
+///     （用户可能改过某个页面，覆盖会毁掉他的改动）；
+///   · 其余一切（`svgs/`、`images/`、`html/` 下的子目录如 `three/`）→
+///     包内文件**直接覆盖**。这些是脚本与图片资源，属于产品资产，
+///     随版本整体换代即可，无需逐字节比对。
+///   · 配置域有、包内没有 → 保留（用户自加的东西绝不动）。
+///
+/// 任何失败都静默（壁纸是装饰，不能因此让应用起不来）；返回实际写下的文件数。
 pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
     if !bundled.is_dir() {
         return 0;
     }
-    // (包内子目录名, 配置域目标目录)
-    let targets: [(&str, fn() -> Result<PathBuf>); 3] = [
-        ("svgs", builtin_svg_dir),
-        ("images", builtin_image_dir),
-        ("html", builtin_html_dir),
-    ];
+
+    let want = env!("CARGO_PKG_VERSION");
+    if read_seed_version().as_deref() == Some(want) {
+        return 0;
+    }
 
     let mut n = 0usize;
-    for (sub, dest_fn) in targets {
+    for (sub, dest) in [
+        ("svgs", builtin_svg_dir()),
+        ("images", builtin_image_dir()),
+        ("html", builtin_html_dir()),
+    ] {
         let src = bundled.join(sub);
+        let (Ok(src), Ok(dst)) = (src.canonicalize(), dest) else {
+            continue;
+        };
         if !src.is_dir() {
             continue;
         }
-        let Ok(dst) = dest_fn() else { continue };
+        // html 顶层只补缺失的 .html；svgs/images 整目录覆盖
+        n += merge_dir(&src, &dst, sub == "html");
+    }
 
-        // 目标目录已有素材 → 认为用户已自备，整目录跳过。
-        // html 档的「素材」判据是 .html（脚本资源不算），否则用户只删了页面、
-        // 留着 three/ 时会被误判为「已自备」而永不补种。
-        let html_mode = sub == "html";
-        let has_media = std::fs::read_dir(&dst)
-            .map(|entries| {
-                entries.flatten().any(|e| {
-                    e.path()
-                        .extension()
-                        .and_then(|x| x.to_str())
-                        .map(|x| {
-                            let x = x.to_ascii_lowercase();
-                            if html_mode { x == "html" } else { is_media_ext(&x) }
-                        })
-                        .unwrap_or(false)
-                })
-            })
-            .unwrap_or(false);
-        if has_media {
-            continue;
-        }
-
-        let Ok(entries) = std::fs::read_dir(&src) else { continue };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let Some(name) = p.file_name() else { continue };
-            let out = dst.join(name);
-            if out.exists() {
-                continue; // 绝不覆盖
-            }
-            if p.is_dir() {
-                // html 档带脚本资源子目录（three/），必须整树复制 ——
-                // 页面用相对路径 import 它们，缺了就白屏。
-                if html_mode {
-                    n += copy_tree_counted(&p, &out);
-                }
-                continue;
-            }
-            if !p.is_file() {
-                continue;
-            }
-            if std::fs::copy(&p, &out).is_ok() {
-                n += 1;
-            }
-        }
+    // 版本戳最后写：中途失败就不写，下次启动重试（同步幂等，重试无副作用）
+    if let Ok(p) = seed_version_path() {
+        let _ = std::fs::write(p, want);
     }
     n
 }
 
-/// 递归复制目录，返回复制成功的**文件**数（目录不计数）。
-/// 用于内置 HTML 的脚本资源（three/ 等）：页面按相对路径 import，必须整树到位。
-fn copy_tree_counted(src: &std::path::Path, dst: &std::path::Path) -> usize {
-    if std::fs::create_dir_all(dst).is_err() {
+/// 把 `src` 合并进 `dst`，返回实际写下的文件数。
+///
+/// 两种模式，用一个参数表达：
+///   · `html_top = true`（html 档**顶层**）：只处理 `.html`，且已有同名文件就跳过
+///     —— 用户可能改过某个页面，覆盖会毁掉他的改动；散落的脚本也不入库。
+///   · `html_top = false`（其余一切）：文件全部**直接覆盖**。
+///     适用于 `svgs/`、`images/` 以及 html 下的子目录（`three/` 等脚本资源）：
+///     这些是产品资产，随版本整体换代即可，不必逐字节比对。
+///     子目录递归时恒传 false —— `three/` 里的 .js 必须与包内一致，缺一个就白屏。
+fn merge_dir(src: &std::path::Path, dst: &std::path::Path, html_top: bool) -> usize {
+    let Ok(entries) = std::fs::read_dir(src) else {
         return 0;
-    }
-    let Ok(entries) = std::fs::read_dir(src) else { return 0 };
+    };
     let mut n = 0usize;
     for entry in entries.flatten() {
         let p = entry.path();
         let Some(name) = p.file_name() else { continue };
         let out = dst.join(name);
+
         if p.is_dir() {
-            n += copy_tree_counted(&p, &out);
-        } else if p.is_file() && !out.exists() && std::fs::copy(&p, &out).is_ok() {
+            if std::fs::create_dir_all(&out).is_ok() {
+                n += merge_dir(&p, &out, false);
+            }
+            continue;
+        }
+        if !p.is_file() {
+            continue;
+        }
+        let is_page = p
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("html"))
+            .unwrap_or(false);
+        if html_top && (!is_page || out.exists()) {
+            continue;
+        }
+        if std::fs::copy(&p, &out).is_ok() {
             n += 1;
         }
     }
     n
-}
-
-/// 壁纸素材扩展名（含 SVG）。与 is_wallpaper_file 共用同一套判据。
-fn is_media_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" | "bmp" | "svg"
-    )
 }
 
 pub(crate) fn profiles_path() -> Result<PathBuf> {
@@ -1345,8 +1356,7 @@ pub(crate) mod tests {
         });
     }
 
-    /// html 档的「已自备」判据只看 .html：用户删光页面、只剩 three/ 时
-    /// 必须仍能补种，否则永远修不回来。
+    /// html 档：配置域只剩脚本、没有页面时，页面必须补回来。
     #[test]
     fn html_seed_not_blocked_by_leftover_scripts() {
         with_isolated_config("seed-html-leftover", |tmp| {
@@ -1363,8 +1373,74 @@ pub(crate) mod tests {
             let n = seed_bundled_wallpapers(&b);
             assert!(n >= 1, "只剩脚本时仍应补种页面，实际 n={n}");
             assert!(h.join("a.html").is_file());
-            // 既有脚本绝不覆盖
-            assert_eq!(std::fs::read(h.join("three/m.js")).unwrap(), b"//old");
+            // 脚本内容与包内不同 → 按版本同步覆盖（这正是「随版本更新」）
+            assert_eq!(std::fs::read(h.join("three/m.js")).unwrap(), b"//m");
+        });
+    }
+
+    /// 回归锁：**新版本新增的页面必须能到达老用户**。
+    ///
+    /// 旧实现「html 目录里已有任意 .html 就整目录跳过」会让升级用户永远看不到
+    /// 新页面 —— 配置域里躺着旧页面，新页面被一并跳过，设置面板里也就列不出来
+    /// （列表是扫配置目录得出的）。改为版本戳 + 内容对比后此用例必须通过。
+    #[test]
+    fn new_html_page_reaches_user_with_existing_pages() {
+        with_isolated_config("seed-html-incremental", |tmp| {
+            let b = tmp.join("bundle");
+            std::fs::create_dir_all(b.join("html")).unwrap();
+            std::fs::write(b.join("html/old.html"), b"<old>").unwrap();
+            std::fs::write(b.join("html/new.html"), b"<new>").unwrap();
+
+            // 老用户：配置域已有 old.html（内容与包内一致）
+            let h = builtin_html_dir().unwrap();
+            std::fs::write(h.join("old.html"), b"<old>").unwrap();
+
+            let n = seed_bundled_wallpapers(&b);
+            assert_eq!(n, 1, "只补新增的那一个页面，实际 n={n}");
+            assert!(h.join("new.html").is_file(), "新页面必须到达老用户");
+
+            // 幂等：再播一次不再动手
+            assert_eq!(seed_bundled_wallpapers(&b), 0);
+        });
+    }
+
+    /// 内置页面被用户改过 → **不覆盖**（html 顶层只补缺失页面）。
+    #[test]
+    fn changed_builtin_page_is_kept_on_reseed() {
+        with_isolated_config("seed-html-overwrite", |tmp| {
+            let b = tmp.join("bundle");
+            std::fs::create_dir_all(b.join("html")).unwrap();
+            std::fs::write(b.join("html/page.html"), b"<v2>").unwrap();
+
+            let h = builtin_html_dir().unwrap();
+            std::fs::create_dir_all(&h).unwrap();
+            std::fs::write(h.join("page.html"), b"<user-tweaked>").unwrap();
+
+            let n = seed_bundled_wallpapers(&b);
+            assert_eq!(n, 0, "已有同名页面不该被写");
+            assert_eq!(
+                std::fs::read(h.join("page.html")).unwrap(),
+                b"<user-tweaked>",
+                "用户改过的页面必须保留"
+            );
+        });
+    }
+
+    /// 逐个补齐不得把 html 目录里的零散脚本算作「页面」复制：
+    /// 只有 .html 走单文件分支，脚本只经 three/ 子目录整树处理。
+    #[test]
+    fn html_seed_ignores_stray_scripts_at_top_level() {
+        with_isolated_config("seed-html-stray", |tmp| {
+            let b = tmp.join("bundle");
+            std::fs::create_dir_all(b.join("html")).unwrap();
+            std::fs::write(b.join("html/p.html"), b"<p>").unwrap();
+            std::fs::write(b.join("html/stray.js"), b"//s").unwrap();
+
+            let n = seed_bundled_wallpapers(&b);
+            assert_eq!(n, 1, "只复制 .html，顶层散落脚本不参与");
+            let h = builtin_html_dir().unwrap();
+            assert!(h.join("p.html").is_file());
+            assert!(!h.join("stray.js").exists(), "顶层非目录脚本不应被播种");
         });
     }
 
@@ -1383,43 +1459,85 @@ pub(crate) mod tests {
             assert!(svg_dir.join("a.svg").is_file());
             assert!(img_dir.join("c.webp").is_file());
 
-            // 幂等：再播一次不重复、不覆盖
-            assert_eq!(seed_bundled_wallpapers(&bundle), 0, "已有素材时应跳过");
+            // 版本戳已写入 → 再播一次直接短路，不再写盘
+            assert!(seed_version_path().unwrap().is_file(), "必须记录版本戳");
+            assert_eq!(seed_bundled_wallpapers(&bundle), 0, "版本一致时应跳过");
             assert_eq!(std::fs::read_dir(&svg_dir).unwrap().count(), 2);
         });
     }
 
-    /// 用户已自行放图 → 该档整体跳过，不去掺沙子。
-    /// 这条是「用户能清干净自己的目录」的前提：反复复活内置图会让用户永远删不掉。
+    /// 用户自加的文件绝不被删除，内置素材照常同步。
     ///
-    /// 返回值是**两档合计**，故此处应为 1（图片档仍在空 → 被播种），
-    /// 关键断言是「SVG 档一个内置文件都没进去」。
+    /// 旧语义是「见用户有图就整档跳过」，那会让新版本素材永远到不了用户；
+    /// 现语义改为按版本对比同步，但**只能新增/覆盖同日历内置名**，
+    /// 用户自加的文件必须原样保留。
     #[test]
-    fn does_not_seed_when_user_media_present() {
+    fn user_files_survive_reseed() {
         with_isolated_config("seed-user", |tmp| {
             let bundle = fake_bundle(tmp, &["builtin.svg"], &["builtin.webp"]);
             let svg_dir = builtin_svg_dir().unwrap();
             std::fs::write(svg_dir.join("mine.svg"), b"user").unwrap();
 
             let n = seed_bundled_wallpapers(&bundle);
-            assert!(!svg_dir.join("builtin.svg").exists(), "绝不覆盖/掺入用户目录");
+            assert!(svg_dir.join("builtin.svg").is_file(), "内置素材必须播种");
+            assert_eq!(
+                std::fs::read(svg_dir.join("mine.svg")).unwrap(),
+                b"user",
+                "用户自加文件绝不被删改"
+            );
             assert!(builtin_image_dir().unwrap().join("builtin.webp").is_file());
-            assert_eq!(n, 1, "只有图片档被播种（SVG 档已跳过）");
+            assert_eq!(n, 2, "两个内置文件各写一次");
         });
     }
 
-    /// 两档各自独立判断：一档有素材不影响另一档播种。
+    /// 版本变化 → svgs/images 直接覆盖为包内版本。
     #[test]
-    fn each_subdir_seeded_independently() {
-        with_isolated_config("seed-indep", |tmp| {
-            let bundle = fake_bundle(tmp, &["s1.svg"], &["i1.webp", "i2.webp"]);
-            // 先只填图片档
-            let img = builtin_image_dir().unwrap();
-            std::fs::write(img.join("user.webp"), b"u").unwrap();
+    fn reseed_on_version_change_overwrites_content() {
+        with_isolated_config("seed-verupdate", |tmp| {
+            let bundle = fake_bundle(tmp, &["s.svg"], &["i.webp"]);
+            seed_bundled_wallpapers(&bundle);
+            let svg = builtin_svg_dir().unwrap().join("s.svg");
+            assert_eq!(std::fs::read(&svg).unwrap(), b"s.svg");
+
+            // 改包内内容并抹掉版本戳，模拟「新版本带来不同素材」
+            std::fs::write(bundle.join("svgs/s.svg"), b"NEW-CONTENT").unwrap();
+            std::fs::remove_file(seed_version_path().unwrap()).unwrap();
+
             let n = seed_bundled_wallpapers(&bundle);
-            assert_eq!(n, 1, "只有 SVG 档需要播种");
-            assert!(builtin_svg_dir().unwrap().join("s1.svg").is_file());
-            assert_eq!(std::fs::read_dir(&img).unwrap().count(), 1, "图片档保持用户原样");
+            assert_eq!(n, 2, "svgs 与 images 各覆盖一次");
+            assert_eq!(std::fs::read(&svg).unwrap(), b"NEW-CONTENT", "必须覆盖为新版");
+        });
+    }
+
+    /// 版本戳缺失（老用户升级）→ 即使目录已有全部内置素材，也要补齐新增的。
+    #[test]
+    fn missing_version_stamp_reseeds_even_when_dir_not_empty() {
+        with_isolated_config("seed-nostamp", |tmp| {
+            let bundle = fake_bundle(tmp, &["old.svg"], &["i.webp"]);
+            let svg = builtin_svg_dir().unwrap();
+            // 模拟老用户：已有旧素材，但从没有版本戳
+            std::fs::write(svg.join("old.svg"), b"old.svg").unwrap();
+            assert!(!seed_version_path().unwrap().exists());
+
+            // 新版本包内多了一个文件
+            std::fs::write(bundle.join("svgs/new.svg"), b"new.svg").unwrap();
+
+            let n = seed_bundled_wallpapers(&bundle);
+            assert_eq!(n, 3, "old.svg 覆盖 + new.svg 新增 + 图片档 1 个");
+            assert!(svg.join("new.svg").is_file(), "老用户必须收到新增素材");
+            assert!(seed_version_path().unwrap().is_file());
+        });
+    }
+
+    /// 版本戳一致时不做任何写盘（正常启动的零开销路径）。
+    #[test]
+    fn same_version_is_a_noop() {
+        with_isolated_config("seed-noop", |tmp| {
+            let bundle = fake_bundle(tmp, &["s.svg"], &["i.webp"]);
+            assert_eq!(seed_bundled_wallpapers(&bundle), 2);
+            // 连跑三次都应短路
+            assert_eq!(seed_bundled_wallpapers(&bundle), 0);
+            assert_eq!(seed_bundled_wallpapers(&bundle), 0);
         });
     }
 
@@ -1429,6 +1547,8 @@ pub(crate) mod tests {
         with_isolated_config("seed-missing", |tmp| {
             let n = seed_bundled_wallpapers(&tmp.join("no-such-dir"));
             assert_eq!(n, 0);
+            // 包内目录不存在时不得写版本戳，否则以后永远不再尝试
+            assert!(!seed_version_path().unwrap().exists(), "失败时不得记录版本");
         });
     }
 
