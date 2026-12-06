@@ -19,6 +19,7 @@
  */
 
 import { api } from "./ipc";
+import { baseName } from "./ui";
 import type { WallpaperSource } from "./types";
 
 let layer: HTMLElement | null = null;
@@ -433,18 +434,25 @@ function showHtml(
 ): void {
   // 按文件名匹配（配置里存的是文件名，不是全路径 —— 换机/换配置域仍有效）。
   // 找不到就退回首个：用户删了那个页面时不该整档黑屏。
-  const hit = picked
-    ? files.find((p) => (p.split("/").pop() ?? "") === picked)
-    : undefined;
+  // 用 baseName 而非 split("/")：Windows 下后端给的是 `C:\...\tao-flow.html`，
+  // 只认 `/` 会把整条绝对路径当成文件名，导致匹配恒失败、永远退回首个页面。
+  const hit = picked ? files.find((p) => baseName(p) === picked) : undefined;
   const target = hit ?? files[0];
   if (!target) {
     onFail();
     return;
   }
-  // 绝对路径 → 相对 wallpapers/ 的路径（后端协议以 wallpapers/ 为根）
+  // 绝对路径 → 相对 wallpapers/ 的路径（后端协议以 wallpapers/ 为根）。
+  // 两条归一化都要认两种分隔符：
+  //   · marker 匹配：Windows 的绝对路径形如 `C:\...\wallpapers\html\x.html`，
+  //     其中分隔符是 `\`，按 `/wallpapers/` 是找不到的；
+  //   · 折叠连续分隔符：`C:\a\\b` 这类（Windows 允许、某些 API 会产出）展开后是
+  //     `//`，会让 rel 出现空段 → URL 变成 `.../html//x.html`，协议侧解析成空目录名；
+  //   · 兜底分支：baseName 保证至少能拿到文件名（协议会解析到 html/ 下要找的页面）。
+  const normalized = target.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
   const marker = "/wallpapers/";
-  const idx = target.lastIndexOf(marker);
-  const rel = idx >= 0 ? target.slice(idx + marker.length) : target.split("/").pop() ?? "";
+  const idx = normalized.lastIndexOf(marker);
+  const rel = idx >= 0 ? normalized.slice(idx + marker.length) : baseName(target);
   const url = "wallpaper://localhost/" + rel.split("/").map(encodeURIComponent).join("/");
 
   // 同一 URL 已在可见槽里：无需重建（避免重复加载同一页面白烧一个 WebGL 上下文）。

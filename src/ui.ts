@@ -958,4 +958,18 @@ export function showHimageViewer(
   loadImage(0);
 }
 
+// ---------- 跨平台路径工具 ----------
+//
+// 后端返回的是**绝对路径字符串**（Rust 的 PathBuf::to_string_lossy）。前端所有「取文件名」
+// 的位置都必须同时认 `/` 与 `\`：Windows 上 `Path::display()` 产出 `C:\Users\X\...\a.html`，
+// 只按 `/` 切会切不动 —— 结果是整个绝对路径被当成「文件名」显示出来。
+//
+// 这类 bug 在 Linux/macOS 上永远不会暴露（分隔符恰好是 `/`），所以不能靠平台测试兜住，
+// 只能靠「所有取 basename 的地方共用同一个实现」来防漂移。
+
+/** 取路径最后一段（文件名）。兼容 `/` 与 `\`，并忽略末尾分隔符。 */
+export function baseName(path: string): string {
+  return path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? path;
+}
+
 // 传输进度面板已迁出到 transfers.ts（列表化、含暂停/取消/删除与速度展示）。

@@ -43,7 +43,14 @@ export function fontStack(): string {
 function applySettings() {
   const s = getSettings();
   const root = document.documentElement;
-  applyThemeToUI(activeTheme(), s.opacity, s.overlayMaterial, s.overlayBlur, s.titlebarColor);
+  applyThemeToUI(
+    activeTheme(),
+    s.opacity,
+    s.overlayMaterial,
+    s.overlayBlur,
+    s.overlayAlpha ?? 0.35,
+    s.titlebarColor,
+  );
   root.style.setProperty("--ui-font", fontStack());
   // 圆角级别（CSS 按 data-radius 提供各级 --radius 变量）
   root.dataset.radius = s.cornerRadius;

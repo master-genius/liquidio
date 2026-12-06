@@ -25,6 +25,7 @@ import { type Action, matchAction, resolveBindings } from "./keybindings";
 import { feedPane } from "./feed";
 import { initPanelResize } from "./panelResize";
 import {
+  baseName,
   confirmDialog, confirmOverwriteDialog, formatSize, IMAGE_MIME, showFileTooltip, showHimageViewer, showMenu, showPreview,
   toast,
 } from "./ui";
@@ -357,7 +358,10 @@ async function bootstrap() {
     const items = paths.map((p) => {
       const ext = p.split(".").pop()?.toLowerCase() ?? "png";
       const mime = IMAGE_MIME[ext] ?? "image/png";
-      const name = p.split("/").pop() ?? p;
+      // 用 baseName 而非 split("/")：这些是本地绝对路径，Windows 下分隔符是 `\`。
+      // （lioimage 内建脚本本身仅 POSIX 提供，但同一条链路上的取值方式保持一致，
+      //   避免将来别的来源把 Windows 路径送进来时又踩一次。）
+      const name = baseName(p);
       return {
         name,
         load: () => api.imagePreview("local", p).then((r) => `data:${mime};base64,${r.data}`),
@@ -1162,11 +1166,10 @@ async function bootstrap() {
       toast("本地终端无需上传，直接在本机操作文件即可", true);
       return;
     }
-    const basename = (p: string) => p.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? p;
     // 立即为每个文件创建传输行（占位），让用户马上看到面板反馈。
     // 此刻目标目录还在解析：下行先填本地源文件（已知），上行留 note 占位，
     // 等 dir 确定后再回填真正的远端目标路径。
-    const entries = paths.map((p) => ({ path: p, name: basename(p), tid: crypto.randomUUID() }));
+    const entries = paths.map((p) => ({ path: p, name: baseName(p), tid: crypto.randomUUID() }));
     for (const e of entries) beginTransfer(e.tid, e.name, "upload", { local: e.path, note: "解析目标目录…" });
     // dirOverride（拖到某目录名上）最精确；否则用 pane 的已知 cwd，再退到 home。
     let dir: string | null;

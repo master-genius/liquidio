@@ -490,7 +490,9 @@ body {
      更糟：不模糊却透出 28% 背景，正是本次要消灭的鬼影。
      正常情况下 applyThemeToUI 会在 settings 加载后立刻覆写这五个令牌。 */
   --mat-backdrop: none;
-  --mat-tint: rgba(16, 21, 28, 0.94);
+  /* 兜底 alpha 0.35 = 面板不透明度默认值（settings.rs 的 default_overlay_alpha）。
+     两处必须一致，否则文件加载到 settings 就绪之间会闪一帧不同厚度。 */
+  --mat-tint: rgba(16, 21, 28, 0.35);
   /* 边缘光路强度基准：**当前已无消费者**（面板与终端玻璃都改为平玻璃板，
      不画 inset 光路）。令牌保留以免牵动 themes.ts 的下发结构，恒为 0。 */
   --mat-hi: 0;
@@ -1981,6 +1983,36 @@ input[type="checkbox"] {
 .settings-body label.narrow {
   flex: 0 0 auto;
   min-width: 96px;
+}
+
+/* 「重新加载字体」：贴在字号行的最右侧、与输入框垂直居中。
+   为什么用 margin-left:auto 而不是给行加 justify-content：这一行只有字号一个字段，
+   撑开右侧空白即可右对齐，不必改动 .row 的通用 flex 规则（那会影响所有设置行）。
+   align-self 单独覆写：.settings-body .row 是 align-items:end（让标签与输入框底对齐），
+   而小字按钮若跟着底对齐会显得往下坠，这里改为在行内垂直居中。
+   视觉沿用 .tp-clear 的小字范式（无边框、透明底、hover 才浮现），不引入新的按钮语言。 */
+.settings-body .font-reload {
+  margin-left: auto;
+  align-self: center;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--term-fg);
+  font-size: 12px;
+  opacity: 0.62;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.settings-body .font-reload:hover:not(:disabled) {
+  opacity: 1;
+  background: color-mix(in srgb, var(--term-fg) 10%, transparent);
+}
+
+.settings-body .font-reload:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .settings-body .opacity-val {

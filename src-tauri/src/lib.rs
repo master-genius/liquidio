@@ -1448,10 +1448,21 @@ fn default_download_dir() -> String {
         .unwrap_or_default()
 }
 
-/// 系统已安装字体族列表（去重、排序）。Linux/macOS 走 fontconfig 的 `fc-list`；
-/// Windows 用 PowerShell 枚举。取不到时返回空表，前端仍展示内置默认字体分组。
-#[tauri::command]
-fn list_fonts() -> Vec<String> {
+/// 系统已安装字体族列表的进程内缓存。
+///
+/// 为什么需要：枚举一次要起一个外部进程（见 `collect_fonts`）。设置面板每次打开都会
+/// 重新 invoke `list_fonts`（前端 `fillContent` 里一次性调用，切换分组不会重跑），
+/// 没有缓存就是「每开一次设置起一次进程」。
+///
+/// 存 `Option` 而非直接 `OnceLock<Vec<String>>`：枚举失败时得到的是**空表**，而空表
+/// 可能是真失败（fc-list 缺失 / PowerShell 被策略拦截），也可能是机器真没装字体。
+/// 用 `None` 表示「还没成功枚举过」，允许失败后下次再试，避免一次瞬态故障被永久固化。
+static FONT_CACHE: std::sync::RwLock<Option<Vec<String>>> = std::sync::RwLock::new(None);
+
+/// 枚举本机字体族（去重、排序）。取不到时返回空表，前端仍展示内置默认字体分组。
+///
+/// 这是**阻塞**函数，调用方必须在阻塞线程池里跑（见 `list_fonts` 的 `spawn_blocking`）。
+fn collect_fonts() -> Vec<String> {
     use std::collections::BTreeSet;
     let mut set: BTreeSet<String> = BTreeSet::new();
 
@@ -1474,12 +1485,19 @@ fn list_fonts() -> Vec<String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW：子进程不分配控制台窗口。
+        // 没有它时，release 构建（GUI 子系统，见 main.rs）的父进程没有可继承的控制台，
+        // 控制台程序 powershell.exe 会自己新建一个 —— 表现为打开设置面板时闪出黑窗。
+        // debug 构建本身是控制台子系统、子进程继承父控制台，所以只在打包版复现。
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let script = "[void][System.Reflection.Assembly]::LoadWithPartialName('System.Drawing');\
             (New-Object System.Drawing.Text.InstalledFontCollection).Families|ForEach-Object{$_.Name}";
-        if let Ok(out) = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output()
-        {
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = cmd.output() {
             if out.status.success() {
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
                     let f = line.trim();
@@ -1492,6 +1510,53 @@ fn list_fonts() -> Vec<String> {
     }
 
     set.into_iter().collect()
+}
+
+/// 取缓存的字体族列表；未命中则在阻塞线程池里枚举一次并写回缓存。
+///
+/// 为什么是 async + spawn_blocking，而不是同步 command：
+/// 同步 `#[tauri::command]` 的函数体在 IPC 派发回调栈上直接执行（tauri-macros 生成的
+/// `let result = f(...)`，无任何线程切换），枚举期间会占住 IPC 通路，后续 invoke 全部
+/// 排队。Linux 的 `fc-list` 只需 ~20ms 所以无感；Windows 的 PowerShell 冷启动可达数百
+/// 毫秒到数秒，就会表现为「点开设置后界面僵一下」。
+///
+/// Linux/macOS 的收益：那 20ms 不再阻塞 IPC 通路。
+/// 语义保持一致：仍是同一份 `fc-list` 解析逻辑，只是搬到阻塞线程池并及时缓存。
+#[tauri::command]
+async fn list_fonts() -> Result<Vec<String>> {
+    // 读缓存（只读锁，命中的绝大多数情况）
+    if let Some(cached) = FONT_CACHE.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Ok(cached.clone());
+    }
+    // 未命中：在阻塞线程池枚举，避免占用 IPC 通路
+    let listed =
+        tauri::async_runtime::spawn_blocking(collect_fonts).await.map_err(|e| Error::msg(format!("字体枚举任务失败: {e}")))?;
+
+    // 仅在**成功且非空**时写回缓存：空表多半是瞬态失败（缺 fc-list、被策略拦截），
+    // 不该被固化，否则用户装好字体后必须重启应用才能看到。
+    if !listed.is_empty() {
+        *FONT_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(listed.clone());
+    }
+    Ok(listed)
+}
+
+/// 清空字体缓存并重新枚举（用户点的「重新加载字体」）。
+///
+/// 与 `list_fonts` 分开成独立命令，而不是加一个 `force` 参数：读取是幂等查询，
+/// 重建是显式副作用动作，混在一条命令里会让缓存失效时机变得难以推理。
+///
+/// 顺序上**先枚举、成功后才覆盖缓存**，而不是「先清空再枚举」：后者在枚举失败时
+/// 会把一份本来可用的旧缓存也丢掉，用户点一次「重新加载」反而让字体列表变空。
+#[tauri::command]
+async fn reload_fonts() -> Result<Vec<String>> {
+    let listed = tauri::async_runtime::spawn_blocking(collect_fonts)
+        .await
+        .map_err(|e| Error::msg(format!("字体枚举任务失败: {e}")))?;
+    // 空表视为瞬态失败，保留旧缓存不动（与 list_fonts 的写回策略一致）
+    if !listed.is_empty() {
+        *FONT_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(listed.clone());
+    }
+    Ok(listed)
 }
 
 // ---------- 本地文件系统（文件管理器面板） ----------
@@ -2957,6 +3022,7 @@ pub fn run() {
             remote_cwd,
             default_download_dir,
             list_fonts,
+            reload_fonts,
             local_list,
             fs_mkdir,
             fs_rename,
