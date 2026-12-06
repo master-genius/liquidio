@@ -97,9 +97,19 @@ pub struct Settings {
     /// 覆盖层材质：面板/弹窗/菜单/弹出层的材质（终端主体不参与，见 styles.css）
     #[serde(default)]
     pub overlay_material: OverlayMaterial,
-    /// 覆盖层模糊半径（px，0–60），仅 overlay_material = "blur" 时生效
+    /// 覆盖层模糊半径（px，0–60）。毛玻璃与液态玻璃都消费此项；
+    /// 「无」材质不做模糊，该档下滑杆隐藏。
     #[serde(default = "default_overlay_blur")]
     pub overlay_blur: f64,
+    /// 面板不透明度 0.0–1.0（默认 0.35）。
+    ///
+    /// 独立于 `opacity`（背景不透明度，只作用于终端底色）：此项只决定覆盖层
+    /// （面板/菜单/弹窗/弹出层）底色的 alpha，三档材质（无/毛玻璃/液态玻璃）都跟随。
+    ///
+    /// 0 = 面板底色完全透明，只剩模糊（液态/毛玻璃档下仍可辨认边界）；
+    /// 1 = 接近实色。范围不做地板钳制 —— 对比度由用户按自己的壁纸自行权衡。
+    #[serde(default = "default_overlay_alpha")]
+    pub overlay_alpha: f64,
     /// 圆角级别："square" | "xs" | "sm" | "md" | "lg"
     pub corner_radius: String,
     /// 分屏分割线样式："default"（淡灰细线）| "transparent"（绝对透明，仅保留拖拽命中区）
@@ -341,6 +351,12 @@ fn default_overlay_blur() -> f64 {
     24.0
 }
 
+fn default_overlay_alpha() -> f64 {
+    // 0.35：用户裁定（2026-12-06）—— 面板要明显透出背后的模糊，而不是一块实板。
+    // 该值只决定覆盖层底色 alpha，终端底色由 `opacity` 独立控制。
+    0.35
+}
+
 /// 分割线默认样式：淡灰细线（既有观感）。非法值在读取路径收敛到此。
 fn default_divider_style() -> String {
     "default".into()
@@ -365,6 +381,7 @@ impl Default for Settings {
             frost_strength: 20,
             overlay_material: OverlayMaterial::Liquid,
             overlay_blur: 24.0,
+            overlay_alpha: default_overlay_alpha(),
             corner_radius: "md".into(),
             divider_style: default_divider_style(),
             tab_bar_fill: true,
@@ -854,8 +871,9 @@ pub fn load() -> Settings {
         });
     }
     // 材质非法值已在反序列化阶段由 OverlayMaterial 的 TryFrom 收敛，这里只剩
-    // 半径需要钳制（它不是枚举，无法在类型层表达区间）。
+    // 半径与不透明度需要钳制（它们不是枚举，无法在类型层表达区间）。
     s.overlay_blur = clamp_overlay_blur(s.overlay_blur);
+    s.overlay_alpha = clamp_overlay_alpha(s.overlay_alpha);
     s.divider_style = normalize_divider_style(&s.divider_style);
     s
 }
@@ -981,6 +999,19 @@ pub(crate) fn clamp_overlay_blur(v: f64) -> f64 {
         return default_overlay_blur();
     }
     v.clamp(0.0, 60.0)
+}
+
+/// 面板不透明度合法范围 [0, 1]，非法（NaN/±Inf）回退默认 0.35。
+///
+/// 与 `clamp_overlay_blur` 同一套语义：区间钳制 + 非有限值回默认。
+/// 负数必须收敛到 0 而不是透传 —— 否则 rgba(...,-0.3) 是非法颜色，
+/// 浏览器会丢弃整条声明，面板底色变回「无 material」的兜底值，
+/// 表现为「拖到 0 以下面板反而变实」，是典型的静默错误。
+pub(crate) fn clamp_overlay_alpha(v: f64) -> f64 {
+    if !v.is_finite() {
+        return default_overlay_alpha();
+    }
+    v.clamp(0.0, 1.0)
 }
 
 /// 兼容旧配置：1.0.0 以 font_weight="300" 存储全局字重，据此唯一识别旧配置
@@ -1536,12 +1567,31 @@ pub(crate) mod tests {
         assert_eq!(clamp_overlay_blur(f64::INFINITY), default_overlay_blur());
     }
 
+    /// 面板不透明度钳制：负数必须收敛到 0，不能被透传下去。
+    /// 透传会造成 rgba(...,-0.3) 非法 → 整条声明被浏览器丢弃 → 面板底色退回兜底，
+    /// 表现为「拖过 0 反而更实」，属于静默错误。
+    #[test]
+    fn clamp_overlay_alpha_bounds() {
+        assert_eq!(clamp_overlay_alpha(-0.5), 0.0, "负数必须收敛到 0");
+        assert_eq!(clamp_overlay_alpha(-100.0), 0.0);
+        assert_eq!(clamp_overlay_alpha(0.0), 0.0, "0 是合法下限");
+        assert_eq!(clamp_overlay_alpha(0.35), 0.35);
+        assert_eq!(clamp_overlay_alpha(1.0), 1.0, "1 是合法上限");
+        assert_eq!(clamp_overlay_alpha(1.5), 1.0);
+        assert_eq!(clamp_overlay_alpha(f64::NAN), default_overlay_alpha());
+        assert_eq!(clamp_overlay_alpha(f64::INFINITY), default_overlay_alpha());
+        assert_eq!(clamp_overlay_alpha(f64::NEG_INFINITY), default_overlay_alpha());
+    }
+
     /// 默认值：新装用户拿到液态玻璃 + 24px
     #[test]
     fn defaults_use_liquid_material() {
         let d = Settings::default();
         assert_eq!(d.overlay_material, OverlayMaterial::Liquid);
         assert_eq!(d.overlay_blur, 24.0);
+        // 面板不透明度默认 35%（用户裁定 2026-12-06）：面板要明显透出背后的模糊，
+        // 而不是一块实板。与 opacity（终端底色）彻底解耦。
+        assert_eq!(d.overlay_alpha, 0.35);
         // 顶栏默认 0.95（用户裁定：对应「5% 透明度」原意，接近实色拉开层次）
         assert_eq!(d.titlebar_alpha, 0.95);
         // 终端侧只保留不透明度 + 磨砂
@@ -1563,6 +1613,42 @@ pub(crate) mod tests {
         let s: Settings = serde_json::from_str(json).expect("应能反序列化缺失新字段的配置");
         assert_eq!(s.overlay_material, OverlayMaterial::Liquid);
         assert_eq!(s.overlay_blur, 24.0);
+        // 面板不透明度：独立于 opacity（本例 opacity=0.8），缺字段时取 0.35，
+        // 不能被 opacity 的推导值污染 —— 这正是把它独立出来的目的
+        assert_eq!(s.overlay_alpha, 0.35);
+        assert_ne!(s.overlay_alpha, s.opacity);
+    }
+
+    /// 面板不透明度是独立设置项：显式给了就按给的存，不因 opacity 变化而被改写。
+    /// 回归锁：改造前该值由 opacity ± 0.04 推导且液态玻璃另有 0.65 地板，
+    /// 用户把滑杆拖到 0.3 以下时面板毫无反应。
+    #[test]
+    fn overlay_alpha_is_independent_of_opacity() {
+        let json = r#"{"opacity":0.30,"overlayAlpha":0.35}"#;
+        let s: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(s.opacity, 0.30);
+        assert_eq!(s.overlay_alpha, 0.35, "面板不透明度不得被 opacity 改写");
+
+        // 下限为 0（用户裁定）：允许全透明，不设地板
+        let s2: Settings = serde_json::from_str(r#"{"overlayAlpha":0.0}"#).unwrap();
+        assert_eq!(s2.overlay_alpha, 0.0);
+
+        // 上限 1
+        let s3: Settings = serde_json::from_str(r#"{"overlayAlpha":1.0}"#).unwrap();
+        assert_eq!(s3.overlay_alpha, 1.0);
+    }
+
+    /// 序列化往返：overlayAlpha 写盘后再读回必须一字不差。
+    /// 回归锁：前端 commit 对象里该字段曾整行丢失，滑杆拖了不生效且不报错。
+    #[test]
+    fn overlay_alpha_survives_json_roundtrip() {
+        let mut s = Settings::default();
+        s.overlay_alpha = 0.35;
+        let json = serde_json::to_string(&s).expect("序列化失败");
+        // 字段名必须是 camelCase（前端按此消费）
+        assert!(json.contains("\"overlayAlpha\":0.35"), "实际 JSON: {json}");
+        let back: Settings = serde_json::from_str(&json).expect("反序列化失败");
+        assert_eq!(back.overlay_alpha, 0.35);
     }
 
     /// 迁移决策（纯函数，无环境依赖）：三条规则一次覆盖

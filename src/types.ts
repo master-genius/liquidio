@@ -56,8 +56,12 @@ export interface Settings {
    *  作用面为面板/弹窗/菜单/弹出层——它们的背后是应用自己绘制的内容，可被采样；
    *  终端主体不参与（背后是窗口外桌面，backdrop-filter 采样不到）。 */
   overlayMaterial: "none" | "blur" | "liquid";
-  /** 覆盖层模糊半径（px，0–60），仅 overlayMaterial = "blur" 时生效 */
+  /** 覆盖层模糊半径（px，0–60）。毛玻璃与液态玻璃共用；「无」材质不做模糊 */
   overlayBlur: number;
+  /** 面板不透明度 0–1（默认 0.35）。
+   *  独立于 opacity（那项只管终端底色）：此项决定面板/菜单/弹窗等覆盖层的底色 alpha，
+   *  三档材质都跟随。0 = 底色全透明只剩模糊，1 = 接近实色。 */
+  overlayAlpha: number;
   /** 圆角级别 */
   cornerRadius: "square" | "xs" | "sm" | "md" | "lg";
   /** 分屏分割线样式：default = 淡灰细线；faint = 高透明（隐约可见）；transparent = 绝对透明（仍可拖拽） */

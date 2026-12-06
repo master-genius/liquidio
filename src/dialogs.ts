@@ -3,7 +3,7 @@
 import { api } from "./ipc";
 import { getSettings, loadSettings, updateSettings, sanitizeScrollback } from "./settings";
 import { allThemes, BUILTIN_THEMES, normalizeOverlayMaterial, resolveTheme } from "./themes";
-import { confirmDialog, customSelect, showMenu, toast, type CSOption } from "./ui";
+import { confirmDialog, customSelect, showMenu, toast, baseName, type CSOption } from "./ui";
 import {
   ACTIONS, comboToLabel, DEFAULT_KEYBINDINGS, eventToCombo, resolveBindings, type Action,
 } from "./keybindings";
@@ -537,6 +537,7 @@ export function showSettingsDialog() {
           </div>
           <div class="row">
             <label class="narrow">字号 <input name="fontSize" type="number" min="8" max="32"></label>
+            <button type="button" class="btn font-reload" title="重新扫描本机已安装字体（新装了字体后点这里）">重新加载字体</button>
           </div>
           <div class="row">
             <label class="grow">标签页字体（空=同主字体）<input name="tabFontFamily" spellcheck="false" placeholder="同主字体"></label>
@@ -570,8 +571,12 @@ export function showSettingsDialog() {
             <div class="mat-picker"></div>
             <p class="section-desc">终端主体的背后是窗口外桌面，无法采样，故只由上面的不透明度与磨砂决定；覆盖层背后是终端内容，可以做真实模糊。</p>
           </div>
+          <label>面板不透明度 <span class="overlay-alpha-val"></span>
+            <input name="overlayAlpha" type="range" min="0" max="1" step="0.01"></label>
           <label class="overlay-blur-field">模糊程度 <span class="blur-val"></span>
             <input name="overlayBlur" type="range" min="0" max="60" step="1"></label>
+          <p class="section-desc overlay-mat-desc">面板不透明度作用于下方三档材质，与「背景不透明度」互不影响：
+            0 = 底色全透明（只剩模糊），100% = 接近实色。模糊程度在毛玻璃与液态玻璃下都生效。</p>
           <label>还原尺寸 <span class="restore-size-val"></span>
             <input name="restoreSize" type="range" min="50" max="90" step="1"></label>
           <label>图片预览上限 <span class="max-image-mb-val"></span>
@@ -728,6 +733,9 @@ export function showSettingsDialog() {
   q<HTMLElement>(".frost-val").textContent = `${s.frostStrength}%`;
   input("overlayBlur").value = String(s.overlayBlur);
   q<HTMLElement>(".blur-val").textContent = `${Math.round(s.overlayBlur)}px`;
+  input("overlayAlpha").value = String(s.overlayAlpha ?? 0.35);
+  q<HTMLElement>(".overlay-alpha-val").textContent =
+    `${Math.round((s.overlayAlpha ?? 0.35) * 100)}%`;
   input("restoreSize").value = String(s.restoreSize);
   q<HTMLElement>(".restore-size-val").textContent = `${s.restoreSize}%`;
   input("maxImageMb").value = String(s.maxImageMb ?? 128);
@@ -1029,7 +1037,9 @@ export function showSettingsDialog() {
     .wallpaperList("builtinHtml", true, true, [])
     .then((files) => {
       if (wpDialogClosed) return;
-      wpHtmlFiles = files.map((f) => f.split("/").pop() ?? "");
+      // baseName 同时认 `/` 与 `\`：Windows 下后端给的是 `C:\...\tao-flow.html`，
+      // 只按 `/` 切会把整条绝对路径塞进选择器，按钮上显示的就是 C 盘路径。
+      wpHtmlFiles = files.map((f) => baseName(f));
       renderWpHtml();
     })
     .catch(() => {});
@@ -1098,7 +1108,7 @@ export function showSettingsDialog() {
   const MATS: Array<{ v: Settings["overlayMaterial"]; label: string; hint: string }> = [
     { v: "none", label: "无", hint: "覆盖层用接近不透明的主题底色，可读性最高" },
     { v: "blur", label: "毛玻璃", hint: "覆盖层背景做均匀模糊，可调模糊程度" },
-    { v: "liquid", label: "液态玻璃", hint: "真模糊 + 边缘光路（光集中在朝向光源的左上边缘，圆角处最亮、向内 6px 平滑衰减；静息态刻意保持克制，模糊半径由材质固定，不受下方滑杆影响）" },
+    { v: "liquid", label: "液态玻璃", hint: "真模糊 + 饱和度增益，模糊程度可调（与毛玻璃共用同一滑杆）" },
   ];
   const renderMats = () => {
     matPicker.textContent = "";
@@ -1117,11 +1127,15 @@ export function showSettingsDialog() {
       matPicker.appendChild(b);
     }
   };
-  // 模糊程度只对 blur 有效：none / liquid 下隐藏，避免出现「调了没反应」的控件
-  // （liquid 的模糊半径由材质自身给出，不暴露给用户）
+  // 模糊程度对「无」以外的两档都有效：none 下隐藏（无材质不做模糊，避免
+// 出现「调了没反应」的控件）；毛玻璃与液态玻璃都显示，两档共用同一个半径。
   const syncOverlayBlurVisibility = () => {
     q<HTMLElement>(".overlay-blur-field").style.display =
-      overlayMaterial === "blur" ? "" : "none";
+      overlayMaterial === "none" ? "none" : "";
+    q<HTMLElement>(".overlay-mat-desc").textContent =
+      overlayMaterial === "none"
+        ? "面板不透明度作用于下方三档材质，与「背景不透明度」互不影响：0 = 底色全透明（无模糊垫底，面板内容会看不清），100% = 接近实色。「无」材质不做模糊，故不提供模糊程度。"
+        : "面板不透明度作用于下方三档材质，与「背景不透明度」互不影响：0 = 底色全透明（只剩模糊），100% = 接近实色。模糊程度在毛玻璃与液态玻璃下都生效。";
   };
   renderMats();
   syncOverlayBlurVisibility();
@@ -1229,20 +1243,47 @@ export function showSettingsDialog() {
   const cjkFontSel = customSelect(toOpts(CJK_FONTS), s.cjkFontFamily, () => commit(), 280);
   q<HTMLElement>('.cs-mount[data-cs="fontFamily"]').appendChild(monoFontSel.el);
   q<HTMLElement>('.cs-mount[data-cs="cjkFontFamily"]').appendChild(cjkFontSel.el);
-  // 异步注入系统字体：推荐组 + 分隔线 + 系统字体（去掉与推荐重复者）
+  // 异步注入系统字体：推荐组 + 分隔线 + 系统字体（去掉与推荐重复者）。
+  // 抽成函数供「重新加载字体」复用：自动加载与手动重载必须走同一份实现，
+  // 否则两条路径的下拉内容迟早漂移（一处加了去重、另一处没加）。
+  const applySystemFonts = (sys: string[]) => {
+    const build = (defaults: string[]): CSOption[] => {
+      const extra = sys.filter((f) => !defaults.includes(f));
+      return extra.length
+        ? [...toOpts(defaults), { separator: true }, ...toOpts(extra)]
+        : toOpts(defaults);
+    };
+    monoFontSel.setOptions(build(MONO_FONTS));
+    cjkFontSel.setOptions(build(CJK_FONTS));
+  };
+  // 首次打开走缓存（后端 listFonts 有进程内缓存，枚举只发生一次）
   void api
     .listFonts()
     .then((sys) => {
-      const build = (defaults: string[]): CSOption[] => {
-        const extra = sys.filter((f) => !defaults.includes(f));
-        return extra.length
-          ? [...toOpts(defaults), { separator: true }, ...toOpts(extra)]
-          : toOpts(defaults);
-      };
-      monoFontSel.setOptions(build(MONO_FONTS));
-      cjkFontSel.setOptions(build(CJK_FONTS));
+      if (wpDialogClosed) return;
+      applySystemFonts(sys);
     })
     .catch(() => {});
+  // 「重新加载字体」：显式重建后端缓存后刷新两个下拉。
+  // setOptions 只重算实例的选项表、不动已选中的 value（见 ui.ts 的 customSelect），
+  // 因此刷新列表不会把用户当前选的字体冲掉。
+  const fontReloadBtn = q<HTMLButtonElement>(".font-reload");
+  fontReloadBtn.addEventListener("click", () => {
+    fontReloadBtn.disabled = true;
+    void api
+      .reloadFonts()
+      .then((sys) => {
+        if (wpDialogClosed) return;
+        applySystemFonts(sys);
+        toast(sys.length ? `已重新加载 ${sys.length} 个字体族` : "未扫描到字体", sys.length === 0);
+      })
+      .catch((e) => {
+        if (!wpDialogClosed) toast(`重新加载字体失败: ${e}`, true);
+      })
+      .finally(() => {
+        fontReloadBtn.disabled = false;
+      });
+  });
   const newTabModeSel = customSelect(
     [
       { value: "local", label: "直接打开本地终端" },
@@ -1443,6 +1484,9 @@ export function showSettingsDialog() {
       frostStrength: parseInt(input("frostStrength").value, 10) || 0,
       overlayMaterial,
       overlayBlur: Math.max(0, Math.min(60, parseFloat(input("overlayBlur").value) || 0)),
+      // 下限 0：允许面板底色全透明（只剩模糊）。负数/NaN 在此收敛，
+      // 后端 clamp_overlay_alpha 再钳一次，双层防护。
+      overlayAlpha: Math.max(0, Math.min(1, parseFloat(input("overlayAlpha").value) || 0)),
       restoreSize: parseInt(input("restoreSize").value, 10) || 78,
       maxImageMb: Math.max(32, Math.min(512, parseInt(input("maxImageMb").value, 10) || 128)),
       wallpaperDirs: readWpDirs(),
@@ -1497,6 +1541,11 @@ export function showSettingsDialog() {
   });
   input("overlayBlur").addEventListener("input", () => {
     q<HTMLElement>(".blur-val").textContent = `${Math.round(parseFloat(input("overlayBlur").value))}px`;
+    debouncedCommit();
+  });
+  input("overlayAlpha").addEventListener("input", () => {
+    q<HTMLElement>(".overlay-alpha-val").textContent =
+      `${Math.round(parseFloat(input("overlayAlpha").value) * 100)}%`;
     debouncedCommit();
   });
   input("frostStrength").addEventListener("input", () => {

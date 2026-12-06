@@ -108,6 +108,8 @@ export const api = {
   defaultDownloadDir: () => invoke<string>("default_download_dir"),
 
   listFonts: () => invoke<string[]>("list_fonts"),
+  /** 重新枚举本机字体并重建后端缓存（设置面板的「重新加载字体」） */
+  reloadFonts: () => invoke<string[]>("reload_fonts"),
   localList: (dir: string) => invoke<LocalEntry[]>("local_list", { dir }),
   /** 壁纸轮播：按来源收集素材（已全局排序、去重、上限 300）。
    *  source: builtinSvg | builtinImage | directory | combo

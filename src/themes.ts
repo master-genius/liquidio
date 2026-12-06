@@ -345,6 +345,7 @@ export function applyThemeToUI(
   opacity: number,
   overlayMaterial: OverlayMaterial,
   overlayBlur: number,
+  overlayAlpha: number,
   titlebarColor?: string | null,
 ) {
   const root = document.documentElement;
@@ -366,7 +367,7 @@ export function applyThemeToUI(
   // 终端主体不做任何背景模糊：它的背后是窗口外桌面，不在本窗口合成上下文内，
   // backdrop-filter 永远采样不到。终端背景只有「底色不透明度」与磨砂颗粒层。
   // 覆盖层材质（面板/弹窗/菜单/弹出层）在这里下发，作用面见 styles.css 的 overlays 段。
-  applyOverlayMaterial(root, theme, overlayMaterial, overlayBlur, opacity);
+  applyOverlayMaterial(root, theme, overlayMaterial, overlayBlur, overlayAlpha);
 }
 
 /**
@@ -381,7 +382,7 @@ function applyOverlayMaterial(
   theme: ThemeDef,
   material: OverlayMaterial,
   overlayBlur: number,
-  opacity: number,
+  overlayAlpha: number,
 ) {
   const bg = theme.colors.background ?? "#10151c";
   const fg = theme.colors.foreground ?? "#d8dee9";
@@ -392,37 +393,33 @@ function applyOverlayMaterial(
   // 材质分支标记：CSS 据此决定背景图层（厚度/高光/渐变）与边框强度
   root.dataset.overlayMat = mat;
 
-  // 液态玻璃的模糊半径是**材质自身属性**，不读 overlayBlur：
-  // 「模糊程度」滑杆只在 blur 档显示（见 dialogs.ts 的 syncOverlayBlurVisibility），
-  // 若 liquid 也吃这个值，用户在 blur 档把滑杆拖到 0 再切到 liquid，就会得到
-  // 「无模糊的玻璃」，而滑杆此时是隐藏的 —— 无法从 UI 修复。
+  // 面板不透明度：**独立设置项**，不再从全局 opacity 推导。
   //
-  // 半径取 20（用户裁定，2026-12-05）：
-  //   历史落点 25 → 32 是「底色抬亮 6%」之后为了让材料更「隔着一层」而上调的；
-  //   现在回到 20：保留更多背后结构的行间起伏，玻璃更通透。
-  //   注意这个值与 LIQUID_LIFT（底色抬亮）耦合 —— 抬亮让材料自身可见，
-  //   模糊才可以重而不成一块不透明的板。改动任一参数都要同步复验观感。
-  const LIQUID_BLUR_PX = 20;
+  // 历史：此处曾用 opacity ± 0.04 推导 panelAlpha，并给液态玻璃加 0.65 地板
+  // （理由是「低于它压不住壁纸上的小字」）。2026-12-06 用户裁定改为独立项，
+  // 默认 0.35、下限 0，地板随之移除 —— 对比度改由用户按自己的壁纸权衡，
+  // 不再由代码替用户设下限。`opacity` 从此只作用于终端底色。
+  const panelAlpha = Math.min(1, Math.max(0, overlayAlpha));
 
-  // 文件面板透明度自适应（还原原有逻辑，勿改）：
-  // 低透明度时略高（+4%）保持可用性，高透明度时略低（-4%）保持通透美感，
-  // 中间范围与主窗口一致。
-  let panelAlpha: number;
-  if (opacity <= 0.42) {
-    panelAlpha = Math.min(1, opacity + 0.04);
-  } else if (opacity > 0.81) {
-    panelAlpha = Math.max(0, opacity - 0.04);
-  } else {
-    panelAlpha = opacity;
-  }
+  // 模糊半径：毛玻璃与液态玻璃**共用**这一项。
+  //
+  // 历史：液态玻璃曾硬编码 LIQUID_BLUR_PX=20 并刻意不读本值，理由是
+  // 「滑杆只在 blur 档显示，若 liquid 吃这个值，用户把滑杆拖到 0 再切到 liquid
+  //  会得到无模糊的玻璃，而滑杆此时隐藏、无法从 UI 修复」。
+  // 该前提已被推翻：模糊程度在 liquid 档现在也显示（见 dialogs.ts 的
+  // syncOverlayBlurVisibility），任何时候都能从 UI 调回来，故改为共享。
+  const px = Number.isFinite(overlayBlur)
+    ? Math.max(0, Math.min(60, Math.round(overlayBlur)))
+    : 24;
 
   // 各材质在 panelAlpha 基准上的固定偏移：无材质更实、液态玻璃更透。
   const tint = (delta: number) => Math.min(1, Math.max(0, panelAlpha + delta));
 
   if (mat === "none") {
-    // 无材质：不模糊，底色比基准略实一点
+    // 无材质：不做模糊，底色即面板不透明度本身（不再额外 +0.15 加实）。
+    // 三档统一跟随 --mat-alpha，避免用户切材质时看到透明度突变。
     root.style.setProperty("--mat-backdrop", "none");
-    root.style.setProperty("--mat-tint", hexToRgba(bg, tint(0.15)));
+    root.style.setProperty("--mat-tint", hexToRgba(bg, tint(0)));
   } else if (mat === "liquid") {
     // 液态玻璃：真模糊 + 饱和度增益（质感靠高光与厚度撑起）。
     //
@@ -432,28 +429,16 @@ function applyOverlayMaterial(
     // 这也是「色透上来、亮不透上来」的分界线：saturate 增益让背后的颜色更鲜，
     // 但底色与边缘光都不去抬升整体亮度。
     //
-    // 底色走**独立公式**，语义是「比 panelAlpha 基准更通透的玻璃」：
+    // 底色走**独立公式**，语义是「比基准更通透的玻璃」：
     // 基准偏移 -0.07（玻璃比实心面板透），再额外 -0.02（液态玻璃比毛玻璃更透），
     // 合计 -0.09。两个数分开写而不是合并成 -0.09，是为了让「哪一部分属于玻璃
     // 的共性、哪一部分属于液态玻璃的特性」在代码里可读、可单独调整。
-    // 地板 0.62：低于它在本项目实测的对比度曲线上压不住壁纸背景上的小字。
-    // 因此即便用户把「背景不透明度」拖到底，液态玻璃也不会比它更透。
-    // 底色语义：**极淡**（近乎透明），材料感全部交给 blur + 边缘光路。
     //
-    // 这是从实测反推出来的值域：
-    // 修复 NaN bug 之前，--mat-tint 是 rgba(NaN,...) 这种非法颜色，浏览器整条
-    // 丢弃 —— 面板底色实际为**完全透明**，只剩 backdrop-filter 的模糊与
-    // inset 边缘光。那时的观感被判为「最好」（干净、通透、有玻璃感）。
-    // 修复后给到 0.44~0.62 的实底，反而把模糊盖住、变闷。
-    // 现在取 0.65：既有明确的底色（不再靠「非法值」侥幸透明），
-    // 又保留足够通透感让 blur 的层次透出来。
+    // 地板已移除（2026-12-06）：原 0.65 地板会让「面板不透明度拖到 0」无效，
+    // 与新增的独立滑杆语义直接冲突。
     const LIQUID_TINT_BASE = -0.07;
     const LIQUID_TINT_EXTRA = -0.02;
-    const LIQUID_TINT_FLOOR = 0.65;
-    const liquidTint = Math.min(
-      1,
-      Math.max(LIQUID_TINT_FLOOR, panelAlpha + LIQUID_TINT_BASE + LIQUID_TINT_EXTRA),
-    );
+    const liquidTint = Math.min(1, Math.max(0, panelAlpha + LIQUID_TINT_BASE + LIQUID_TINT_EXTRA));
     // 底色**不是**背景色的半透明复制，而是朝白抬高一档的独立颜色 —— 见
     // liftToward 的实测数据：用背景色会让面板在终端空白区完全隐形（差 0.2/255），
     // 「色透上来、亮不透上来」说的是**背景内容**不要被提亮，不是材料本身
@@ -468,18 +453,14 @@ function applyOverlayMaterial(
       liftToward(bg, LIQUID_LIFT, theme.base === "light" ? "light" : "dark")
         .replace(/^rgb\((.+)\)$/, `rgba($1, ${liquidTint})`),
     );
-    // 模糊与饱和：25px 沿用 LIQUID_BLUR_PX（取值理由见该常量处）。
-    // saturate 1.9：玻璃的「色透上来」靠它，背后 ANSI 彩色文字透过来的颜色
+    // 模糊与饱和：半径取「模糊程度」滑杆（与毛玻璃共用），
+    // saturate 1.9 是液态玻璃的专属特性 —— 背后 ANSI 彩色文字透过来的颜色
     // 更鲜，与抬亮的底色形成「有色无亮」的分离感。
-    root.style.setProperty("--mat-backdrop", `blur(${LIQUID_BLUR_PX}px) saturate(1.9)`);
+    root.style.setProperty("--mat-backdrop", `blur(${px}px) saturate(1.9)`);
   } else {
-    // 毛玻璃：底色取 panelAlpha 基准（自适应主窗透明度），模糊负责消除鬼影：
+    // 毛玻璃：底色取面板不透明度基准，模糊负责消除鬼影：
     // 实测 blur=0 时面板内残留 8.6 的高频方差（背后终端文字锐利透出），
     // blur=24 时降到 1.9（消除约 78%），这是旧「背景虚化」从未提供的能力。
-    // 半径取「模糊程度」滑杆值（唯一消费该设置的地方）。
-    const px = Number.isFinite(overlayBlur)
-      ? Math.max(0, Math.min(60, Math.round(overlayBlur)))
-      : 24;
     root.style.setProperty("--mat-backdrop", `blur(${px}px) saturate(1.55)`);
     root.style.setProperty("--mat-tint", hexToRgba(bg, tint(0)));
   }
