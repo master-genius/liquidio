@@ -595,12 +595,12 @@ fn read_seed_version() -> Option<String> {
 ///   · 文本不同 / 文件不存在 → 同步一次，然后写入新版本。
 ///
 /// 同步规则（只在版本变化时发生）：
-///   · `html/` **顶层** → 只补配置域缺失的 `.html` 页面，不覆盖已有页面
-///     （用户可能改过某个页面，覆盖会毁掉他的改动）；
-///   · 其余一切（`svgs/`、`images/`、`html/` 下的子目录如 `three/`）→
-///     包内文件**直接覆盖**。这些是脚本与图片资源，属于产品资产，
-///     随版本整体换代即可，无需逐字节比对。
-///   · 配置域有、包内没有 → 保留（用户自加的东西绝不动）。
+///   · 包内有的文件 → 一律**直接覆盖**到配置域。版本变化即素材换代，
+///     内置页面/图片/脚本都是产品资产，以包内为准；
+///   · 配置域有、包内没有 → **保留**（用户自加的东西绝不动）。
+///
+/// 为什么不做内容比对：版本戳已经决定了「要不要同步」，没必要再逐字节比；
+/// 同一个版本只在升级后同步一次，写盘量本来就很小。
 ///
 /// 任何失败都静默（壁纸是装饰，不能因此让应用起不来）；返回实际写下的文件数。
 pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
@@ -623,11 +623,9 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
         let (Ok(src), Ok(dst)) = (src.canonicalize(), dest) else {
             continue;
         };
-        if !src.is_dir() {
-            continue;
+        if src.is_dir() {
+            n += copy_tree(&src, &dst);
         }
-        // html 顶层只补缺失的 .html；svgs/images 整目录覆盖
-        n += merge_dir(&src, &dst, sub == "html");
     }
 
     // 版本戳最后写：中途失败就不写，下次启动重试（同步幂等，重试无副作用）
@@ -637,16 +635,10 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
     n
 }
 
-/// 把 `src` 合并进 `dst`，返回实际写下的文件数。
+/// 把 `src` 整树复制进 `dst`，同名文件直接覆盖，返回写下的文件数。
 ///
-/// 两种模式，用一个参数表达：
-///   · `html_top = true`（html 档**顶层**）：只处理 `.html`，且已有同名文件就跳过
-///     —— 用户可能改过某个页面，覆盖会毁掉他的改动；散落的脚本也不入库。
-///   · `html_top = false`（其余一切）：文件全部**直接覆盖**。
-///     适用于 `svgs/`、`images/` 以及 html 下的子目录（`three/` 等脚本资源）：
-///     这些是产品资产，随版本整体换代即可，不必逐字节比对。
-///     子目录递归时恒传 false —— `three/` 里的 .js 必须与包内一致，缺一个就白屏。
-fn merge_dir(src: &std::path::Path, dst: &std::path::Path, html_top: bool) -> usize {
+/// 只往 `dst` 里加/改，从不删除 —— 用户在配置域自加的文件因此天然被保留。
+fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> usize {
     let Ok(entries) = std::fs::read_dir(src) else {
         return 0;
     };
@@ -658,22 +650,9 @@ fn merge_dir(src: &std::path::Path, dst: &std::path::Path, html_top: bool) -> us
 
         if p.is_dir() {
             if std::fs::create_dir_all(&out).is_ok() {
-                n += merge_dir(&p, &out, false);
+                n += copy_tree(&p, &out);
             }
-            continue;
-        }
-        if !p.is_file() {
-            continue;
-        }
-        let is_page = p
-            .extension()
-            .and_then(|x| x.to_str())
-            .map(|x| x.eq_ignore_ascii_case("html"))
-            .unwrap_or(false);
-        if html_top && (!is_page || out.exists()) {
-            continue;
-        }
-        if std::fs::copy(&p, &out).is_ok() {
+        } else if p.is_file() && std::fs::copy(&p, &out).is_ok() {
             n += 1;
         }
     }
@@ -1396,17 +1375,17 @@ pub(crate) mod tests {
             std::fs::write(h.join("old.html"), b"<old>").unwrap();
 
             let n = seed_bundled_wallpapers(&b);
-            assert_eq!(n, 1, "只补新增的那一个页面，实际 n={n}");
+            assert_eq!(n, 2, "两个页面都写（覆盖 old + 新增 new），实际 n={n}");
             assert!(h.join("new.html").is_file(), "新页面必须到达老用户");
 
-            // 幂等：再播一次不再动手
+            // 幂等：版本戳已写，再播一次不再动手
             assert_eq!(seed_bundled_wallpapers(&b), 0);
         });
     }
 
-    /// 内置页面被用户改过 → **不覆盖**（html 顶层只补缺失页面）。
+    /// 内置页面在版本变化时以包内为准覆盖（素材换代）。
     #[test]
-    fn changed_builtin_page_is_kept_on_reseed() {
+    fn changed_builtin_page_is_overwritten_on_reseed() {
         with_isolated_config("seed-html-overwrite", |tmp| {
             let b = tmp.join("bundle");
             std::fs::create_dir_all(b.join("html")).unwrap();
@@ -1414,33 +1393,28 @@ pub(crate) mod tests {
 
             let h = builtin_html_dir().unwrap();
             std::fs::create_dir_all(&h).unwrap();
-            std::fs::write(h.join("page.html"), b"<user-tweaked>").unwrap();
+            std::fs::write(h.join("page.html"), b"<v1>").unwrap();
 
             let n = seed_bundled_wallpapers(&b);
-            assert_eq!(n, 0, "已有同名页面不该被写");
-            assert_eq!(
-                std::fs::read(h.join("page.html")).unwrap(),
-                b"<user-tweaked>",
-                "用户改过的页面必须保留"
-            );
+            assert_eq!(n, 1, "同名页面应被覆盖");
+            assert_eq!(std::fs::read(h.join("page.html")).unwrap(), b"<v2>");
         });
     }
 
-    /// 逐个补齐不得把 html 目录里的零散脚本算作「页面」复制：
-    /// 只有 .html 走单文件分支，脚本只经 three/ 子目录整树处理。
+    /// html 整树复制：页面与脚本资源都到位。
     #[test]
-    fn html_seed_ignores_stray_scripts_at_top_level() {
+    fn html_seed_copies_pages_and_scripts() {
         with_isolated_config("seed-html-stray", |tmp| {
             let b = tmp.join("bundle");
             std::fs::create_dir_all(b.join("html")).unwrap();
             std::fs::write(b.join("html/p.html"), b"<p>").unwrap();
-            std::fs::write(b.join("html/stray.js"), b"//s").unwrap();
+            std::fs::write(b.join("html/s.js"), b"//s").unwrap();
 
             let n = seed_bundled_wallpapers(&b);
-            assert_eq!(n, 1, "只复制 .html，顶层散落脚本不参与");
+            assert_eq!(n, 2, "页面与脚本都复制");
             let h = builtin_html_dir().unwrap();
             assert!(h.join("p.html").is_file());
-            assert!(!h.join("stray.js").exists(), "顶层非目录脚本不应被播种");
+            assert!(h.join("s.js").is_file());
         });
     }
 
