@@ -6,7 +6,7 @@
  */
 
 import { api } from "./ipc";
-import { confirmDialog, formatSize, IMAGE_MIME, promptDialog, showImageViewer, showMenu, toast, type MenuItem } from "./ui";
+import { confirmDialog, copyToClipboard, formatSize, IMAGE_MIME, promptDialog, showImageViewer, showMenu, toast, type MenuItem } from "./ui";
 import type { LocalEntry } from "./types";
 
 /** 拖拽数据的自定义 MIME（区分应用内拖拽与 OS 文件拖入） */
@@ -582,7 +582,21 @@ export class Explorer {
           ]
         : [{ label: "当前数据源不支持写操作", disabled: true }];
 
+      // 复制类动作放在菜单最上方：无副作用，单选多选都成立
+      const copyItems: MenuItem[] = [
+        {
+          label: multi ? `复制 ${sel.length} 个文件名` : "复制文件名",
+          action: () => void this.copyEntries(sel, "name"),
+        },
+        {
+          label: multi ? `复制 ${sel.length} 个完整路径` : "复制完整路径",
+          action: () => void this.copyEntries(sel, "path"),
+        },
+        { separator: true, label: "" },
+      ];
+
       showMenu(e.clientX, e.clientY, [
+        ...copyItems,
         // 图片（本地/远端）→ 弹图片查看器：缩放/旋转/平移（仅单选时）
         ...(!multi && !entry.isDir && VIEWABLE_IMG.test(entry.name)
           ? [{ label: `预览 “${entry.name}”`, action: () => this.previewImage(entry) }]
@@ -597,6 +611,22 @@ export class Explorer {
       ]);
     });
     return row;
+  }
+
+  /**
+   * 复制条目的文件名或完整路径到剪贴板。多选时按行拼接，可直接粘进 shell。
+   * 文件名取 entry.name、路径取 entry.path，都不在前端重切（Windows 用 `\`）。
+   */
+  private async copyEntries(entries: FsEntry[], what: "name" | "path"): Promise<void> {
+    if (entries.length === 0) return;
+    const text = entries.map((e) => (what === "name" ? e.name : e.path)).join("\n");
+    try {
+      await copyToClipboard(text);
+      const kind = what === "name" ? "文件名" : "路径";
+      toast(entries.length === 1 ? `已复制${kind}` : `已复制 ${entries.length} 个${kind}`);
+    } catch (e) {
+      toast(`复制失败: ${e instanceof Error ? e.message : String(e)}`, true);
+    }
   }
 
   /**
