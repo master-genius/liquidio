@@ -994,4 +994,25 @@ export function baseName(path: string): string {
   return path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() ?? path;
 }
 
+/**
+ * 把文本写入系统剪贴板，失败时抛错。
+ *
+ * 单一入口，供右键「复制文件名 / 复制路径」共用 —— 回退通道只有与
+ * `pane.copyText` 保持一致，才能保证剪贴板读写同源（均落到 arboard）。
+ * 刻意不做 execCommand 兜底：那要先造 textarea 并改选区，会打断 xterm 选区。
+ */
+export async function copyToClipboard(text: string): Promise<void> {
+  if (!text) throw new Error("没有可复制的内容");
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+    /* 落到插件通道 */
+  }
+  const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
+  await writeText(text);
+}
+
 // 传输进度面板已迁出到 transfers.ts（列表化、含暂停/取消/删除与速度展示）。

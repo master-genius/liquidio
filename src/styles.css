@@ -62,7 +62,12 @@ body {
   font-weight: 300;
   color: var(--term-fg);
   overflow: hidden;
+  /* ⚠ 必须与 -webkit- 前缀成对写：本引擎（WebKitGTK 2.54.3）不支持裸名，
+     实测 CSS.supports("user-select","none") 为 false，整条声明被丢弃 ——
+     全局防误选会静默失效，双击文件名会被引擎默认行为选词。
+     作用域只能是 html/body，不能写 `*`：那会连 input/textarea 一起关掉。 */
   user-select: none;
+  -webkit-user-select: none;
 }
 
 #app {
@@ -2544,7 +2549,10 @@ input[type="checkbox"] {
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
+  /* ⚠ 同样必须带前缀：只写裸名时本引擎丢弃该声明，html/body 的 none 会
+     继承下来，预览文本就选不中了。这是文件预览唯一可复制内容的通路。 */
   user-select: text;
+  -webkit-user-select: text;
 }
 
 .preview-body img {
