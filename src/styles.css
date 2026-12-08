@@ -1051,6 +1051,21 @@ body {
   outline-offset: -3px;
 }
 
+/* 拖拽上传落点：整块 pane 高亮。
+   与下载方向 .dl-drop-target 同一观感（同宽度虚线、同内缩），但类名分开——
+   两个方向的判定互不相同，共用类会让"谁清掉谁"变成竞态。 */
+.pane.upload-drop-ok {
+  outline: 1.7px dashed var(--accent);
+  outline-offset: -3px;
+}
+
+/* 本地终端不接受上传（无 SFTP 能力）：红色虚线明确拒绝，配合提示条说明原因。
+   静默无反应正是「拖过去没效果」的来源，这里必须与接受态在视觉上区分开。 */
+.pane.upload-drop-deny {
+  outline: 1.7px dashed #e06c75;
+  outline-offset: -3px;
+}
+
 /* ---------- 本地文件管理器面板（右侧浮动 45%） ---------- */
 
 #explorer-panel {
@@ -1330,20 +1345,45 @@ body {
   border-top: 1px solid color-mix(in srgb, var(--term-fg) 8%, transparent);
 }
 
-/* ---------- 拖拽上传遮罩 ---------- */
+/* ---------- 拖拽上传提示条 ---------- */
 
+/* 顶部居中的一行提示，**不再是整窗虚线框**：
+   分屏后"释放以上传到当前目录"这句话本身是错的（目录取决于落到哪一格），
+   而且整窗框会与格级 outline 同时出现、两套边框互相打架。
+   落点信息由格级高亮承担，这里只负责说明「会传到哪里」或「为什么不行」。 */
 #drop-overlay {
   position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border: 1.7px dashed var(--accent); /* 与 dl-drop-target 同款细化 */
-  border-radius: var(--radius);
+  /* 落在标题栏（36px）之下：#titlebar 是 z-index:10 的实色层，
+     提示条若停在标题栏高度内会被它盖住，拖拽时连工具栏图标都看不见。 */
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  /* 单行文本不用 flex：text-overflow:ellipsis 在 flex 容器上的行为依赖引擎
+     （WebKit 对 flex item 的收缩处理与 Chrome 不同），改用 block + 居中文本，
+     省略号路径最稳。也不再需要 align/justify-items —— 文本居中由 text-align 完成。 */
+  display: none; /* 默认不显示，由 setDropBanner 置为 block */
+  max-width: 70%;
+  /* 文案在「确认目录…」与「完整路径」之间切换，宽度会跳变、盒子左右抖一下。
+     给个下限让短文案也有稳定宽度；用 ch 而不是 px，随字号自适应。 */
+  min-width: 22ch;
+  padding: 7px 16px;
+  background: color-mix(in srgb, var(--term-bg) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
   z-index: 90;
   pointer-events: none;
-  font-size: 16px;
+  font-size: 13px;
+  color: var(--term-fg);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 拒绝态：本地终端 / 非终端区域 */
+#drop-overlay.deny {
+  border-color: color-mix(in srgb, #e06c75 60%, transparent);
 }
 
 /* ---------- 上下文菜单 ---------- */

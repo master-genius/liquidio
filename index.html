@@ -75,7 +75,8 @@
         <div id="content"></div>
         <aside id="explorer-panel"></aside>
       </main>
-      <div id="drop-overlay" style="display:none"><span>释放以上传到当前目录</span></div>
+      <!-- 拖拽上传提示条：文案由 main.ts 按实际落点合成（目标连接名 + 目录，或拒绝原因） -->
+      <div id="drop-overlay" style="display:none"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

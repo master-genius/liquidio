@@ -1280,15 +1280,112 @@ async function bootstrap() {
   let dropCandidate: { pane: Pane; word: string } | null = null;
   let lastDetect = 0;
   let detectSeq = 0;
+  /** 提示条目录的异步取值序号：使过期落点的 uploadDir 结果作废 */
+  let bannerSeq = 0;
+
+  /**
+   * 原生拖放坐标 → CSS 像素。
+   *
+   * wry 各平台交给前端的坐标单位并不一致（wry 0.58.2 源码）：
+   * · Windows / webview2：`ScreenToClient` 得到**物理像素** → 必须除以 dpr；
+   * · Linux / webkitgtk：`drag_motion` 的 x,y 是 GTK widget 坐标，即 **CSS 像素** → 不可再除；
+   * · macOS / wkwebview：`draggingLocation` 是 **points**（逻辑像素）→ 不可再除。
+   *
+   * 无条件除以 dpr 会让后两者在 HiDPI 下系统性偏向左上，偏差随坐标线性放大 ——
+   * 表现为「越靠右下的分屏越先拖不进去」。故仅在 Windows 上换算。
+   *
+   * 平台判定用 UA：本项目未设置 tauri.conf.json 的 userAgent（wry 仅在显式配置时
+   * 才覆写），故 WebView2 的 UA 必含 "Windows"，WebKitGTK/WKWebView 必不含。
+   * 不引入 @tauri-apps/plugin-os —— 为一个布尔值加一条依赖与 IPC 不值当。
+   */
+  const isWindows = navigator.userAgent.includes("Windows");
+  const toCss = (x: number, y: number): { x: number; y: number } =>
+    isWindows ? { x: x / window.devicePixelRatio, y: y / window.devicePixelRatio } : { x, y };
+
+  const dropOverlay = document.getElementById("drop-overlay")!;
+
+  /** 上传落点高亮（格级）：唯一写入点。与下载方向的 dl-drop-target 分开命名，
+   *  两个方向的判定互不相同，共用类会让「谁清掉谁」变成竞态。 */
+  let uploadHlPane: Pane | null = null;
+  const setUploadHighlight = (pane: Pane | null, deny = false) => {
+    if (uploadHlPane && uploadHlPane !== pane) {
+      uploadHlPane.element.classList.remove("upload-drop-ok", "upload-drop-deny");
+    }
+    uploadHlPane = pane;
+    if (pane) {
+      pane.element.classList.toggle("upload-drop-ok", !deny);
+      pane.element.classList.toggle("upload-drop-deny", deny);
+    }
+  };
+
+  /** 落点提示条：唯一写入点。text 为 null 时隐藏。
+   *  分屏下「释放以上传到当前目录」是错的（目录取决于落到哪一格），
+   *  故文案必须由实际落点合成，不能写死。 */
+  const setDropBanner = (text: string | null, deny = false) => {
+    if (!text) {
+      if (dropOverlay.style.display !== "none") dropOverlay.style.display = "none";
+      return;
+    }
+    // textContent 赋值会整体替换子节点：dragover 每帧都调这里，必须短路避免无谓重排
+    if (dropOverlay.textContent !== text) dropOverlay.textContent = text;
+    dropOverlay.classList.toggle("deny", deny);
+    // 与 styles.css 的 display 取值必须一致（block，非 flex —— 见那里的省略号说明）
+    if (dropOverlay.style.display === "none") dropOverlay.style.display = "block";
+  };
+
+  /** 落点描述：连接名 + 目录，用于提示条文案。
+   *  ⚠ 目录必须与实际上传目标同源（uploadFiles → uploadDir：OSC7 → /proc → home），
+   *  不能只读 pane.cwd —— OSC7 需用户在远端 shell 自行配置，默认多数不上报，
+   *  此时 cwd 为 null 而真实目标是 home，只读 cwd 会显示「当前目录」却传到 home，
+   *  正是「指着 A 传到 B」。异步取目录用 seq 防过期，取不到则退到不写目录名。 */
+  const describeTarget = (pane: Pane, dir: string | null): string => {
+    const name = connMeta.get(pane.connId)?.name ?? "终端";
+    return dir ? `${name} · ${dir}` : name;
+  };
+
+  /** 落点目录 → 提示条：dir 已知（目录词命中）直接用；否则异步问 uploadDir，
+   *  用 seq 保证只有「最后一次落点」的结果会写上提示条。
+   *  ⚠ 必须按 pane 去重：dragover 约每 16ms 一次，而 uploadDir 在 cwd 未上报时会
+   *  发 remoteCwd/remoteHome 网络往返 —— 每帧一次会把链路打满。 */
+  let bannerPane: Pane | null = null;
+  const refreshBanner = (pane: Pane, dir: string | null) => {
+    if (dir) {
+      // 必须 bump seq：此刻可能还有一次「空白处」发起的 uploadDir 在途，
+      // 它迟到的 home/cwd 结果会把这条精确目录覆写掉（实测可复现）。
+      bannerSeq++;
+      bannerPane = null; // 目录已由词命中确定，下次回到空白处需重新取
+      setDropBanner(`释放以上传到 ${describeTarget(pane, dir)}`);
+      return;
+    }
+    if (bannerPane === pane) return; // 同一落点已问过（在途或已出结果），不重复发请求
+    bannerPane = pane;
+    const seq = ++bannerSeq;
+    // 目录未知时不能只显示连接名：用户看不出会传到哪，也分不清「还在确认」与「确定如此」。
+    setDropBanner(`释放以上传到 ${describeTarget(pane, null)}（确认目录…）`);
+    void pane.uploadDir().then((u) => {
+      if (seq !== bannerSeq) return; // 落点已变更 / 已释放
+      if (!u.dir) {
+        // 取不到目录 = 上传必然失败。必须在悬停阶段就说明，而不是等松手后报错。
+        setDropBanner("无法获取远端目录，上传将失败", true);
+        return;
+      }
+      // guessed=true 表示落到 home 兜底，如实标注，避免用户以为传到了 shell 所在目录
+      setDropBanner(`释放以上传到 ${describeTarget(pane, u.guessed ? `${u.dir}（主目录）` : u.dir)}`);
+    });
+  };
 
   const clearDropIndicators = () => {
     // 令一切在途 statPath 结果作废。否则快速拖放时最后一次检测还在网络往返中，
     // performDrop 已同步清空高亮，stat 迟到返回时 seq 仍等于 detectSeq → 把
     // .drop-target-hl 重新点亮，此后不再有 over / OS 拖入也没有 dragend → 只能重启
     detectSeq++;
+    bannerSeq++; // 与 detectSeq 成对：作废在途 uploadDir，否则迟到的结果会把已清空的提示条重新点亮
+    bannerPane = null; // 去重缓存一并清：否则同一格二次拖入会因去重而不再刷新目录
     for (const tab of tabs.tabs) for (const p of tab.layout.panes()) p.clearDropHighlight();
     dropTarget = null;
     dropCandidate = null;
+    setUploadHighlight(null);
+    setDropBanner(null);
   };
 
   /** 坐标 → 落点终端 pane（严格：必须真正命中 #content 内的 .pane）。
@@ -1300,11 +1397,30 @@ async function bootstrap() {
     return (el.dataset.paneId && tabs.findPane(el.dataset.paneId)?.pane) || null;
   };
 
-  /** 返回落点 pane（远程终端才算合法落点），供 dragover 决定是否接受本次拖放 */
-  const updateDropIndicator = (x: number, y: number): Pane | null => {
+  /** 返回落点 pane（远程终端才算合法落点），供 dragover 决定是否接受本次拖放。
+   *  高亮与提示条在此统一驱动 —— 它已是落点判定的唯一真相，另起一套坐标计算必然漂移。
+   *  quiet=true 用于 drop：只更新落点状态，不刷提示条（提示条随即会被清，
+   *  且 uploadFiles 自己会再取一次目录，这里再问纯属多余往返）。 */
+  const updateDropIndicator = (x: number, y: number, quiet = false): Pane | null => {
     const pane = dropPaneAt(x, y);
-    if (!pane || pane.isLocal) {
+    if (!pane) {
       clearDropIndicators();
+      return null;
+    }
+    // 本地终端没有 SFTP 能力，上传语义不成立。以前这里是静默 return，
+    // 用户拖到本地分屏看到的就是「完全没反应」——改为明确的拒绝态 + 原因。
+    if (pane.isLocal) {
+      detectSeq++; // 作废在途 stat：拒绝态的落点不需要目录验证
+      bannerSeq++; // 同理作废在途 uploadDir：否则上一格的目录结果会覆盖掉这条拒绝提示
+      bannerPane = null;
+      // 先清掉**上一个**落点的词级高亮，再改指本地格 —— 否则从远程格拖到本地格时，
+      // 那个目录名的高亮会留在远程格上，而 dropTarget 已被置空、再没有入口清它。
+      dropTarget?.pane.clearDropHighlight();
+      dropTarget = null;
+      dropCandidate = null;
+      pane.clearDropHighlight();
+      setUploadHighlight(pane, true);
+      setDropBanner("本地终端不支持上传", true);
       return null;
     }
     // 候选词同步记录（不受下面 stat 节流影响），高亮等异步验证结果
@@ -1312,6 +1428,9 @@ async function bootstrap() {
     dropCandidate = range ? { pane, word: range.word } : null;
     if (dropTarget?.pane !== pane) dropTarget?.pane.clearDropHighlight();
     dropTarget = { pane, dir: dropTarget?.pane === pane ? dropTarget.dir : null };
+    // 落点已确定是本终端：先给出接受态，目录细节由下面异步验证再细化
+    setUploadHighlight(pane);
+    if (!quiet) refreshBanner(pane, dropTarget.dir);
 
     const path = range ? pane.resolvePath(range.word.replace(/\/$/, "")) : null;
     // 落点已不成立（指针离开词 / 词拼不成路径）：清除要同步，不能等到下面 120ms 节流之后。
@@ -1324,6 +1443,9 @@ async function bootstrap() {
       detectSeq++; // 与清除成对：作废在途 stat，否则它回来会把已离开的落点重新点亮
       pane.clearDropHighlight();
       dropTarget = { pane, dir: null };
+      // 提示条必须同步回落到「本终端当前目录」：上面那次可能正显示同一格的上一个目录，
+      // 而此刻落点已不再是它 —— 不覆写就会重现「屏幕上指着 A、实际传到 B」。
+      if (!quiet) refreshBanner(pane, null);
       return pane; // 落点仍是本终端（空白处 = 当前目录），但不刷新 lastDetect：本次没发请求，不该推迟下一次
     }
 
@@ -1336,9 +1458,14 @@ async function bootstrap() {
       if (meta?.isDir) {
         pane.showDropHighlight(range);
         dropTarget = { pane, dir: path };
+        // 目录验证通过：提示条细化到具体目录（覆盖上面那个兜底版本）。
+        // 走 refreshBanner(pane, path) 而非直写，是为了同时 bump bannerSeq ——
+        // 否则在途的空白处 uploadDir 结果会把这个精确目录覆写掉。
+        if (!quiet) refreshBanner(pane, path);
       } else {
         pane.clearDropHighlight();
         dropTarget = { pane, dir: null };
+        if (!quiet) refreshBanner(pane, null);
       }
     });
     return pane;
@@ -1359,32 +1486,30 @@ async function bootstrap() {
     else finish(t?.dir ?? null);
   };
 
-  // OS 文件拖入（Tauri 原生事件，物理坐标 → 逻辑坐标）。
+  // OS 文件拖入（Tauri 原生事件）。
+  // 坐标单位随平台而异，统一经 toCss 归一为 CSS 像素（见其注释）。
   // 该事件与 DOM 落点无关：落在文件面板上时面板自身的 drop 也在执行，
   // 不做归属判定就会「传到面板目录 + 又传到终端」双份上传。
   void getCurrentWebview().onDragDropEvent((event) => {
-    const overlay = document.getElementById("drop-overlay")!;
     if (event.payload.type === "over") {
-      const { x, y } = event.payload.position;
-      const lx = x / window.devicePixelRatio;
-      const ly = y / window.devicePixelRatio;
-      const hit = dropPaneAt(lx, ly);
-      overlay.style.display = hit && !hit.isLocal ? "flex" : "none";
-      updateDropIndicator(lx, ly);
+      const { x, y } = toCss(event.payload.position.x, event.payload.position.y);
+      updateDropIndicator(x, y);
     } else if (event.payload.type === "drop") {
-      overlay.style.display = "none";
-      const { x, y } = event.payload.position;
-      const lx = x / window.devicePixelRatio;
-      const ly = y / window.devicePixelRatio;
-      const hit = dropPaneAt(lx, ly);
-      if (!hit || hit.isLocal) {
+      const { x, y } = toCss(event.payload.position.x, event.payload.position.y);
+      // 必须先按松手坐标重算落点再看合法性：over 阶段传来的是「上一次悬停」，
+      // 且高速拖放时可能一帧都没到过。落点非法时 updateDropIndicator 会给出
+      // 拒绝提示条（本地终端）或清空（非终端区），不会静默丢弃。
+      const hit = updateDropIndicator(x, y, true);
+      const paths = event.payload.paths;
+      if (!hit) {
+        // 本地终端是「有落点但不支持上传」，与「根本没落在终端上」是两回事：
+        // 前者必须告知原因（提示条会随即被清，用户否则只看到「拖过去没反应」）。
+        if (dropPaneAt(x, y)?.isLocal) toast("本地终端不支持上传", true);
         clearDropIndicators();
         return; // 无合法终端落点：交还给落点自身的处理（文件面板），或不处理
       }
-      updateDropIndicator(lx, ly);
-      performDrop(event.payload.paths);
+      performDrop(paths);
     } else {
-      overlay.style.display = "none";
       clearDropIndicators();
     }
   });
@@ -1400,7 +1525,13 @@ async function bootstrap() {
   content.addEventListener("drop", (e) => {
     const raw = e.dataTransfer?.getData(DND_MIME);
     if (!raw) return;
-    if (!dropPaneAt(e.clientX, e.clientY)) {
+    // 与原生路径同一套：先按松手坐标重算落点，再据此决定是否上传。
+    // 以前这里用裸 dropPaneAt 判定，但它不更新 dropTarget/dropCandidate，
+    // 于是「最后一次 dragover 在 A 格、松手在 B 格」时会把文件传到 A。
+    const hit = updateDropIndicator(e.clientX, e.clientY, true);
+    if (!hit) {
+      // 同原生路径：本地终端属「有落点但不支持上传」，必须说明原因
+      if (dropPaneAt(e.clientX, e.clientY)?.isLocal) toast("本地终端不支持上传", true);
       clearDropIndicators();
       return;
     }
@@ -1411,6 +1542,10 @@ async function bootstrap() {
       clearDropIndicators();
     }
   });
+  // 指针离开内容区时清理。只认 e.target === content 这一种（从格间空隙离开 #content 本身）：
+  // 分屏格之间移动时 target 是某个格，不能据此清；而 WebKitGTK 下 dragleave 的
+  // relatedTarget 可能为空，用它判定会在格间移动时误清、造成高亮闪烁。
+  // 真正离开窗口/面板的收尾由 document 的 dragend 与原生 leave 负责，此处只是补漏。
   content.addEventListener("dragleave", (e) => {
     if (e.target === content) clearDropIndicators();
   });
