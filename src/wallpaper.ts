@@ -1053,10 +1053,27 @@ export function applyDim(dim: number): void {
   document.documentElement.style.setProperty("--wallpaper-dim-amount", String(v));
 }
 
-/** 顶栏不透明度（0=全透、1=实色；默认 0.95，接近实色以与内容区拉开层次） */
+/** 顶栏不透明度（0=全透、1=实色；默认 0.95，接近实色以与内容区拉开层次）
+ *
+ *  ⚠ 本函数同时负责「顶栏模糊的开关」，因为它已经是 --titlebar-alpha 的
+ *  唯一写入点，把阈值判断放在这里，状态与值永远同步，不需要第二个调用点。
+ *
+ *  阈值 0.2（用户裁定）：低于它时摘掉顶栏的 backdrop-filter。
+ *  理由：模糊半径无法随 alpha 插值 —— alpha 拖到 0 时若仍挂着 blur，
+ *  看到的是「糊掉的壁纸」而不是壁纸本身，「全透明」就名存实亡。
+ *  ≥ 0.2 时恢复模糊，观感与之前完全一致（同一块液态玻璃，只是含卷积层）。
+ *
+ *  ⚠ 只摘 backdrop-filter（CSS 里由 :root[data-titlebar-blur="0"] 承担），
+ *  不摘底色、不改任何 --mat-* 令牌 —— 材料的其余部分原样保留。
+ *  CSS 侧的对应选择器与这里的阈值必须同步修改。
+ */
+const TITLEBAR_BLUR_OFF_BELOW = 0.2;
+
 export function applyTitlebarAlpha(alpha: number): void {
   const v = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0.95;
-  document.documentElement.style.setProperty("--titlebar-alpha", String(v));
+  const root = document.documentElement;
+  root.style.setProperty("--titlebar-alpha", String(v));
+  root.dataset.titlebarBlur = v < TITLEBAR_BLUR_OFF_BELOW ? "0" : "1";
 }
 
 /** 终端玻璃的底色不透明度（0~1，0 = 彻底透明、只剩模糊） */

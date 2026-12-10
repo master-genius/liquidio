@@ -361,7 +361,19 @@ export function applyThemeToUI(
   root.style.setProperty("--bg-alpha", String(opacity));
   root.style.setProperty("--bg-rgba", hexToRgba(bg, opacity));
   root.style.setProperty("--chrome-rgba", hexToRgba(bg, chromeAlpha));
-  root.style.setProperty("--titlebar-rgba", hexToRgba(titlebarColor || bg, chromeAlpha));
+  // 顶栏底色：**只下发颜色，不带 alpha**。
+  //
+  // 历史：这里曾下发 --titlebar-rgba（= hexToRgba(titlebarColor || bg, chromeAlpha)），
+  // 但 #titlebar 的 background 后来改成了 color-mix(var(--term-bg), --titlebar-alpha)，
+  // 该令牌从此零消费点 —— 设置里「标题栏颜色跟随主题 / 自定义取色」静默失效了
+  // 整整几个版本（本次实测确认）。根因是「颜色」与「不透明度」被压进同一个
+  // rgba 令牌，任一方的消费者改用别的变量，另一方就跟着死。
+  // 现在拆开：颜色走本令牌，透明度只走 --titlebar-alpha（wallpaper.ts 下发），
+  // 两者在 CSS 里相乘，互不覆写。
+  //
+  // chromeAlpha 与 opacity 的耦合在此一并去掉：顶栏不再从终端不透明度推导，
+  // 它有自己的独立滑杆（settings.rs::default_titlebar_alpha）。
+  root.style.setProperty("--titlebar-base", titlebarColor || bg);
   // 磨砂质感由 settings.ts 独立下发（frosted / frostStrength），此处不参与。
   //
   // 终端主体不做任何背景模糊：它的背后是窗口外桌面，不在本窗口合成上下文内，
