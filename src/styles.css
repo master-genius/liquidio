@@ -16,7 +16,14 @@
   --tab-font-size: 12px;
   /* 文件面板列表字号：由 settings.ts 按「终端字号 - 1」钳制 [11,19] 后写入 */
   --ex-font-size: 13px;
-  --titlebar-rgba: var(--chrome-rgba);
+  /* 顶栏高度：单一来源。玻璃层必须正好从它之下开始（见 #wallpaper-glass），
+     两处若不同值，全透明的顶栏会露出玻璃层的一线染色。 */
+  --titlebar-h: 36px;
+  /* 顶栏底色，**不含 alpha**：实际透明度 = 本值 × --titlebar-alpha。
+     曾经这里叫 --titlebar-rgba，而 #titlebar 后来改用 var(--term-bg) 做底色，
+     该令牌因此零消费点 —— 设置里「标题栏颜色跟随主题 / 自定义取色」静默失效。
+     本次改为下发不含 alpha 的底色，让「颜色」与「不透明度」两个设置各管一事。 */
+  --titlebar-base: var(--term-bg);
   /* 圆角级别（默认中等，applySettings 通过 data-radius 覆盖） */
   --radius: 10px;
   --radius-modal: 14px;
@@ -289,7 +296,14 @@ body {
    用同类型的独立层，采样关系与面板一致，最可靠。 */
 #wallpaper-glass {
   position: absolute;
-  inset: 0;
+  /* 顶边让出顶栏高度：本层从顶栏**之下**开始。
+     ⚠ 曾经是 inset: 0（全窗覆盖），导致「顶栏不透明度拖到 0」时透出来的
+       不是壁纸/页面，而是这一层的 --glass-alpha 染色 + 模糊结果 ——
+       全透明永远透明不到底，顶栏视觉上等于「蒙了一层膜」。
+     本层是 --glass-alpha 的唯一消费者，不能为了顶栏去删它的底色
+     （那会让「终端玻璃不透明度」滑杆整条失效），故改为让位。
+     ⚠ 高度必须与 #titlebar 同源（--titlebar-h），否则会露缝或压边。 */
+  inset: var(--titlebar-h, 36px) 0 0 0;
   /* 三层顺序：壁纸(0) → 压暗(1) → 玻璃(2) → 内容(#content-wrap z-index:3)。
      玻璃必须在压暗之上，它采样的就是「壁纸 + 压暗」合成后的结果。 */
   z-index: 2;
@@ -342,14 +356,42 @@ body {
        那层罩子**不受设置控制**，等于给不透明度设了 42% 的地板：
        用户拖到 5% 实际仍有 ~45% 遮光，表现为「设了 5% 却不怎么透明」。
        已移除。顶栏压暗靠主题基色本身（暗色主题天然暗），不靠额外罩子；
-       若将来还要压暗，必须让它随 --titlebar-alpha 一起缩放，不得设地板。 */
-  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.95) * 100%), transparent);
+       若将来还要压暗，必须让它随 --titlebar-alpha 一起缩放，不得设地板。
+     底色取 --titlebar-base（不含 alpha），由 themes.ts 按
+     「标题栏颜色跟随主题 / 自定义取色」下发 —— 两者相乘，
+     让「颜色」与「不透明度」各管一事，互不覆写。 */
+  background: color-mix(
+    in srgb,
+    var(--titlebar-base, var(--term-bg)) calc(var(--titlebar-alpha, 0.95) * 100%),
+    transparent
+  );
   backdrop-filter: var(--mat-backdrop);
   -webkit-backdrop-filter: var(--mat-backdrop);
   border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-  height: 36px;
+  height: var(--titlebar-h, 36px);
   position: relative;
   z-index: 10;
+}
+
+/* HTML 壁纸档：顶栏**彻底不做模糊**。
+   理由：HTML 页面自身是完整渲染上下文，且 #wallpaper-glass 在该档已由 CSS
+   摘掉 backdrop-filter（见上），顶栏若仍卷积一次，等于对「用户明确想看清楚的
+   页面」再加一层糊 —— 与「全透明就要真的透明看到页面」直接冲突。
+   ⚠ 只摘模糊，不摘底色：--titlebar-alpha 在这个档照常可用。 */
+#app[data-wallpaper="html"] #titlebar {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 顶栏不透明度低于阈值时摘掉模糊（阈值写在 wallpaper.ts::applyTitlebarAlpha，
+   两处必须同步）。
+   为什么必须摘：模糊半径无法随 alpha 插值 —— alpha 拖到 0 时若仍挂着
+   blur，看到的是「糊掉的壁纸」而不是壁纸本身，「全透明」名存实亡。
+   ⚠ 只摘 backdrop-filter，**不摘底色与其它材质令牌**：观感仍是同一块液态
+     玻璃，只是没了那层卷积；切回 ≥ 阈值时自动恢复，不需要重建任何层。 */
+:root[data-titlebar-blur="0"] #titlebar {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 #drag-space {
@@ -414,7 +456,7 @@ body {
   gap: 6px;
   padding: 6px 10px;
   /* 标签栏也是导航层：与顶栏同材质的玻璃，但略实一点以便承托卡片 */
-  background: color-mix(in srgb, var(--term-bg) calc(var(--titlebar-alpha, 0.95) * 100% + 6%), transparent);
+  background: color-mix(in srgb, var(--titlebar-base) calc(var(--titlebar-alpha, 0.95) * 100% + 6%), transparent);
   backdrop-filter: blur(24px) saturate(1.7);
   -webkit-backdrop-filter: blur(24px) saturate(1.7);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -1353,7 +1395,7 @@ body {
    落点信息由格级高亮承担，这里只负责说明「会传到哪里」或「为什么不行」。 */
 #drop-overlay {
   position: fixed;
-  /* 落在标题栏（36px）之下：#titlebar 是 z-index:10 的实色层，
+  /* 落在标题栏（--titlebar-h）之下：#titlebar 是 z-index:10 的层，
      提示条若停在标题栏高度内会被它盖住，拖拽时连工具栏图标都看不见。 */
   top: 44px;
   left: 50%;
