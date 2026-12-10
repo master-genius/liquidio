@@ -228,7 +228,17 @@
         const MIN_FRAME_MS = 12;
         let lastPaint = -1e9;
 
+        /* 宿主窗口隐藏/失焦时暂停渲染：常驻 rAF 不暂停会在后台持续吃 GPU。 */
+        let wpPaused = false;
+        window.addEventListener('message', (e) => {
+            const d = e.data;
+            if (!d || (d.type !== 'pause' && d.type !== 'resume')) return;
+            if (d.type === 'pause') { wpPaused = true; }
+            else if (wpPaused) { wpPaused = false; lastPaint = -1e9; requestAnimationFrame(animate); }
+        });
+
         function animate(now) {
+            if (wpPaused) return;                        // 暂停：连调度一起停
             requestAnimationFrame(animate);              // 唯一调度点
             if (now - lastPaint < MIN_FRAME_MS) return;  // 未到间隔：只排帧，不重绘
             lastPaint = now;

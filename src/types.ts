@@ -8,7 +8,7 @@
  *    · 释放 data URL 缓存（单张解码后 46~129MB）
  *    · 移除玻璃层的 backdrop-filter 全屏卷积
  *    · 清除 #app[data-wallpaper]，让「背景不透明度 + 磨砂」重新接管终端底色 */
-export type WallpaperSource = "off" | "builtinSvg" | "builtinImage" | "builtinHtml" | "directory" | "combo";
+export type WallpaperSource = "off" | "builtinImage" | "builtinHtml" | "directory" | "combo";
 
 export interface Profile {
   id: string;
@@ -112,12 +112,11 @@ export interface Settings {
   /** 壁纸轮播目录列表（最多 5 个，空 = 关闭壁纸）。
    *  每个目录：本层有图只用本层，无图才扫一层子目录；汇总上限 300 张、按目录均分配额 */
   wallpaperDirs: string[];
-  /** 壁纸来源：内置 SVG / 内置图片 / 自选目录 / 组合（默认内置 SVG） */
+  /** 壁纸来源：内置图片 / 内置 HTML / 自选目录 / 组合（默认内置图片）。
+   *  内置 SVG 档已于 1.1.4 退役，旧配置里的 "builtinSvg" 由后端收敛为内置图片 */
   wallpaperSource: WallpaperSource;
   /** 内置 HTML 档选中的页面文件名（空 = 取首个）。本档不轮播，故需显式选择 */
   wallpaperHtml: string;
-  /** 组合模式：是否纳入内置 SVG（仅 wallpaperSource = "combo" 时生效） */
-  wallpaperComboSvg: boolean;
   /** 组合模式：是否纳入内置图片（仅 wallpaperSource = "combo" 时生效） */
   wallpaperComboImage: boolean;
   /** 壁纸轮播间隔（秒，5–7200，即最长 2 小时） */

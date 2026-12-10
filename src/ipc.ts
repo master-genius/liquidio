@@ -30,12 +30,9 @@ export interface FsRemoveReport {
 
 /** 内置壁纸素材概览（与后端 wallpaper_builtin_info 对应） */
 export interface BuiltinMediaInfo {
-  /** 内置 SVG 目录（配置域绝对路径） */
-  svgDir: string;
   /** 内置图片目录（配置域绝对路径） */
   imageDir: string;
-  /** 两个目录里各自可用的素材张数 */
-  svgCount: number;
+  /** 目录里可用的素材张数 */
   imageCount: number;
 }
 
@@ -112,11 +109,11 @@ export const api = {
   reloadFonts: () => invoke<string[]>("reload_fonts"),
   localList: (dir: string) => invoke<LocalEntry[]>("local_list", { dir }),
   /** 壁纸轮播：按来源收集素材（已全局排序、去重、上限 300）。
-   *  source: builtinSvg | builtinImage | directory | combo
-   *  combo 模式下 combo_svg / combo_image 决定是否纳入两个内置档。
+   *  source: builtinImage | directory | combo
+   *  combo 模式下 combo_image 决定是否纳入内置图片档。
    *  目录规则：每目录本层有图只用本层，无图才扫一层子目录。目录无效时返回空数组而非报错 */
-  wallpaperList: (source: WallpaperSource, comboSvg: boolean, comboImage: boolean, dirs: string[]) =>
-    invoke<string[]>("wallpaper_list", { source, comboSvg, comboImage, dirs }),
+  wallpaperList: (source: WallpaperSource, comboImage: boolean, dirs: string[]) =>
+    invoke<string[]>("wallpaper_list", { source, comboImage, dirs }),
   /** 内置素材概览（目录路径 + 张数），供设置面板显示与排查空目录 */
   wallpaperBuiltinInfo: () => invoke<BuiltinMediaInfo>("wallpaper_builtin_info"),
   localHome: () => invoke<string>("local_home"),
