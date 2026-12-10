@@ -742,18 +742,17 @@ export function showSettingsDialog() {
   q<HTMLElement>(".max-image-mb-val").textContent = `${s.maxImageMb ?? 128} MB`;
 
   // ---------- 壁纸 ----------
-  // 来源：四选一互斥。组合模式才显示「内置 SVG / 内置图片」复选框与目录列表。
+  // 来源：四选一互斥。组合模式才显示「内置图片」复选框与目录列表。
   // 目录列表最多 5 行，每行「路径 + 选择… + 移除」；
   // 始终至少渲染 1 行（空行 = 该档没有目录），否则用户清空后没有入口再填。
   const WP_MAX_DIRS = 5;
   // 白名单必须含 "off"：这里原先是四档显式列举，漏掉新档位会让用户选了
-  // 「关闭」后重开设置面板又显示成「内置 SVG」，看着像设置没保存。
+  // 「关闭」后重开设置面板又显示成「内置图片」，看着像设置没保存。
   let wpSource: WallpaperSource =
     s.wallpaperSource === "off" ||
     s.wallpaperSource === "builtinHtml" ||
     s.wallpaperSource === "builtinImage" || s.wallpaperSource === "directory" ||
     s.wallpaperSource === "combo" ? s.wallpaperSource : "builtinImage";
-  let wpComboSvg = s.wallpaperComboSvg ?? true;
   let wpComboImage = s.wallpaperComboImage ?? true;
   const wpDirsBox = q<HTMLElement>(".wp-dirs");
   const wpAddBtn = q<HTMLButtonElement>(".wp-add");
@@ -887,12 +886,8 @@ export function showSettingsDialog() {
     },
     { v: "builtinImage", label: "内置图片", hint: "只用应用自带的位图壁纸" },
     { v: "directory", label: "选择目录", hint: "只用你指定的目录里的图片" },
-    { v: "combo", label: "组合", hint: "内置图片 / 目录 / 内置 SVG 任意搭配，一起轮播" },
+    { v: "combo", label: "组合", hint: "内置图片与目录任意搭配，一起轮播" },
     { v: "builtinHtml", label: "内置 HTML", hint: "应用自带的动态网页背景（WebGL / 着色器，取首个页面，不轮播）" },
-    // SVG 排最后（用户裁定）：含 SMIL 动画的矢量壁纸每帧整图重栅格化，
-    // 代价随 path 数放大（P39 实测 lit-mountain p95 119ms vs 位图 23ms），
-    // 不作为优先推荐项。
-    { v: "builtinSvg", label: "内置 SVG", hint: "只用应用自带的矢量壁纸（含动画；画面复杂时渲染开销较高）" },
   ];
 
   // 内置素材读数：张数为 0 时给出明确提示，否则用户只会看到「壁纸没了」
@@ -903,12 +898,10 @@ export function showSettingsDialog() {
     .then((info) => {
       // 异步回来时弹窗可能已关：此时 DOM 已脱离文档，再改它没有意义
       if (wpDialogClosed) return;
-      const empty: string[] = [];
-      if (info.svgCount === 0) empty.push("SVG");
-      if (info.imageCount === 0) empty.push("图片");
-      builtinHint = empty.length
-        ? `（内置 ${empty.join("与")} 目录为空，请把素材放进 ${info.svgDir} / ${info.imageDir}）`
-        : `（内置 SVG ${info.svgCount} 张、内置图片 ${info.imageCount} 张）`;
+      builtinHint =
+        info.imageCount === 0
+          ? `（内置图片目录为空，请把素材放进 ${info.imageDir}）`
+          : `（内置图片 ${info.imageCount} 张）`;
       syncWpSourceUI();
     })
     .catch(() => {});
@@ -916,7 +909,6 @@ export function showSettingsDialog() {
   const renderWpCombo = () => {
     wpComboBox.textContent = "";
     const opts: Array<{ label: string; checked: boolean; on: (v: boolean) => void; key: string }> = [
-      { label: "内置 SVG", checked: wpComboSvg, on: (v) => (wpComboSvg = v), key: "svg" },
       { label: "内置图片", checked: wpComboImage, on: (v) => (wpComboImage = v), key: "image" },
     ];
     for (const { label, checked, on, key } of opts) {
@@ -963,7 +955,7 @@ export function showSettingsDialog() {
 
   /**
    * 按来源切换下方控件的显隐。规则（用户裁定）：
-   *   内置 SVG / 内置图片 —— 都不需要额外控件，只显示间隔
+   *   内置图片 —— 不需要额外控件，只显示间隔
    *   选择目录            —— 显示目录列表
    *   组合                —— 显示内置两个复选框 + 目录列表
    * 轮播间隔在**任何**来源下都显示（它是共用项，不该随来源忽隐忽现）。
@@ -1034,7 +1026,7 @@ export function showSettingsDialog() {
   // 取数据与渲染分离后，renderWpHtml 就是纯同步函数 —— 可以任意多次调用，
   // 结果恒等于当前状态，不存在重复插入。
   void api
-    .wallpaperList("builtinHtml", true, true, [])
+    .wallpaperList("builtinHtml", true, [])
     .then((files) => {
       if (wpDialogClosed) return;
       // baseName 同时认 `/` 与 `\`：Windows 下后端给的是 `C:\...\tao-flow.html`，
@@ -1492,7 +1484,6 @@ export function showSettingsDialog() {
       wallpaperDirs: readWpDirs(),
       wallpaperSource: wpSource,
       wallpaperHtml: wpHtml,
-      wallpaperComboSvg: wpComboSvg,
       wallpaperComboImage: wpComboImage,
       // 轮播间隔：5 秒 ~ 2 小时（7200 秒）。上限按需求放到 2 小时，
 // 长时间停留在一张图上时轮播几乎无感，但用户可以这么做。

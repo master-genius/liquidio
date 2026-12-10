@@ -272,7 +272,18 @@
         const MIN_FRAME_MS = 12;
         let lastPaint = -1e9;
 
+        /* 宿主窗口隐藏/失焦时暂停渲染：本页常驻 rAF，不暂停会在后台持续吃 GPU。
+           注意 elapsingTime 用 THREE.Clock（绝对时间），恢复后不会跳变。 */
+        let wpPaused = false;
+        window.addEventListener('message', (e) => {
+            const d = e.data;
+            if (!d || (d.type !== 'pause' && d.type !== 'resume')) return;
+            if (d.type === 'pause') { wpPaused = true; }
+            else if (wpPaused) { wpPaused = false; lastPaint = -1e9; window.requestAnimationFrame(tick); }
+        });
+
         const tick = (now) => {
+            if (wpPaused) return;                        // 暂停：连调度一起停
             window.requestAnimationFrame(tick);          // 唯一调度点
             if (now - lastPaint < MIN_FRAME_MS) return;  // 未到间隔：只排帧，不重绘
             lastPaint = now;

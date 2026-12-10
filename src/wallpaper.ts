@@ -51,12 +51,168 @@ let htmlLoadToken = 0;
 /** HTML 页面加载上界：超过即判失败并回退（协议错误未必触发 error 事件） */
 const HTML_LOAD_TIMEOUT_MS = 8000;
 
+/**
+ * 页面 → 宿主的握手消息。
+ *
+ * 为什么不能再用 `iframe.onload` 当点亮判据：
+ *   onload 只代表文档与子资源加载完毕，不代表**首帧已画出来**。
+ *   三维页要在 onload 之后才编译着色器、建几何、上传纹理，这个窗口里
+ *   iframe 是空白的。若此时就切到可见，用户看到的是「背景闪一下纯色」。
+ *
+ * 为什么还要 hello（而不是直接等 ready）：
+ *   已有的 4 个 HTML 页没有握手代码。若对它们也一律等 ready 超时，
+ *   用户会先盯着 8 秒空白背景 —— 这是**回归**，比原来的「闪一下」更糟。
+ *   故设计成**页面主动声明**：支持握手的页面在脚本起始处先发 hello，
+ *   宿主据此才转为等 ready；没发的（老页面）完全保持原 onload 行为。
+ */
+interface WallpaperMsg {
+  type: "hello" | "ready" | "fail" | "pong";
+  reason?: string;
+}
+
+/** 页面首帧就绪的最长等待。超过即按失败处理（与 HTML_LOAD_TIMEOUT_MS 同量级） */
+const HTML_READY_TIMEOUT_MS = 8000;
+
+/**
+ * onload 已过、等页面 ready 的槽位上下文。
+ *
+ * 为什么要单独存：onload 回调里拿不到「稍后 ready 时该调用谁」——
+ * 那两个回调是 showHtml 的入参，作用域随回调结束就没了。
+ * 挂在槽上下标上，receiveMessage 收到 ready 时按 source 反查即可。
+ */
+interface PendingReady {
+  token: number;
+  onLoaded: (slot: number) => void;
+  onFail: () => void;
+}
+const pendingReady = new Map<number, PendingReady>();
+/**
+ * 握手状态按「槽」记录，且**独立于 onload**。
+ *
+ * 为什么不能挂在 pendingReady 上：页面脚本在 load 事件之前就执行，
+ * 所以 `hello` 与 `ready` 都可能**早于 onload** 到达。若以 pendingReady
+ * 作闸门，这些消息会被整条丢弃，随后 onload 又去等一个永不再来的 ready
+ * ——表现为白等 8 秒才放行。故用两个独立集合记录已收到的信号。
+ */
+const handshakeSlots = new Set<number>(); // 收到过 hello：该页支持握手
+const readySlots = new Set<number>();      // 收到过 ready（可能早于 onload）
+/** 等 ready 的超时句柄（与加载超时分开：前者量网络，后者量首帧） */
+let readyTimer: number | null = null;
+
+/** 清掉某槽的全部握手状态（销毁/复用时必须调用，否则会串到下一个页面） */
+function clearHandshake(slot: number): void {
+  handshakeSlots.delete(slot);
+  readySlots.delete(slot);
+  pendingReady.delete(slot);
+}
+
+/** 任何一条路径决定「加载成功」时都从这里走，保证清理一致且幂等 */
+function settleHtmlLoad(
+  slot: number,
+  onLoaded: (slot: number) => void,
+  _onFail: () => void,
+  viaTimeout: boolean
+): void {
+  if (readyTimer !== null) {
+    window.clearTimeout(readyTimer);
+    readyTimer = null;
+  }
+  // 幂等闸门：pendingReady 里没有这个槽，说明已经裁决过了（ready 与超时
+  // 可能接连触发）。重复调用会把同一个槽「点亮两次」，而第二次会去销毁
+  // 另一个槽 —— 表现为可见画面莫名消失。
+  if (!pendingReady.delete(slot)) return;
+  if (viaTimeout) {
+    // 超时放行：页面没实现握手，但仍可能已经画好了（老页面）。
+    // 宁可显示出来，也不要停在空白。
+    htmlLoadToken++; // 作废后续迟到的 ready
+  }
+  if (htmlTimer !== null) {
+    window.clearTimeout(htmlTimer);
+    htmlTimer = null;
+  }
+  onLoaded(slot);
+}
+
+/**
+ * 接收页面消息（hello / ready / fail）。
+ *
+ * 时序要点：这三条都可能**早于 iframe.onload** 到达（页面脚本先于 load 执行）。
+ * 所以本函数不依赖 pendingReady 存在，只把「到了什么」记进集合；
+ * onload 时才据此决定「立即放行」还是「继续等 ready」。
+ *
+ * 安全边界：只处理来自**当前槽位 contentWindow** 的消息。壁纸页与宿主
+ * 不同源（wallpaper://），不能用 origin 白名单精确匹配，因此改按
+ * 「消息来自哪个 iframe」判定 —— 这比 origin 更严，因为只有我们自己
+ * 创建的那两个 iframe 才可能命中。
+ */
+function onWallpaperMessage(e: MessageEvent): void {
+  const data = e.data as WallpaperMsg | undefined;
+  if (!data || typeof data !== "object" || typeof data.type !== "string") return;
+
+  // 反查消息来自哪个槽
+  let slot = -1;
+  for (let i = 0; i < htmlSlots.length; i++) {
+    const f = htmlSlots[i];
+    if (f && f.contentWindow === e.source) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) return;
+
+  if (data.type === "hello") {
+    handshakeSlots.add(slot);
+    return;
+  }
+
+  if (data.type === "ready") {
+    readySlots.add(slot);
+    const pend = pendingReady.get(slot);
+    // pendingReady 还没建立 ⇒ onload 尚未触发 ⇒ 什么都不用做，
+    // onload 回头会看到 readySlots 里已有本槽，直接放行。
+    if (!pend || pend.token !== htmlLoadToken) return;
+    settleHtmlLoad(slot, pend.onLoaded, pend.onFail, false);
+    // 点亮后立刻同步一次当前的暂停态：页面在加载期间无从得知窗口已失焦
+    postToActive({ type: pagePaused ? "pause" : "resume" });
+    return;
+  }
+
+  if (data.type === "fail") {
+    // 失败原因要打到控制台：否则「背景是空的」无从排查
+    console.warn("[wallpaper] 页面报告失败", data.reason ?? "(无原因)");
+    const pend = pendingReady.get(slot);
+    if (!pend || pend.token !== htmlLoadToken) return;
+    if (readyTimer !== null) {
+      window.clearTimeout(readyTimer);
+      readyTimer = null;
+    }
+    clearHandshake(slot);
+    failHtmlLoad(slot, pend.onFail);
+  }
+}
+
+let messageBound = false;
+function bindMessages(): void {
+  if (messageBound) return;
+  messageBound = true;
+  window.addEventListener("message", onWallpaperMessage);
+}
+
 /** 作废当前在飞的 HTML 加载（不改变 DOM，只让旧回调失效） */
 function cancelHtmlLoad(): void {
   if (htmlTimer !== null) {
     window.clearTimeout(htmlTimer);
     htmlTimer = null;
   }
+  // ready 计时器必须一并作废：它属于「上一轮那次加载」，
+  // 留着会在新一轮里提前放行，把还没画好的槽点亮（表现为闪一下纯色）。
+  if (readyTimer !== null) {
+    window.clearTimeout(readyTimer);
+    readyTimer = null;
+  }
+  pendingReady.clear();
+  handshakeSlots.clear();
+  readySlots.clear();
   htmlLoadToken++;
 }
 
@@ -491,17 +647,36 @@ function showHtml(
 
   frame.onload = () => {
     if (token !== htmlLoadToken) return; // 已被新一轮加载取代
+    frame.onload = null;
+    frame.onerror = null;
     if (htmlTimer !== null) {
       window.clearTimeout(htmlTimer);
       htmlTimer = null;
     }
-    frame.onload = null;
-    frame.onerror = null;
-    // 只把「候选槽」交出去，**不在这里切换可见性**。
-    // 裁决权在 onLoaded：它还要过 gen 这一关（配置可能已变）。
-    // 若在此处就点亮并销毁旧槽，遇到 gen 失效时会出现「新画面已上屏、
-    // 旧画面已销毁，但状态仍是未启用」的半截状态。
-    onLoaded(slot);
+    /* 两种情形，判定依据是「页面有没有声明握手」：
+       · 没发 hello（现有 4 个页面）→ 立即放行，行为与改动前完全一致。
+         对它们等 ready 会白等 8 秒空白，那是回归，不是改进。
+       · 发了 hello（新的三维页）→ 等 ready。若 ready 已提前到达
+         （页面脚本先于 load 执行，很常见），这里立刻放行，不必等。 */
+    if (!handshakeSlots.has(slot)) {
+      clearHandshake(slot);
+      onLoaded(slot);
+      return;
+    }
+    // 登记待裁决上下文。此后 ready / 超时都从 settleHtmlLoad 走，
+    // 由它用 pendingReady.delete 做幂等闸门（两次放行会毁掉另一个槽）
+    pendingReady.set(slot, { token, onLoaded, onFail });
+    if (readySlots.has(slot)) {
+      settleHtmlLoad(slot, onLoaded, onFail, false);
+      postToActive({ type: pagePaused ? "pause" : "resume" });
+      return;
+    }
+    // 超时兜底：页面声明了握手却发不出 ready（脚本异常），也必须能收敛
+    readyTimer = window.setTimeout(() => {
+      if (token !== htmlLoadToken) return;
+      console.warn("[wallpaper] 页面未发 ready，按超时放行", url);
+      settleHtmlLoad(slot, onLoaded, onFail, true);
+    }, HTML_READY_TIMEOUT_MS);
   };
   frame.onerror = () => {
     if (token !== htmlLoadToken) return;
@@ -530,6 +705,7 @@ function destroySlot(index: number): void {
   const frame = htmlSlots[index];
   if (!frame) {
     htmlSlots[index] = null;
+    clearHandshake(index);
     return;
   }
   frame.onload = null;
@@ -539,6 +715,9 @@ function destroySlot(index: number): void {
   frame.removeAttribute("src");
   frame.remove();
   htmlSlots[index] = null;
+  // 握手状态必须随槽一起清：否则同一个下标复用给新页面时，
+  // readySlots 里残留的旧记录会让新页面「未就绪就被放行」。
+  clearHandshake(index);
   if (htmlSlotActive === index) htmlSlotActive = -1;
 }
 
@@ -567,6 +746,13 @@ function failHtmlLoad(slot: number, onFail: () => void): void {
 function teardownHtml(): void {
   // 在飞加载必须一并作废：否则它的超时回调会在切走几秒后突然触发回退，
   // 把用户已经切好的其它档顶掉。
+  if (readyTimer !== null) {
+    window.clearTimeout(readyTimer);
+    readyTimer = null;
+  }
+  pendingReady.clear();
+  handshakeSlots.clear();
+  readySlots.clear();
   destroyAllSlots();
 }
 
@@ -609,7 +795,6 @@ function teardown(): void {
  *  回退路径（fallbackToBuiltinImage）也要把整份配置传下去。 */
 export interface ApplyOpts {
   source: WallpaperSource;
-  comboSvg: boolean;
   comboImage: boolean;
   dirs: string[];
   interval: number;
@@ -648,7 +833,7 @@ export async function applyWallpaper(opts: ApplyOpts): Promise<void> {
   //   · 漏掉 source / 组合开关则切换来源后画面纹丝不动（踩过的同类坑）。
   // 用 \u0000 分隔（路径里不可能出现），避免 "a|b" 与 "a" + "|b" 撞签名。
   const signature =
-    `${source}\u0000${opts.comboSvg ? 1 : 0}\u0000${opts.comboImage ? 1 : 0}` +
+    `${source}\u0000${opts.comboImage ? 1 : 0}` +
     `\u0000${dirs.join("\u0000")}\u0000${opts.interval}\u0000${opts.html ?? ""}`;
   if (signature === activeSignature) return;
   activeSignature = signature;
@@ -681,12 +866,11 @@ export async function applyWallpaper(opts: ApplyOpts): Promise<void> {
   if (source === "off") return;
 
   // 关闭条件按来源分：内置档永远有素材可试；目录/组合档若一个目录都没有，
-  // 且组合里没勾内置档，则确实无内容可放。
+  // 且组合里没勾内置图片，则确实无内容可放。
   const hasBuiltin =
-    source === "builtinSvg" ||
     source === "builtinImage" ||
     source === "builtinHtml" ||
-    (source === "combo" && (opts.comboSvg || opts.comboImage));
+    (source === "combo" && opts.comboImage);
   if (!hasBuiltin && dirs.length === 0) {
     document.title = "LiquidIO [wp:off]";
     // 同档路径没走 teardown()：旧 HTML 画面此时必须显式销毁，
@@ -697,7 +881,7 @@ export async function applyWallpaper(opts: ApplyOpts): Promise<void> {
 
   let files: string[] = [];
   try {
-    files = await api.wallpaperList(source, opts.comboSvg, opts.comboImage, dirs);
+    files = await api.wallpaperList(source, opts.comboImage, dirs);
   } catch (e) {
     files = [];
     document.title = "LiquidIO [wp:listErr]";
@@ -777,6 +961,12 @@ async function mountImageWallpaper(
  */
 function mountHtmlWallpaper(files: string[], opts: ApplyOpts, gen: number): void {
   ensureDom();
+  // 三条通道在此绑定（幂等）：ready 握手、指针转发、可见性暂停。
+  // 绑在挂载处而非模块顶层，是为了让「从未启用 HTML 档」的进程
+  // 完全不注册这些监听 —— 图片档不需要它们。
+  bindMessages();
+  bindPointer();
+  bindVisibility();
   // ⚠ 此处**不**设 data-wallpaper="html"：要等 iframe 真正 load 成功。
   // 也不写 paths：HTML 档不参与轮播（页面是完整渲染上下文，重建代价高），
   // 写进去会让 resumeWallpaper 对 .html 路径起一个无意义的轮播表。
@@ -835,7 +1025,7 @@ async function fallbackToBuiltinImage(opts: ApplyOpts): Promise<void> {
   const gen = generation;
   let files: string[] = [];
   try {
-    files = await api.wallpaperList("builtinImage", true, true, []);
+    files = await api.wallpaperList("builtinImage", true, []);
   } catch (e) {
     console.warn("[wallpaper] 回退时列内置图片失败", e);
   }
@@ -881,12 +1071,115 @@ export function applyGlassBlur(px: number): void {
   document.documentElement.style.setProperty("--glass-blur", `${v}px`);
 }
 
+/**
+ * 向**可见槽**发一条消息。没有可见槽时静默丢弃。
+ *
+ * 为什么只发给可见槽：加载中/隐藏的槽还没上屏，给它发暂停指令没意义；
+ * 而给它发指针坐标更糟 —— 那个页面一旦被点亮，视差会从一个错误的
+ * 起点突然跳过去。
+ */
+function postToActive(msg: unknown): void {
+  if (htmlSlotActive < 0) return;
+  const frame = htmlSlots[htmlSlotActive];
+  if (!frame || !frame.contentWindow) return;
+  // targetOrigin 用 "*"：壁纸页经 wallpaper:// 加载，与宿主不同源。
+  // 内容是纯坐标/指令，不含任何秘密；页面侧只接受来自 parent 的消息。
+  try {
+    frame.contentWindow.postMessage(msg, "*");
+  } catch {
+    /* 跨源被拒或槽已销毁：属正常时序，不报错 */
+  }
+}
+
+/**
+ * 指针转发：宿主统一收了再转给页面。
+ *
+ * 为什么必须由宿主转发，而不是让页面自己监听：
+ *   `.wallpaper-html-frame` 有 `pointer-events: none`（styles.css）——
+ *   这条是**刻意**的，终端要能正常选中文字、点击。代价是 iframe 内
+ *   收不到任何鼠标事件，`tao-flow2.html` 里的涟漪/滚轮/快捷键因此
+ *   全是死代码（本轮核查确认）。
+ *   改为宿主在 window 上监听、归一化后转发，既保住终端的可交互性，
+ *   又让页面拿到视差所需的坐标。
+ *
+ * 节流到 ~30Hz：视差只做指数平滑，没必要每个 mousemove 都投递 ——
+ * 高频 postMessage 会与渲染抢主线程。
+ */
+const POINTER_THROTTLE_MS = 33;
+let lastPointerAt = 0;
+let pointerBound = false;
+
+function onPointerMove(e: PointerEvent | MouseEvent): void {
+  if (htmlSlotActive < 0) return;
+  const now = performance.now();
+  if (now - lastPointerAt < POINTER_THROTTLE_MS) return;
+  lastPointerAt = now;
+  const w = window.innerWidth || 1;
+  const h = window.innerHeight || 1;
+  // 归一化到 [0,1]：页面不该知道窗口像素尺寸（它有自己的 canvas 尺寸）
+  postToActive({ type: "pointer", x: e.clientX / w, y: e.clientY / h });
+}
+
+function bindPointer(): void {
+  if (pointerBound) return;
+  pointerBound = true;
+  window.addEventListener("pointermove", onPointerMove, { passive: true });
+}
+
+/**
+ * 页面可见性 → 暂停/恢复。
+ *
+ * 为什么需要这一条：`pauseWallpaper`/`resumeWallpaper` 此前在 src/ 内
+ * **零调用点**（本轮 grep 确认），而且即便调用了也只停轮播表 ——
+ * 管不到 iframe 里的 requestAnimationFrame。三维壁纸常驻渲染，
+ * 窗口最小化/失焦时 GPU 会一直满载。
+ *
+ * 判据用 `document.visibilityState` + window blur 两者取或：
+ *   在 Tauri 下最小化时 visibilityState 未必翻转（各平台实现不一致），
+ *   blur 能补上；而某些窗口管理器只翻转 visibility 不触发 blur。
+ */
+let pagePaused = false;
+
+function onVisibilityChange(): void {
+  const hidden = document.visibilityState === "hidden";
+  if (hidden && !pagePaused) {
+    pagePaused = true;
+    postToActive({ type: "pause" });
+  } else if (!hidden && pagePaused) {
+    pagePaused = false;
+    postToActive({ type: "resume" });
+  }
+}
+
+function onWindowBlur(): void {
+  if (pagePaused) return;
+  pagePaused = true;
+  postToActive({ type: "pause" });
+}
+
+function onWindowFocus(): void {
+  if (!pagePaused) return;
+  pagePaused = false;
+  postToActive({ type: "resume" });
+}
+
+let visibilityBound = false;
+function bindVisibility(): void {
+  if (visibilityBound) return;
+  visibilityBound = true;
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("blur", onWindowBlur);
+  window.addEventListener("focus", onWindowFocus);
+}
+
 /** 窗口隐藏时停表省电 */
 export function pauseWallpaper(): void {
   stopTimer();
+  postToActive({ type: "pause" });
 }
 
 /** 窗口重新可见时恢复 */
 export function resumeWallpaper(intervalSec: number): void {
   if (timer === null) startTimer(intervalSec);
+  postToActive({ type: "resume" });
 }

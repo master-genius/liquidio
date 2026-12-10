@@ -88,7 +88,6 @@ function applySettings() {
   // 放在 listeners 之后 —— 它内部是异步的（要等 IPC 列目录），不阻塞其它设置生效。
   void applyWallpaper({
     source: s.wallpaperSource ?? "builtinImage",
-    comboSvg: s.wallpaperComboSvg ?? true,
     comboImage: s.wallpaperComboImage ?? true,
     dirs: s.wallpaperDirs ?? [],
     interval: s.wallpaperInterval ?? 10,

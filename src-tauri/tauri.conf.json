@@ -40,7 +40,6 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../svgs/*.svg": "wallpapers/svgs/",
       "../images/*.webp": "wallpapers/images/",
       "../images/*.jpg": "wallpapers/images/",
       "../html/*.html": "wallpapers/html/",

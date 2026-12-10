@@ -192,9 +192,6 @@ pub struct Settings {
     /// 反复重建 iframe 的代价远高于换图），故需要一个显式选择项。
     #[serde(default)]
     pub wallpaper_html: String,
-    /// 组合模式：是否纳入内置 SVG（仅 wallpaper_source = combo 时生效）
-    #[serde(default = "default_true")]
-    pub wallpaper_combo_svg: bool,
     /// 组合模式：是否纳入内置图片（仅 wallpaper_source = combo 时生效）
     #[serde(default = "default_true")]
     pub wallpaper_combo_image: bool,
@@ -228,8 +225,13 @@ fn default_true() -> bool {
 
 /// 壁纸来源。序列化为 camelCase 字符串，与前端 union 一一对应。
 ///
-/// 内置素材的目录由后端解析（`wallpapers_dir()/svgs`、`wallpapers_dir()/images`），
+/// 内置素材的目录由后端解析（`wallpapers_dir()/images`、`wallpapers_dir()/html`），
 /// 不由前端拼路径 —— 否则「配置域" 与 "包内路径" 两套判据会漂移。
+///
+/// 内置 SVG 档已于 1.1.4 退役（用户裁定）：含 SMIL 的矢量壁纸每帧整图重栅格化，
+/// 代价随 path 数放大（P39 实测 lit-mountain p95 119ms vs 位图 23ms）。
+/// 旧配置里的 "builtinSvg" 由下方 TryFrom 的 `_ =>` 兜底收敛为内置图片，
+/// 用户自选目录里的 .svg 仍然支持（护栏见 lib.rs 的 is_wallpaper_file）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String", into = "String")]
 pub enum WallpaperSource {
@@ -237,8 +239,6 @@ pub enum WallpaperSource {
     /// 与「目录为空时的隐式退化」不同 —— 那是运行期发现无内容才退回纯色，
     /// 这里在设置层就明确表达意图，连一次目录扫描都不做。
     Off,
-    /// 只用内置 SVG（原默认档：矢量 + SMIL 动画，解码内存最低）
-    BuiltinSvg,
     /// 只用内置图片
     BuiltinImage,
     /// 只用内置 HTML（自带脚本与 WebGL 的动态背景）。
@@ -247,7 +247,7 @@ pub enum WallpaperSource {
     BuiltinHtml,
     /// 只用用户自选目录
     Directory,
-    /// 组合：内置 SVG / 内置图片 / 自选目录 的并集（按开关取用）
+    /// 组合：内置图片 / 自选目录 的并集（按开关取用）
     Combo,
 }
 
@@ -264,7 +264,6 @@ impl std::fmt::Display for WallpaperSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Off => "off",
-            Self::BuiltinSvg => "builtinSvg",
             Self::BuiltinImage => "builtinImage",
             Self::BuiltinHtml => "builtinHtml",
             Self::Directory => "directory",
@@ -286,10 +285,11 @@ impl TryFrom<String> for WallpaperSource {
     ///
     /// ⚠ "off" 必须**显式**匹配：下面有 `_ =>` 兜底，漏写会让用户选了「关闭」
     ///    重启后静默变回内置档 —— 表现为「关闭不生效」，且极难归因。
+    /// 已退役的 "builtinSvg" 刻意不写分支：落到 `_ =>` 收敛为内置图片，
+    /// 这正是老配置升级时的期望行为（该档的素材已不再随包分发）。
     fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
         Ok(match s.as_str() {
             "off" => Self::Off,
-            "builtinSvg" => Self::BuiltinSvg,
             "builtinHtml" => Self::BuiltinHtml,
             "directory" => Self::Directory,
             "combo" => Self::Combo,
@@ -417,7 +417,6 @@ impl Default for Settings {
             },
             wallpaper_source: WallpaperSource::default(),
             wallpaper_html: String::new(),
-            wallpaper_combo_svg: true,
             wallpaper_combo_image: true,
             wallpaper_interval: default_wallpaper_interval(),
             wallpaper_dim: default_wallpaper_dim(),
@@ -554,11 +553,10 @@ pub fn wallpapers_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 内置 SVG 素材目录：~/.config/liquidio/wallpapers/svgs/
-pub fn builtin_svg_dir() -> Result<PathBuf> {
-    let dir = wallpapers_dir()?.join("svgs");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+/// 内置 SVG 档**已退役**（1.1.4）。此函数只用于回收老用户的遗留目录，
+/// 刻意**不做 create_dir_all** —— 那个副作用会让「删掉的目录被自己建回来」。
+fn builtin_svgs_legacy_dir() -> Result<PathBuf> {
+    Ok(wallpapers_dir()?.join("svgs"))
 }
 
 /// 内置图片素材目录：~/.config/liquidio/wallpapers/images/
@@ -570,7 +568,7 @@ pub fn builtin_image_dir() -> Result<PathBuf> {
 
 /// 内置 HTML 素材目录：~/.config/liquidio/wallpapers/html/
 ///
-/// 与 svgs/images 不同，这里**含子目录**（three/ 等脚本资源）：
+/// 与 images 不同，这里**含子目录**（three/ 等脚本资源）：
 /// HTML 用相对路径 import 它们，故播种必须递归，否则页面加载即失败。
 pub fn builtin_html_dir() -> Result<PathBuf> {
     let dir = wallpapers_dir()?.join("html");
@@ -585,8 +583,9 @@ pub fn builtin_html_dir() -> Result<PathBuf> {
 /// 设置面板里根本列不出新页面。用版本戳记录「上次按哪一版同步过」，版本一变
 /// 就重新对比一次，才是可随版本演进收敛的做法。
 ///
-/// 为什么不是每档一个戳：三档（svgs/images/html）由同一次安装一起播种，
-/// 共用一个戳能保证它们始终处于同一版本，不会出现「图片更新了、SVG 没更新」
+/// 为什么不是每档一个戳：内置档（images/html）由同一次安装一起播种，
+/// 共用一个戳能保证它们始终处于同一版本，不会出现「图片更新了、HTML 没更新」
+/// 的半新半旧状态。
 /// 的半新半旧状态。
 fn seed_version_path() -> Result<PathBuf> {
     Ok(wallpapers_dir()?.join(".seeded-version"))
@@ -619,6 +618,11 @@ fn read_seed_version() -> Option<String> {
 /// 为什么不做内容比对：版本戳已经决定了「要不要同步」，没必要再逐字节比；
 /// 同一个版本只在升级后同步一次，写盘量本来就很小。
 ///
+/// ⚠ 1.1.4 起内置 SVG 档退役，本函数多了一项**一次性回收**：版本变化时把
+///   配置域的 `wallpapers/svgs/` 整目录删掉（用户裁定）。删除只在「版本变化」
+///   这一分支里发生一次，绝不在每次启动都执行 —— 否则用户后来自己新建的
+///   svgs/ 会被无声清空，那是数据损失而不是退役。
+///
 /// 任何失败都静默（壁纸是装饰，不能因此让应用起不来）；返回实际写下的文件数。
 pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
     if !bundled.is_dir() {
@@ -632,7 +636,6 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
 
     let mut n = 0usize;
     for (sub, dest) in [
-        ("svgs", builtin_svg_dir()),
         ("images", builtin_image_dir()),
         ("html", builtin_html_dir()),
     ] {
@@ -642,6 +645,14 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
         };
         if src.is_dir() {
             n += copy_tree(&src, &dst);
+        }
+    }
+
+    // 退役回收：内置 SVG 档已不存在，配置域里那份遗留目录一并清掉。
+    // 放在播种之后：万一回收失败，至少新素材已经到位。
+    if let Ok(dir) = builtin_svgs_legacy_dir() {
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -1091,7 +1102,7 @@ pub(crate) mod tests {
     fn defaults_to_builtin_image() {
         let d = Settings::default();
         assert_eq!(d.wallpaper_source, WallpaperSource::BuiltinImage);
-        assert!(d.wallpaper_combo_svg && d.wallpaper_combo_image);
+        assert!(d.wallpaper_combo_image);
     }
 
     /// 旧配置（有目录、无来源）→ 来源迁为 Directory，画面不变
@@ -1118,12 +1129,12 @@ pub(crate) mod tests {
     fn source_never_overwritten_when_present() {
         let mut s = Settings {
             wallpaper_dirs: vec!["/pics".into()],
-            wallpaper_source: WallpaperSource::BuiltinSvg,
+            wallpaper_source: WallpaperSource::BuiltinHtml,
             ..Settings::default()
         };
-        let raw = json(r#"{"wallpaperDirs":["/pics"],"wallpaperSource":"builtinSvg"}"#);
+        let raw = json(r#"{"wallpaperDirs":["/pics"],"wallpaperSource":"builtinHtml"}"#);
         assert!(!migrate_wallpaper_source(&mut s, &raw));
-        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinSvg, "用户选择必须保留");
+        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinHtml, "用户选择必须保留");
     }
 
     /// 非法来源字符串不得让整份配置反序列化失败，降级为默认档（内置图片）
@@ -1139,7 +1150,6 @@ pub(crate) mod tests {
     fn source_serializes_camel_case() {
         for (v, want) in [
             (WallpaperSource::Off, "\"off\""),
-            (WallpaperSource::BuiltinSvg, "\"builtinSvg\""),
             (WallpaperSource::BuiltinImage, "\"builtinImage\""),
             (WallpaperSource::BuiltinHtml, "\"builtinHtml\""),
             (WallpaperSource::Directory, "\"directory\""),
@@ -1255,15 +1265,11 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// 造一个「包内素材目录」：bundled/{svgs,images}
-    fn fake_bundle(root: &std::path::Path, svgs: &[&str], images: &[&str]) -> PathBuf {
+    /// 造一个「包内素材目录」：bundled/images
+    /// （内置 SVG 档已于 1.1.4 退役，包内不再有 svgs/）
+    fn fake_bundle(root: &std::path::Path, images: &[&str]) -> PathBuf {
         let b = root.join("bundle");
-        for sub in ["svgs", "images"] {
-            std::fs::create_dir_all(b.join(sub)).unwrap();
-        }
-        for n in svgs {
-            std::fs::write(b.join("svgs").join(n), n.as_bytes()).unwrap();
-        }
+        std::fs::create_dir_all(b.join("images")).unwrap();
         for n in images {
             std::fs::write(b.join("images").join(n), n.as_bytes()).unwrap();
         }
@@ -1453,64 +1459,61 @@ pub(crate) mod tests {
     #[test]
     fn seeds_builtin_media_into_empty_config() {
         with_isolated_config("seed-empty", |tmp| {
-            let bundle = fake_bundle(tmp, &["a.svg", "b.svg"], &["c.webp"]);
+            let bundle = fake_bundle(tmp, &["c.webp", "d.jpg"]);
             let n = seed_bundled_wallpapers(&bundle);
-            assert_eq!(n, 3, "空目录应全量播种");
+            assert_eq!(n, 2, "空目录应全量播种");
 
-            let svg_dir = builtin_svg_dir().unwrap();
             let img_dir = builtin_image_dir().unwrap();
-            assert_eq!(std::fs::read_dir(&svg_dir).unwrap().count(), 2);
-            assert_eq!(std::fs::read_dir(&img_dir).unwrap().count(), 1);
-            assert!(svg_dir.join("a.svg").is_file());
+            assert_eq!(std::fs::read_dir(&img_dir).unwrap().count(), 2);
             assert!(img_dir.join("c.webp").is_file());
+            assert!(img_dir.join("d.jpg").is_file());
 
             // 版本戳已写入 → 再播一次直接短路，不再写盘
             assert!(seed_version_path().unwrap().is_file(), "必须记录版本戳");
             assert_eq!(seed_bundled_wallpapers(&bundle), 0, "版本一致时应跳过");
-            assert_eq!(std::fs::read_dir(&svg_dir).unwrap().count(), 2);
+            assert_eq!(std::fs::read_dir(&img_dir).unwrap().count(), 2);
         });
     }
 
     /// 用户自加的文件绝不被删除，内置素材照常同步。
     ///
     /// 旧语义是「见用户有图就整档跳过」，那会让新版本素材永远到不了用户；
-    /// 现语义改为按版本对比同步，但**只能新增/覆盖同日历内置名**，
+    /// 现语义改为按版本对比同步，但**只能新增/覆盖同名内置文件**，
     /// 用户自加的文件必须原样保留。
     #[test]
     fn user_files_survive_reseed() {
         with_isolated_config("seed-user", |tmp| {
-            let bundle = fake_bundle(tmp, &["builtin.svg"], &["builtin.webp"]);
-            let svg_dir = builtin_svg_dir().unwrap();
-            std::fs::write(svg_dir.join("mine.svg"), b"user").unwrap();
+            let bundle = fake_bundle(tmp, &["builtin.webp"]);
+            let img_dir = builtin_image_dir().unwrap();
+            std::fs::write(img_dir.join("mine.webp"), b"user").unwrap();
 
             let n = seed_bundled_wallpapers(&bundle);
-            assert!(svg_dir.join("builtin.svg").is_file(), "内置素材必须播种");
+            assert!(img_dir.join("builtin.webp").is_file(), "内置素材必须播种");
             assert_eq!(
-                std::fs::read(svg_dir.join("mine.svg")).unwrap(),
+                std::fs::read(img_dir.join("mine.webp")).unwrap(),
                 b"user",
                 "用户自加文件绝不被删改"
             );
-            assert!(builtin_image_dir().unwrap().join("builtin.webp").is_file());
-            assert_eq!(n, 2, "两个内置文件各写一次");
+            assert_eq!(n, 1, "内置文件写一次");
         });
     }
 
-    /// 版本变化 → svgs/images 直接覆盖为包内版本。
+    /// 版本变化 → images 直接覆盖为包内版本。
     #[test]
     fn reseed_on_version_change_overwrites_content() {
         with_isolated_config("seed-verupdate", |tmp| {
-            let bundle = fake_bundle(tmp, &["s.svg"], &["i.webp"]);
+            let bundle = fake_bundle(tmp, &["i.webp"]);
             seed_bundled_wallpapers(&bundle);
-            let svg = builtin_svg_dir().unwrap().join("s.svg");
-            assert_eq!(std::fs::read(&svg).unwrap(), b"s.svg");
+            let img = builtin_image_dir().unwrap().join("i.webp");
+            assert_eq!(std::fs::read(&img).unwrap(), b"i.webp");
 
             // 改包内内容并抹掉版本戳，模拟「新版本带来不同素材」
-            std::fs::write(bundle.join("svgs/s.svg"), b"NEW-CONTENT").unwrap();
+            std::fs::write(bundle.join("images/i.webp"), b"NEW-CONTENT").unwrap();
             std::fs::remove_file(seed_version_path().unwrap()).unwrap();
 
             let n = seed_bundled_wallpapers(&bundle);
-            assert_eq!(n, 2, "svgs 与 images 各覆盖一次");
-            assert_eq!(std::fs::read(&svg).unwrap(), b"NEW-CONTENT", "必须覆盖为新版");
+            assert_eq!(n, 1, "images 覆盖一次");
+            assert_eq!(std::fs::read(&img).unwrap(), b"NEW-CONTENT", "必须覆盖为新版");
         });
     }
 
@@ -1518,18 +1521,23 @@ pub(crate) mod tests {
     #[test]
     fn missing_version_stamp_reseeds_even_when_dir_not_empty() {
         with_isolated_config("seed-nostamp", |tmp| {
-            let bundle = fake_bundle(tmp, &["old.svg"], &["i.webp"]);
-            let svg = builtin_svg_dir().unwrap();
+            let bundle = fake_bundle(tmp, &["i.webp"]);
+            let img_dir = builtin_image_dir().unwrap();
             // 模拟老用户：已有旧素材，但从没有版本戳
-            std::fs::write(svg.join("old.svg"), b"old.svg").unwrap();
+            std::fs::write(img_dir.join("old.webp"), b"old").unwrap();
             assert!(!seed_version_path().unwrap().exists());
 
             // 新版本包内多了一个文件
-            std::fs::write(bundle.join("svgs/new.svg"), b"new.svg").unwrap();
+            std::fs::write(bundle.join("images/new.webp"), b"new").unwrap();
 
             let n = seed_bundled_wallpapers(&bundle);
-            assert_eq!(n, 3, "old.svg 覆盖 + new.svg 新增 + 图片档 1 个");
-            assert!(svg.join("new.svg").is_file(), "老用户必须收到新增素材");
+            assert_eq!(n, 2, "i.webp 新增 + new.webp 新增");
+            assert!(img_dir.join("new.webp").is_file(), "老用户必须收到新增素材");
+            assert_eq!(
+                std::fs::read(img_dir.join("old.webp")).unwrap(),
+                b"old",
+                "包内没有的旧文件必须保留"
+            );
             assert!(seed_version_path().unwrap().is_file());
         });
     }
@@ -1538,11 +1546,52 @@ pub(crate) mod tests {
     #[test]
     fn same_version_is_a_noop() {
         with_isolated_config("seed-noop", |tmp| {
-            let bundle = fake_bundle(tmp, &["s.svg"], &["i.webp"]);
-            assert_eq!(seed_bundled_wallpapers(&bundle), 2);
+            let bundle = fake_bundle(tmp, &["i.webp"]);
+            assert_eq!(seed_bundled_wallpapers(&bundle), 1);
             // 连跑三次都应短路
             assert_eq!(seed_bundled_wallpapers(&bundle), 0);
             assert_eq!(seed_bundled_wallpapers(&bundle), 0);
+        });
+    }
+
+    /// 内置 SVG 档退役：版本变化时把配置域遗留的 svgs/ 整目录删掉。
+    /// 这是用户裁定的一次性行为，必须真有断言锁住 —— 否则老用户盘上会永久
+    /// 留着一份 1.5MB、且已无任何入口能显示到的僵尸素材。
+    #[test]
+    fn legacy_svgs_dir_removed_on_version_change() {
+        with_isolated_config("seed-drop-svgs", |tmp| {
+            let bundle = fake_bundle(tmp, &["i.webp"]);
+            // 老用户现状：配置域里已有 svgs/ 与历史内置文件
+            let legacy = builtin_svgs_legacy_dir().unwrap();
+            std::fs::create_dir_all(&legacy).unwrap();
+            std::fs::write(legacy.join("lit-mountain.svg"), b"old").unwrap();
+            std::fs::write(legacy.join("mobo-product.svg"), b"old").unwrap();
+
+            seed_bundled_wallpapers(&bundle);
+
+            assert!(!legacy.exists(), "退役后遗留 svgs/ 目录必须被移除");
+            assert!(builtin_image_dir().unwrap().join("i.webp").is_file());
+        });
+    }
+
+    /// 反向保护：同版本重播种不得删除用户后来自己建的 svgs/。
+    /// 若把回收写成「每次启动都 remove_dir_all」，用户新建的目录会被无声清空 ——
+    /// 那是数据损失，不是退役。
+    #[test]
+    fn legacy_svgs_dir_kept_when_version_unchanged() {
+        with_isolated_config("seed-keep-svgs", |tmp| {
+            let bundle = fake_bundle(tmp, &["i.webp"]);
+            seed_bundled_wallpapers(&bundle); // 写版本戳
+
+            let svgs = builtin_svgs_legacy_dir().unwrap();
+            std::fs::create_dir_all(&svgs).unwrap();
+            std::fs::write(svgs.join("mine.svg"), b"user").unwrap();
+
+            assert_eq!(seed_bundled_wallpapers(&bundle), 0, "版本一致应短路");
+            assert!(
+                svgs.join("mine.svg").is_file(),
+                "同版本重播种不得删除用户自加文件"
+            );
         });
     }
 
