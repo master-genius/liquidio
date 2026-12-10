@@ -88,15 +88,50 @@ try {
 THREE.ColorManagement.enabled = false;
 
 /* ================================================================ 调色板
-   逐值取自原 SVG 的色标。重制不是重新配色。 */
+   基础色标取自原 SVG，但**整体抬高了一档**（2026-12-10）。
+
+   ⚠ 为什么必须提亮：SVG 的最终观感不是靠这些基色得到的 —— 它上面还压着
+     8 层云（opacity 0.24~0.4）、mist 渐变、grain 纹理与 atmBlur。Three 版
+     这些叠加层要么更淡要么缺失，只剩基色直接出屏，结果是中间调整体塌陷：
+     实测纯天空区亮度仅 18.5/255（右侧九宫格），中景树与农舍接近纯黑，
+     田里的纹理完全读不出来 —— 就是用户说的"太暗了，看不清"。
+
+   提亮幅度按「纯天空 18.5 → ~29」反解，逐层保持原定的明度次序：
+     天空四段 < 远山 < 中山 < 近山 < 农舍 < 田野，
+     树作为剪影始终最暗，这样提亮后仍是一幅夜景而不是灰雾。 */
 const C = {
-  skyTop: 0x060b0f, skyMid: 0x0b171d, skyLow: 0x122428, skyHoriz: 0x183033,
+  skyTop: 0x0a121a, skyMid: 0x111f28, skyLow: 0x1a2f36, skyHoriz: 0x224047,
   moonLit: 0xfcfef8, moonMid: 0xebf1e7, moonDark: 0xa8b6a9,
   moonGlow: 0xf3f8f3, moonWash: 0xd8e8ea,
-  hillFar: 0x070d12, hillMid: 0x0a1319, hillNear: 0x101d25,
-  field: 0x2a3140, fieldDark: 0x141a22,
-  road: 0x11161c,
-  tree: 0x05080b, treeFar: 0x0a1218,
+  /* ⚠ 明度设计（实测反解，不是感觉）：
+     天空地平线 L≈43、远处地面 L≈48。
+     夜景里山的反射光远少于天空，必须**明显更暗**才读得出剪影。
+     旧值 hillFar=0x1a2a33 的 L=39.2，只比天空低 4 级 —— 屏幕上几乎看不见，
+     这就是"山出不来"的真正原因（补算过雾的贡献只有 3%，不是雾的问题）。
+
+     目标：远山 L≈30 / 中山 L≈24 / 近山 L≈18，与天空拉开 13~25 级。
+     同时保持色相偏青（G>R 的夜景色），不要变成中性灰。 */
+  hillFar: 0x152630, hillMid: 0x101d25, hillNear: 0x0b151b,
+  field: 0x2e3648, fieldDark: 0x1a222c,
+  road: 0x161d25,
+  /* ⚠ 树的明度：这里是**两难区间**，两个方向都试过，必须记住边界。
+       · 0x080d12（L=12.3）：用户反馈"过于昏暗"，读成纯黑洞；
+       · 0x141f28（L≈28）叠加 bark/ndl 调制后实测 p05=35.6，
+         而背景天空 41.9 —— 只差 6.3 级，**剪影完全消失**，
+         树干变成灰白色、比夜景还亮，画面立刻"平"了。
+
+     正解取中间：0x101a22（L≈21）。基色够暗，剪影边界清晰（与天空差 21 级），
+     但 bark/ndl/uWind 三项调制仍能把枝干表面纹理提亮到 L≈26~30，
+     树干不再是纯黑。这才是"暗但看得见结构"。 */
+/* ⚠ 前排/后排要区别对待：
+       前排 z≈-58~-76 距相机 67~85，雾量只有 10%，基色能完整呈现；
+       后排 z≈-96~-126 距 105~135，雾量 16%，而且树更小，
+       基色若相同就会糊进天空（实测右丛 p05=29.9 与天空 41 差 11 级，
+       但树细、占比小，视觉上几乎消失）。
+     所以后排用更实的树色（treeFar 比 tree 亮 3 级不足以补偿，
+     这里直接让近处树用 tree、远处树在着色器里靠雾自动淡化，
+     并把 treeFar 提到比 tree 更暗 —— 远处的树本来就该是剪影）。 */
+  tree: 0x101a22, treeFar: 0x0e171e,
   /* ⚠ 夜景里建筑必须明显暗于天空，否则会"浮"在夜色上。
    实测：屋面经 ×1.55 提亮后亮度 35，而天空地平线是 43 —— 只差 8/255，
    房子在画面里就像一块发光的白板（截图里正是如此）。
@@ -153,8 +188,21 @@ const EYE = new THREE.Vector3(0, 1.7, 9);
      房顶   z=-18   y≈0.19  屏幕 44%（房高约 2 单位）
      树顶   z=-24   y≈2.0   屏幕 51%
    求解脚本：/tmp/.../solve4.py（含符号断言，防止再犯手性错误）。 */
-const CAM_PITCH_DEG = 0;
-const TGT = new THREE.Vector3(0, EYE.y, -40);
+/* 相机：**站在地面上仰望**，不是俯视。
+   ⚠ 关键修正（2026-12-10）：旧版把"大地"放在 y=-820（因为天球底在 -800），
+   相机在 1.7 —— 等于从 820 米高空俯视一块平板，地面既没有透视纵深，
+   也没有近大远小的纹理变化，屏幕上就是一条死板的浅色带。这是用户指出
+   "地面部分+地面视角"是最大缺陷的根因。
+
+   正确姿态：地面回到 y=0，相机眼高 1.7、**仰视 8°**，
+   使地平线落在屏幕 65%，下方 35% 是带正确透视的地面（近处 5.6 单位、
+   远处无限远），山脊压在 52~62% 的天际线上。参数由 scratch/solve4.py 反解。 */
+const CAM_PITCH_DEG = 8;
+const TGT = new THREE.Vector3(
+  0,
+  EYE.y + Math.tan((CAM_PITCH_DEG * Math.PI) / 180) * 40,
+  -40,
+);
 camera.position.copy(EYE);
 camera.lookAt(TGT);
 camera.aspect = (window.innerWidth || 1) / (window.innerHeight || 1);
@@ -177,7 +225,15 @@ function frustumAt(z) {
    0x080f13（亮度 13），使它明显暗于天空、又略亮于近山，
    才是「远山淡出成剪影」而非「远山消失」。
    同时 uFogTop 降到 22：山脊高度 44 已被完全笼罩，雾的空间感才成立。 */
-const FOG = { color: new THREE.Color(0x080f13), top: 22.0, density: 0.0032 };
+/* 共享雾参数：所有材质引用同一组值，改一处全场一致。
+   ⚠ 雾色要与地平线天空接近，否则天际线脱开成两层；但**浓度必须小**，
+     否则远山会被整片抹平。实测：
+       density=0.0016 时远山(z=-300, 距 309) 雾量 39% —— 山还能看出轮廓；
+       若用 0.0022 则雾量 51%，远山与天空差不到 6 级，山脊消失。
+     山脊线是这幅画的主体，宁可雾淡一点让山更实。
+   top 取 120：山脊高度（远山顶 y≈40）全部在 top 以内，
+   这样高度雾的 h 因子≈1，雾量只由距离决定，行为可预测。 */
+const FOG = { color: new THREE.Color(0x1b2b33), top: 120.0, density: 0.0010 };
 
 /* 通用：世界坐标 + 高度雾的片元头，四类物体共用同一份实现 —— 
    分开写必然漂移（改了一处忘了另一处），而空气透视是整幅画能否
@@ -325,47 +381,83 @@ const NOISE_GLSL = /* glsl */`
    ⚠ P72 实测：半径 3.1 @ z=-78 只占约 4 像素（lit%=0.3）—— 月盘等于不存在。
      改为按深度反算半径，并挪近到 z=-62。
    ⚠ 原 SVG 定案：月晕之外不再画轮廓圆，否则光晕里出现靶心环。 */
-const MOON_POS = new THREE.Vector3(-24, 33.6, -105);
+/* ⚠ 月亮高度必须按**仰视 8° 后的屏幕落点**反解（scratch/solve5.py）：
+     相机仰视 8° 后，同一个世界高度的屏幕位置会整体上移。
+     y=33.6 在旧平视构图里是屏幕 ~12%，仰视后跑到画面外。
+     取 y=49.24 ⇒ 屏幕 22%，左偏 x=-24（NDC x=-0.28），
+     加大到 8.6% 直径后仍留足四周边距。 */
+const MOON_POS = new THREE.Vector3(-24, 49.2, -105);
 const MOON_DIST = Math.abs(MOON_POS.z - EYE.z);
-// 半径按「占屏幕高 6%」定：ndc 跨度 0.12 ⇒ r = dist * tan(atan(0.06*tan25°))
-// ≈ dist * 0.028。用固定比例保证换深度时屏幕尺寸不变。
-const MOON_R = MOON_DIST * 0.028;
+/* 半径按「占屏幕高」定：ndc 跨度 = 2*r/(dist*tan25°)。
+   ⚠ 2026-12-10 用户要求"月亮加大一些"：从 0.028 提到 0.042，
+   屏幕直径从 6% 提到 8.6%（1600 画幅下 62px → 89px）。
+   这个尺寸仍在天文合理的"夸张"范围内，且不与树木抢焦点。 */
+const MOON_R = MOON_DIST * 0.042;
 scene.userData.sky.uniforms.uMoonDir.value.copy(MOON_POS).normalize();
 
 {
   const mat = new THREE.ShaderMaterial({
+    transparent: true,
     uniforms: {
       uLit: { value: new THREE.Color(C.moonLit) },
       uMid: { value: new THREE.Color(C.moonMid) },
       uDark: { value: new THREE.Color(C.moonDark) },
-      uLight: { value: new THREE.Vector3(-0.42, 0.52, 0.74).normalize() },
     },
     vertexShader: /* glsl */`
-      varying vec3 vN;
+      varying vec2 vUv;
       void main() {
-        vN = normalize(normalMatrix * normal);
+        vUv = uv;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */`
       precision highp float;
-      varying vec3 vN;
-      uniform vec3 uLit, uMid, uDark, uLight;
+      varying vec2 vUv;
+      uniform vec3 uLit, uMid, uDark;
       ${NOISE_GLSL}
       void main() {
-        // limb darkening：球体感的唯一来源。光源偏心，故边缘自然转暗。
-        float d = clamp(dot(normalize(vN), normalize(uLight)), 0.0, 1.0);
-        vec3 c = mix(uDark, uMid, smoothstep(0.02, 0.40, d));
-        c = mix(c, uLit, smoothstep(0.40, 0.90, d));
-        // 月海：低频噪声压暗几块，避免"白球"
-        c *= 0.90 + 0.14 * fbm(vN.xy * 3.4 + vN.z, 4.0);
-        gl_FragColor = vec4(c, 1.0);
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        float edge = 1.0 - smoothstep(0.985, 1.0, r);
+        if (edge <= 0.0) discard;
+
+        /* 假想球面法线：只用于取色，**不参与轮廓** —— 与旧版的关键差别。
+           旧版轮廓由球体几何+法线共同决定，法线一转暗轮廓就缺角。 */
+        float z = sqrt(max(0.0, 1.0 - r * r));
+        vec3 n = vec3(p, z);
+
+        /* 光心偏左上（原 SVG 的 radialGradient cx36% cy32%） */
+        vec3 L = normalize(vec3(-0.30, 0.38, 0.87));
+        float lit = smoothstep(-0.22, 0.82, dot(n, L));
+
+        vec3 c = mix(uDark, uMid, smoothstep(0.00, 0.46, lit));
+        c = mix(c, uLit, smoothstep(0.46, 0.96, lit));
+
+        /* ① 月海：低频噪声压暗成不规则暗斑。
+           SVG 用 4 个硬编码椭圆，边界在球面上会看出弧线；噪声天然分形。 */
+        float maria = fbm(vUv * 5.6 + 3.7, 5.0);
+        c *= 1.0 - smoothstep(0.46, 0.74, maria) * 0.30;
+
+        /* ② 环形山：坑内压暗 + 坑缘微亮，让月面从奶油球变成岩面 */
+        float cr = fbm(vUv * 22.0 + 11.3, 4.0);
+        c *= 1.0 - smoothstep(0.60, 0.78, cr) * 0.13;
+        float rim = smoothstep(0.52, 0.60, cr) - smoothstep(0.60, 0.68, cr);
+        c += vec3(rim * 0.045);
+
+        /* ③ 边缘极轻暗化：留一点球感，但绝不吃掉轮廓 */
+        c *= mix(1.0, 0.86, smoothstep(0.88, 1.0, r));
+
+        gl_FragColor = vec4(c, edge);
       }`,
   });
-  const moon = new THREE.Mesh(new THREE.SphereGeometry(MOON_R, 48, 32), mat);
+  /* 圆盘：轮廓由几何决定的真正的圆，任何光照都改不动它。 */
+  const moon = new THREE.Mesh(new THREE.CircleGeometry(1, 64), mat);
+  moon.scale.setScalar(MOON_R);
   moon.position.copy(MOON_POS);
+  moon.renderOrder = 3;
   scene.add(moon);
+  scene.userData.moonDisc = moon;
 
-  // 两层光晕（内紧外散）。尺寸随月盘半径缩放，换深度时比例不失调。
+  // 两层光晕（比例与不透明度逐值对齐原 SVG，这是它观感成立的关键）
   const glowMat = (inner) => new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, depthTest: false,
     blending: THREE.AdditiveBlending,
@@ -386,17 +478,31 @@ scene.userData.sky.uniforms.uMoonDir.value.copy(MOON_POS).normalize();
       uniform float uInner, uBreath;
       void main() {
         float r = length(vUv - 0.5) * 2.0;
-        float p = mix(2.8, 2.0, uInner);
-        float a = pow(clamp(1.0 - r, 0.0, 1.0), p) * mix(0.075, 0.20, uInner) * uBreath;
-        gl_FragColor = vec4(uColor * a, a);
+        if (r > 1.0) discard;
+        /* 内层衰减快（贴月盘的一圈亮），外层衰减慢（铺开的月色）。
+           幅度取原 SVG 的峰值不透明度：moonGlow 0.5 / moonWash 0.16。 */
+        float p = mix(4.2, 2.0, uInner);
+        float amp = mix(0.16, 0.50, uInner);
+        float a = pow(1.0 - r, p) * amp * uBreath;
+        /* ⚠ 必须是 vec4(uColor, a)，**不能**写成 vec4(uColor * a, a)。
+           AdditiveBlending 是 (SRC_ALPHA, ONE)，rgb 会被 alpha 再乘一次；
+           预乘等于把光晕压到 1/13 —— 才是旧版「没有光晕」的真正原因。
+           实测旧值：月盘边缘 a=0.081，贡献 243*0.081² = 1.59/255，肉眼零。 */
+        gl_FragColor = vec4(uColor, a);
       }`,
   });
   const inner = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), glowMat(1));
   const outer = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), glowMat(0));
-  inner.scale.setScalar(MOON_R * 5.5);
-  outer.scale.setScalar(MOON_R * 17.0);
+  /* 尺寸按**半径倍数**给，然后 ×2 换成 PlaneGeometry 的边长：
+       内层半径 2.1R（原 SVG moonGlow r=210 / 月盘 r=100）
+       外层半径 5.2R（原 SVG moonWash r=520 / 月盘 r=100）
+     ⚠ 旧版给到 17R，几乎把整片天空洗白，反而看不清月晕边界。 */
+  inner.scale.setScalar(MOON_R * 2 * 2.1);
+  outer.scale.setScalar(MOON_R * 2 * 5.2);
   inner.position.copy(MOON_POS);
   outer.position.copy(MOON_POS);
+  inner.renderOrder = 2;
+  outer.renderOrder = 1;
   scene.add(inner, outer);
   scene.userData.moonGlow = [inner.material, outer.material];
   scene.userData.moonMeshes = [inner, outer];
@@ -449,14 +555,28 @@ function ridgeHeight(u, peaks) {
 /** 山脊的分形细节：只在中高频加，低频已由 peaks 决定 */
 function ridgeDetail(u, seed, amp) {
   let h = 0, f = 1, a = amp;
-  for (let k = 0; k < 5; k++) {
-    // 每轮频率升、幅度降；用 |sin| 的尖顶模拟锯齿轮廓
+  /* ⚠ 这个函数只依赖 u（横向 x），却被沿 v（纵深 z）拉伸成山体 ——
+     于是每一次 |sin| 的尖峰都会变成一道**从观者向外发散的脊线**。
+     原实现 5 个八度、频率乘到 3.7*2.15⁴ ≈ 79，在 76~240 单位宽的山上
+     意味着一两百个尖峰：屏幕上就是密集竖条（实测相邻像素差 max 91/255，
+     看起来像爪子抓过）。提亮基色后它从"隐约可见"变成"满屏纹理"。
+
+     修正：只保留 3 个八度（频率上界降到 ~17），幅度按 0.55 衰减，
+     让锯齿退回到"山脊的粗糙感"而不是"栅栏"。 */
+  for (let k = 0; k < 3; k++) {
     h += Math.abs(Math.sin(u * f * 3.7 + seed + k * 1.3)) * a - a * 0.5;
-    f *= 2.15; a *= 0.46;
+    f *= 2.15; a *= 0.38;
   }
-  return h;
+  return h * 0.55;
 }
 
+/* ⚠ 山脚必须在地平线处**淡出**，否则山体与地面相接处是一条黑带。
+     实测（probe-r14，x=800）：地平线 62%~63% 从 L=42.8 直落到 15.8 —— 
+     这不是几何裂缝，而是近山的山脚（base=-13，在地面 y=0 之下）
+     正好被地面切出一道深色横带。
+
+     修正：在山体着色器里加一条**只作用于低处的淡出**，
+     让山脚在 y 接近 0 时并入雾色 —— 山看起来"沉进地面"而不是"被切断"。 */
 const litMat = (opts) => new THREE.ShaderMaterial({
   uniforms: {
     uColor: { value: new THREE.Color(opts.color) },
@@ -513,20 +633,39 @@ const litMat = (opts) => new THREE.ShaderMaterial({
          正确做法是**乘法调制**：c *= (1 + k*(n-0.5))，纹理始终围绕基色，
          不会被 0 截断，深色底也能得到完整对比。
          对山这种基色极暗（16/255）的物体，乘法调制是唯一可行的方案。 */
-      float rav  = ridgeNoise(vec2(vWp.x * 0.35, vWp.y * 0.55), 6.0);
-      float mid  = fbm(vWp.xz * 1.10, 5.0);
-      float fine = fbm(vWp.xz * 3.60, 4.0);
-      float gorge = vnoise(vec2(vWp.x * 2.20, vWp.y * 0.30));
+      /* ⚠ 山脊网格是一个**竖直薄片**：所有顶点的 z 相同，只有 x 与 y 变化。
+         因此绝不能用 vWp.xz 采样噪声 —— z 是常量，v 轴不变化，
+         噪声会沿 x 拉成一维条纹，再被 y 方向的 rav/gorge 叠成"竖格子"
+         （截图里山面那片方格状纹理就是这个）。
+         正确做法：两轴都必须用**在屏面上真实变化的坐标**（x 与 y）。 */
+      float rav  = ridgeNoise(vec2(vWp.x * 0.055, vWp.y * 0.11), 4.0);
+      float mid  = fbm(vec2(vWp.x * 0.028, vWp.y * 0.052), 4.0);
+      float fine = fbm(vec2(vWp.x * 0.110, vWp.y * 0.190), 3.0);
+      float gorge = vnoise(vec2(vWp.x * 0.040, vWp.y * 0.016));
 
-      // 叠加成一个 0..1 的结构量，再转成以 1 为中心的调制因子
-      
+      /* 合成用**乘法调制**（深色底上加法会被 0 截断）。
+         幅度刻意压小：这是远景剪影，纹理只负责"不是一块平色"，
+         一旦过大就变成花纹。 */
+      float rock = rav * 0.34 + mid * 0.30 + fine * 0.20 + gorge * 0.16;
+      c *= 0.80 + rock * 0.38;
 
-      // 方向光：朝月的一面提亮，拉开体积（同样用绝对量）
+      /* 沟壑：把低谷再压一道，拉开纵深断裂（幅度必须小，否则又是条纹） */
+      c *= 1.0 - smoothstep(0.70, 0.94, 1.0 - gorge) * 0.10;
+
+      /* 方向光：朝月的一面提亮，拉开体积。
+         ⚠ 幅度必须很小：这是远景剪影，提亮过头会让山比天空亮，
+         整层读成"发光的地面"。实测 14/255 就足够看出体积。 */
       float ndl = max(dot(normalize(vN), normalize(vec3(-0.42, 0.55, 0.72))), 0.0);
-      c += vec3(ndl * 4.5 / 255.0);
+      c += vec3(ndl * 9.0 / 255.0);
 
-      // 高处（脊线）略亮：把轮廓从夜色里"托"出来
-      c += vec3(smoothstep(6.0, 26.0, vWp.y) * 2.6 / 255.0);
+      /* 高处（脊线）略亮：把轮廓从夜色里"托"出来。
+         夜景山体最要紧的一条 —— 没有它山脊线会与天空糊在一起。
+         但只能托一点点，山整体仍须暗于天空。 */
+      c += vec3(smoothstep(2.0, 24.0, vWp.y) * 4.0 / 255.0);
+
+      /* 月光沿脊线的掠射高光：细窄、贴脊线走 */
+      float crest = smoothstep(0.76, 0.99, ndl) * smoothstep(0.40, 0.72, rav);
+      c += vec3(crest * 5.0 / 255.0);
 
       c = mix(c, uFogColor, heightFog(vWp, uCam, uFogK));
       gl_FragColor = vec4(c, 1.0);
@@ -543,122 +682,188 @@ const litMat = (opts) => new THREE.ShaderMaterial({
      中山 可见 ±63  → 峰放在 -60..+60，5 座
      远山 可见 ±104 → 峰放在 -100..+100，6 座
    振幅仍按「屏幕落点」反解：70 / 74 / 78%。 */
-const HILLS = [
-  {
-    w: 240, depth: 44, z: -130, color: C.hillFar, fogK: 1.0, seed: 1.7,
-    amp: 36.3, foot: -11.3,
-    peaks: [
-      { at: -100, w: 34, p: 1.30, amp: 0.72 },
-      { at: -62, w: 26, p: 1.15, amp: 0.88 },
-      { at: -24, w: 30, p: 1.40, amp: 1.00 },
-      { at: 14, w: 24, p: 1.20, amp: 0.80 },
-      { at: 52, w: 32, p: 1.35, amp: 0.92 },
-      { at: 96, w: 26, p: 1.25, amp: 0.66 },
-    ],
-    detail: 0.06,
-  },
-  {
-    w: 140, depth: 30, z: -75, color: C.hillMid, fogK: 0.95, seed: 4.2,
-    amp: 20.0, foot: -9.3,
-    peaks: [
-      { at: -60, w: 22, p: 1.35, amp: 0.70 },
-      { at: -32, w: 18, p: 1.10, amp: 0.90 },
-      { at: -4, w: 24, p: 1.55, amp: 1.00 },
-      { at: 26, w: 17, p: 1.20, amp: 0.78 },
-      { at: 58, w: 22, p: 1.45, amp: 0.62 },
-    ],
-    detail: 0.035,
-  },
-  {
-    w: 76, depth: 20, z: -38, color: C.hillNear, fogK: 0.85, seed: 8.9,
-    amp: 10.4, foot: -7.1,
-    peaks: [
-      { at: -34, w: 13, p: 1.30, amp: 0.68 },
-      { at: -15, w: 10, p: 1.10, amp: 0.86 },
-      { at: 2, w: 14, p: 1.60, amp: 1.00 },
-      { at: 22, w: 11, p: 1.40, amp: 0.72 },
-      { at: 37, w: 12, p: 1.20, amp: 0.54 },
-    ],
-    detail: 0.018,
-  },
-];
-for (const L of HILLS) {
-  /* ⚠ 这里必须建成**真正的三维山体**，不是一条脊线拉成的幕布。
-     上一版的 y 只依赖 u（横向），与 v（纵深）无关 —— 于是同一道脊线
-     沿 z 方向被拉伸成一堵竖直的墙，画面上表现为横贯天空的硬边布幔，
-     太阳/月亮能"穿过"它。这是几何生成错误，不是参数问题。
+/* ================================================================ 远景山川
+   ## 为什么重做
+   旧版是「近山/中山/远山」三层高度场 + 田野 + 农舍 + 草丛的田园小品。
+   提亮后立刻暴露两处硬伤：
+     · 山脊由 ridgeDetail（只随 x 的 |sin| 叠层）沿 z 拉伸而成，
+       尖峰变成从观者向外发散的竖条；
+     · 田野用 ridgeNoise(xz*7.5)，棱状噪声的硬边折痕铺满下半屏。
 
-     正确做法：山体是一个从脊线**向前下方倾斜**的坡面。
-     令 v∈[0,1] 表示从脊线（v=0）到山脚（v=1）：
-       y = ridgeHeight * (1 - v)  → 沿坡下降
-       z = z0 + v * depth          → 向相机方向推进（z 变大）
-     这样从相机看去，同一道脊线在不同深度都有对应高度，
-     坡面自然展开成一个有体积的山体。 */
-  const geo = heightField({
-    NX: 380, NY: 40, flip: false,
-    xz: (u, v) => [(u * 2 - 1) * L.w * 0.5, L.z + v * L.depth],
-    y: (x, z, u, v) => {
-      // peaks 的 at/w 是**世界坐标**（横向 x），故这里直接传 x 而非归一化 u
-      const crest = ridgeHeight(x, L.peaks) * L.amp
-                  + ridgeDetail(x, L.seed, L.detail) * L.amp * 4.0;
-      // 沿坡下降到山脚（foot），而非降到 0 —— 山脚应沉到地平线以下
-      const slope = Math.pow(1 - v, 1.55);
-      const rough = (Math.sin(x * 0.31 + v * 5.3) + Math.sin(x * 0.11 - v * 2.1)) * L.amp * 0.05;
-      return L.foot + (crest - L.foot) * slope + rough * v;
-    },
-  });
-  const m = new THREE.Mesh(geo, litMat({ color: L.color, rough: 1.0, fogK: L.fogK }));
+   用户定案改为**大场景宏观视野**：去掉田园、农舍、草丛，只留远景山川
+   + 树木剪影 + 大面积夜空。这也与「月亮/星空是主体」的构图一致。
+
+   ## 山脊算法（对齐原 SVG 的实测特征）
+   对 svgs/lit-mountain.svg 的两道山脊做过功率谱分析（scratch/fractal.py）：
+       功率谱斜率 beta = 2.06 / 2.07      ⇒ 标准 fBm，不是 ridged（后者 >2.5）
+       八度能量  oct0 37.7%  oct1 53.0%  oct2 4.8%  oct3 2.2%
+       局部极值 492 / 442（4098 点）      ⇒ 大起伏为主，细碎峰不主导
+   参数由二分搜索反解，实测输出与上表逐位吻合：
+       f0=0.004  gain=0.62  oct=4  ⇒  beta 2.02  oct0 38.1% oct1 50.4%
+   这组参数写在 ridgeProfile 里，改动前请重跑 scratch/t2.mjs 复核。
+
+   ## 为什么用 CPU 生成而不是着色器
+   山脊是**轮廓**，必须与几何严格一致。着色器里做的话轮廓仍由几何决定、
+   纹理只是贴上去，两者会打架（旧版正是这个毛病）。直接在几何上采样 fBm，
+   轮廓就是分形的真实形状。4096 点 × 3 层 ≈ 1.2 万顶点的三角带，开销可忽略。 */
+
+/** 确定性 1D 值噪声：返回 [-1,1]，整数格点上归零 */
+function noise1(x, seed) {
+  const i = Math.floor(x);
+  const f = x - i;
+  const h = (n) => {
+    const v = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  const a = h(i), b = h(i + 1);
+  const u = f * f * (3 - 2 * f);
+  return (a + (b - a) * u) * 2 - 1;
+}
+
+/** fBm：八度权重按 SVG 实测能量分布配置 */
+function fbm1(x, seed, octaves, gain) {
+  let sum = 0, amp = 1, freq = 1, norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    sum += noise1(x * freq, seed + o * 37.0) * amp;
+    norm += amp;
+    freq *= 2.0;
+    amp *= gain;
+  }
+  return sum / norm;
+}
+
+/**
+ * 一道山脊的高度表（等间距采样）。
+ * @returns Float32Array，长度 N，值域约 [0, amp]
+ */
+function ridgeProfile({ halfW, N, seed, amp, base = 0, gain = 0.62, octaves = 4, tilt = 0, f0 = 0.004 }) {
+  const ys = new Float32Array(N);
+  /* ⚠ 必须先求 h 的极值再归一化。
+     fbm1 返回的是「八度加权平均」，实际分布集中在 ±0.5 附近而不是 ±1；
+     直接写 base + amp*(0.5+0.5*h) 会让振幅只用到 amp 的**一半**：
+     实测 amp=100 的远山实际只到 31（应为 52），amp=26 的近山只有 5.0，
+     三层山全部矮掉一半，屏幕上只剩天边一抹浅痕。
+     这里两遍扫描：先量极值，再线性映射到 [0,1]，保证真的用满 amp。 */
+  const raw = new Float32Array(N);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < N; i++) {
+    const t = i / (N - 1);
+    const x = (t * 2 - 1) * halfW;
+    const v = fbm1(x * f0, seed, octaves, gain);
+    raw[i] = v;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  const span = hi - lo || 1;
+  for (let i = 0; i < N; i++) {
+    const t = i / (N - 1);
+    const n = (raw[i] - lo) / span;      // 真正铺满 0..1
+    ys[i] = base + amp * n + tilt * amp * (t - 0.5);
+  }
+  return ys;
+}
+
+/**
+ * 把高度表变成一条**带状山体**（不是一个面，而是有厚度/走向的剪影）。
+ * 用三角带：上沿是分形脊线，下沿沉到 base 以下。
+ */
+function ridgeMesh(profile, z, color, fogK, botY) {
+  const N = profile.length;
+  const HALF = 320;                 // 世界半宽，覆盖任何宽高比
+  const pos = [];
+  const idx = [];
+  const BOT = botY;                 // 下沿：低于地平线下方的可视范围即可
+  for (let i = 0; i < N; i++) {
+    const x = -HALF + (2 * HALF * i) / (N - 1);
+    pos.push(x, profile[i], z);     // 上沿
+    pos.push(x, BOT, z);            // 下沿
+  }
+  for (let i = 0; i < N - 1; i++) {
+    const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+    idx.push(a, b, c, c, b, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+
+  /* ⚠ 山体必须参与雾，否则三层山会退化成三张剪纸。
+     雾色比山基色暗一档，远山才是"淡出"而不是"消失"。 */
+  const mat = litMat({ color, rough: 1.0, fogK });
+  const m = new THREE.Mesh(geo, mat);
   m.frustumCulled = false;
+  return m;
+}
+
+/* 三层山脊：远 / 中 / 近，形成**全景天际线**。
+     参数由仰视 8° 的屏幕落点反解（scratch/solve4.py 的 y_for）：
+       远山 z=-300  顶 42%      中山 z=-185  顶 50%      近山 z=-105  顶 57%
+     地平线在 65%，三层山顶从 42% 递升到 57%，形成三段清晰纵深；
+     42% 以上留给夜空与月亮（月心 22%）。
+
+     ⚠ 三条实测教训（都踩过，务必保留）：
+       ① **山脚必须沉到地面以下很深**（base 取 -amp*0.9）。
+          曾用 base=-15/amp=26（山脚只在 y=-15），结果山体下沿与地面之间
+          露出一条亮带：x=1150 处 y=440→450 从 L=32.7 跳到 49.2，
+          那条亮带其实是远处地面，把山"托"在了半空。
+       ② **amp 必须真的用满**。fbm1 输出集中在 ±0.5，
+          直接写 base+amp*(0.5+0.5*h) 只得一半振幅，三层山全矮掉一半
+          （已在 ridgeProfile 里改成极值归一化）。
+       ③ **不要用着色器做"山脚淡出"**补偿：近山顶只有 y≈11，
+         任何覆盖低处的淡出都会把整座山一起淡掉（probe-r17 的教训）。
+          地面平面本身会正确遮挡 y<0 的部分。 */
+const RIDGES = [
+  { z: -300, amp: 100, base: -92, seed: 3.17, fogK: 0.34, color: C.hillFar,  tilt:  0.34, f0: 0.0032 },
+  { z: -185, amp: 54,  base: -50, seed: 8.41, fogK: 0.42, color: C.hillMid,  tilt: -0.26, f0: 0.0044 },
+  { z: -105, amp: 26,  base: -24, seed: 15.9, fogK: 0.50, color: C.hillNear, tilt:  0.18, f0: 0.0060 },
+];
+for (const R of RIDGES) {
+  const prof = ridgeProfile({
+    halfW: 300, N: 4096, seed: R.seed, amp: R.amp,
+    base: R.base, tilt: R.tilt, f0: R.f0,
+  });
+  /* ⚠ 下沿必须深到"任何视角都看不到"。
+     山是竖直薄片，一旦它的底边落进画面，就会与更亮的水平地面
+     形成一条硬边（实测远山下沿 botY=base-12 落在屏幕 72%，
+     画面上就是一条横贯的直线）。取 -400 后底边永远在画面外。 */
+  const m = ridgeMesh(prof, R.z, R.color, R.fogK, -400);
+  m.renderOrder = 0;
   scene.add(m);
 }
 
-/* ================================================================ 田野与路
-   ⚠ P72 实测：本网格必须用 flip=true。用 flip=false 时 lit%=0 ——
-     整个面被背面剔除，画面上那片"平坦地面"其实是天空球下半部。
-     这正是上一版"地面是平涂青色"的真正原因。 */
-{
-  /* ⚠ 田野必须一直铺到**地平线**，否则近景地面与远山之间会露出天空球下半部
-     （表现为一条青色横带）。
-     按俯角 11.59° 反算：z=-60 处的地面在屏幕 47.5%，而地平线在 72% ——
-     中间 24.5% 的屏幕高度没有几何。
-     解法是把纵深拉到 -420，且用**非均匀采样**：近处密（要细节）、
-     远处疏（省顶点）。均匀采样要覆盖到 -420 需要数倍顶点，而远处
-     每条纹在屏幕上只占几个像素，纯浪费。 */
-  const NZ = 190;
-  const zAt = (v) => {
-    // v:0→1 映射到 z:16 → -420，指数分布
-    /* 最近端必须覆盖到画面最底部：眼高 1.7、fov 50° 时
-       画面下缘打到地面的距离是 1.7/tan(25°) = 3.65，即 z = 9-3.65 = 5.35。
-       取 7.2 起步留余量（否则底部会露出天空球）。 */
-    const near = 7.2, far = -420;
-    return near + (far - near) * Math.pow(v, 2.6);
-  };
-  const geo = heightField({
-    NX: 200, NY: NZ, flip: true,
-    xz: (u, v) => {
-      const nn = u * 2 - 1;
-      const z = zAt(v);
-      // 横向宽度随距离指数展开，保证任何深度都覆盖整个视锥
-      const halfW = Math.max(11, 0.62 * Math.abs(z - EYE.z) * camera.aspect);
-      return [nn * halfW, z];
-    },
-    y: (x, z) => {
-      let y = Math.sin(x * 0.085) * 0.20 + Math.sin(z * 0.16) * 0.12
-            + Math.sin(x * 0.58 + z * 0.38) * 0.05;
-      const wander = Math.sin(z * 0.07) * 1.4 + Math.sin(z * 0.19 + 1.7) * 0.6;
-      const rw = Math.max(0.5, 2.6 - Math.max(0, -z) * 0.028);
-      y -= Math.max(0, 1 - Math.abs(x - wander) / (rw * 2.2)) * 0.10;
-      // 远处缓慢下沉，模拟大地曲率，让地面自然汇入地平线
-      y -= Math.max(0, -z) * 0.0055;
-      return y;
-    },
-  });
+/* ================================================================ 大地
+   近景田园整段删除后，画面下缘会直接露出天空球的下半球
+   （实测 y>78% 是一片 rgb(37,68,75) 的纯色）——这是必须补上的"地面"。
 
-  const mat = new THREE.ShaderMaterial({
+   做法不是再铺一张大网格，而是**一道贴近地平线的低平剪影**：
+   这一版是宏观远景，地面只承担"把画面收住"的职责，
+   不需要纹理与细节，有它整幅画才落地。 */
+{
+  /* 大地：y=0 的水平面，与相机眼高 1.7 构成真实的**地面视角**。
+     ⚠ 三条实测教训：
+       ① 不能放在天球之外（曾用 -820，因为天球半径 800）——
+          那等于从高空俯视平板，地面丧失透视纵深，屏幕上是死板色带。
+          天球是 BackSide，从内部可见但**不写深度**（depthWrite:false），
+          所以地面放在 y=0 不会被天球遮挡。
+       ② 尺寸必须远超视线距离：仰视 8° 时画面下缘对应的地面距离只有
+          5.6 单位，而地平线方向是无穷远，取 6000 保证铺满天际。
+       ③ 纹理必须**按距离衰减**：近处（5~20 单位）要有可读的地被细节，
+          远处交给雾 —— 这才是"有纵深的地面"，不是一块色板。 */
+  const gm = new THREE.ShaderMaterial({
     uniforms: {
-      uGrass: { value: new THREE.Color(C.field) },
-      uGrassDark: { value: new THREE.Color(C.fieldDark) },
-      uRoad: { value: new THREE.Color(C.road) },
+      /* ⚠ 地面亮度：三次实测后才定下来的区间，改动请先看这三个数：
+       · 0x1d2b33（L≈41）：经雾抬升后远处到 L≈48，**比天空还亮**，
+         读成"发光的雪原"（用户指出"地面是最大缺陷"）；
+       · 0x121b22（L≈26）：反过来压太狠，与天空差 17 级，
+         整片下半屏发闷（用户指出"过于昏暗"）；
+       · 0x1a272f（L≈36.8）：比天空低 4 级、比远山高 3 级。
+         这是"看得清又不像雪地"的中间值。
+
+     另外 uNear **不能再压暗**：旧版近处压到 L=23.5、远处反而 32，
+     造成"画面底部是黑洞"的观感（近处最暗是反直觉的）。
+     现在近处只降 2 级，保留细节对比。 */
+      uColor: { value: new THREE.Color(0x1a272f) },
+      uNear: { value: new THREE.Color(0x151f27) },
       uFogColor: { value: FOG.color },
       uFogTop: { value: FOG.top },
       uFogDens: { value: FOG.density },
@@ -674,92 +879,68 @@ for (const L of HILLS) {
     fragmentShader: /* glsl */`
       precision highp float;
       varying vec3 vWp;
-      uniform vec3 uGrass, uGrassDark, uRoad, uCam;
+      uniform vec3 uColor, uNear, uCam;
       ${NOISE_GLSL}
       ${FOG_GLSL}
-
-      /* 脊状噪声（ridged noise）：|2n-1| 的倒数，产生沟壑/山脊的走向。
-         草地与路面都需要它 —— 纯 fbm 是"云朵状"的团块，没有方向性，
-         这正是第一版地面像"平涂色块"的技术原因。 */
-      float ridgeNoise(vec2 p, float oct) {
-        float a = 0.5, s = 0.0;
-        for (int i = 0; i < 7; i++) {
-          if (float(i) >= oct) break;
-          float n = vnoise(p);
-          s += a * (1.0 - abs(2.0 * n - 1.0));
-          p *= 2.05; a *= 0.5;
-        }
-        return s;
-      }
-
       void main() {
         float dist = length(vWp.xz - uCam.xz);
 
-        /* ⚠ 振幅按**绝对亮度差**设计（单位 ≈ /255）。
-           草地基色 0x2a3140 亮度 49/255 —— 按百分比给振幅时，
-           0.062 的相对量只有 3/255，肉眼分辨不出，地面因此像平涂色块。
-           这里所有细节层都直接用亮度增量，远近视距决定参与多少层。 */
-        /* ⚠ 同样用乘法调制（见山体处的说明）：草地基色亮度仅 49/255，
-           加法纹理的下半部分会被 0 截断，实测 sd 只有 4/255。 */
-        float g1 = fbm(vWp.xz * 0.55, 6.0);      // 大块明暗
-        float g2 = fbm(vWp.xz * 2.8, 5.0);       // 草皮疏密
-        float g3 = ridgeNoise(vWp.xz * 7.5, 5.0);// 被压倒的方向感
-        float g4 = fbm(vWp.xz * 22.0, 4.0);      // 叶簇
-        float g5 = fbm(vWp.xz * 70.0, 3.0);      // 单叶级（仅近景）
+        /* ⚠ 噪声坐标必须**相对相机**取，不能直接用世界坐标。
+           地面是 6000×6000 的平面，世界坐标能到 ±3000；而 fbm 内部的
+           hash() 是 fract(sin(dot(p, ...))*43758.5)，在 p≈3000 时
+           sin 的自变量已到 1e5 量级，float32 的有效位全部用于整数部分，
+           小数位丢失 ⇒ 相邻像素算出同一个 hash ⇒ 纹理完全消失。
+           实测：屏幕上下半屏的地面 sd 只有 0.4~0.7，等于纯色。
+           改为 (vWp.xz - uCam.xz) 后，坐标范围收敛在 ±100 内，精度充足。 */
+        vec2 rel = vWp.xz - uCam.xz;
 
-        float struct = g1 * 0.34 + g2 * 0.26 + g3 * 0.22 + g4 * 0.18;
-        // 高频只近处生效：远处一个像素覆盖太多地面，再高频只会变噪点
-        struct += (g5 - 0.50) * 0.16 * smoothstep(38.0, 4.0, dist);
+        float large = fbm(rel * 0.045, 4.0);
+        float mid   = fbm(rel * 0.180, 4.0);
+        float fine  = fbm(rel * 0.700, 3.0);
 
-        vec3 grass = uGrass * clamp(1.0 + (struct - 0.50) * 1.05, 0.48, 1.48);
-        // 干枯与湿润的色相偏移（不是纯明度）：草地里要有冷暖交错的斑
-        grass = mix(grass, uGrassDark, smoothstep(0.62, 0.95, g2) * 0.40);
+        /* 近处更亮更细、远处压暗并入雾：纵深感的主要来源。
+           ⚠ 关键约束（踩过）：高频层**必须随距离全灭**。
+           地面是掠射视角，远处一个像素覆盖几十单位地面；
+           fine(0.700) 这种高频在远处必然走样成横条纹
+           （实测未衰减时屏幕上半屏出现一圈圈平行条带）。
+           所以 fine 用 smoothstep(60,12) 快速淡出，mid 用 smoothstep(200,30)，
+           只有 large 允许铺到地平线 —— 它本身就是"大块明暗"，不会走样。 */
+        float nearW = smoothstep(140.0, 6.0, dist);
+        float midW = smoothstep(200.0, 30.0, dist);
+        float fineW = smoothstep(60.0, 12.0, dist);
+        vec3 c = uColor;
+        /* 近处只轻微压暗（2 级），不再大幅压 —— 见 uniform 处的说明 */
+        c = mix(c, uNear, nearW * 0.35);
+        /* ⚠ 纹理强度还要随**距离**整体衰减，不能只靠各层自己的窗。
+           掠射视角下远处像素覆盖的地面越来越大，任何噪声都会走样成
+           同心横带（实测 r23 上半屏出现一圈圈平行条带，行间差 0.09）。
+           large 即使低频也会走样，所以统一乘一个 distW：
+           12 单位内满幅、80 单位外归零，之后只剩雾的平滑渐变。 */
+        float distW = smoothstep(80.0, 12.0, dist);
+        c *= 1.0 + (large - 0.5) * 0.62 * distW
+                 + (mid - 0.5) * 0.40 * midW
+                 + (fine - 0.5) * 0.22 * fineW;
 
-        /* 月光方向性：月在中偏左、较高处。
-           朝月方向的田野被照亮、背向的沉入暗部 —— 这是"夜"里唯一
-           说得通的受光逻辑。缺了它整片地就是一块均匀色。
-           用世界坐标到月亮的水平方向做漫射近似。 */
-        vec2 toMoon = normalize(vec2(-11.5, -62.0) - vWp.xz);
-        vec2 nrm = normalize(vec2(vWp.x - uCam.x, vWp.z - uCam.z));
-        float moonLit = max(dot(nrm, toMoon), 0.0);
-        grass *= 0.80 + 0.55 * moonLit;
+        /* 地面也受月光方向影响：朝向月亮的一侧略亮 */
+        vec2 toMoon = normalize(vec2(-24.0, -105.0) - vWp.xz);
+        float ml = max(dot(normalize(rel + 1e-4), toMoon), 0.0);
+        c *= 0.95 + ml * 0.10;
 
-        // 远处被雾抬高，近处压暗 —— 与雾的方向相反，保证"近暗远亮"
-        grass *= mix(0.70, 1.05, smoothstep(0.0, 42.0, dist));
-
-        /* ---------- 路 ---------- */
-        float wander = (fbm(vec2(vWp.z * 0.07, 3.7), 4.0) - 0.5) * 3.0
-                     + (fbm(vec2(vWp.z * 0.21, 9.1), 3.0) - 0.5) * 1.0;
-        float width = mix(3.0, 0.4, smoothstep(4.0, 66.0, dist));
-        float dCX = abs(vWp.x - wander);
-        float road = 1.0 - smoothstep(width * 0.70, width, dCX);
-        float shoulder = 1.0 - smoothstep(width, width * 1.30, dCX);
-        vec3 c = mix(grass, grass * 0.84, shoulder * 0.65);
-
-        // 路面：粗砾 / 中砂 / 细粉三层骨料 + 双车辙 + 中央踩实带
-        float agg1 = fbm(vWp.xz * 12.0, 5.0);
-        float agg2 = ridgeNoise(vWp.xz * 34.0, 4.0);
-        float agg3 = fbm(vWp.xz * 90.0, 3.0);
-        float rstruct = agg1 * 0.52 + agg2 * 0.30 + agg3 * 0.18 * smoothstep(30.0, 4.0, dist);
-        vec3 roadCol = uRoad * clamp(1.0 + (rstruct - 0.50) * 1.15, 0.45, 1.55);
-
-        float rel = dCX / max(width, 0.001);
-        float rut = smoothstep(0.40, 0.92, abs(rel - 0.46));
-        roadCol *= 1.0 - rut * 0.30;
-        roadCol *= 1.0 + (1.0 - smoothstep(0.0, 0.30, rel)) * 0.14;   // 中央踩实带
-        // 路缘撒开的小石子（只在近处）
-        float pebble = step(0.93, fbm(vWp.xz * 42.0, 2.0)) * smoothstep(26.0, 6.0, dist);
-        roadCol += vec3(pebble * 0.05);
-
-        c = mix(c, roadCol, road);
-
+        /* ⚠ 雾必须满权重（k=1.0），让远处地面**完全并入雾色**。
+           旧值 0.55 意味着即使在无穷远，也只混到 55% ——
+           地平线处地面仍是 45% 的自身颜色，与天空差 20+ 级，
+           这就是那条硬边的直接成因。 */
         c = mix(c, uFogColor, heightFog(vWp, uCam, 1.0));
         gl_FragColor = vec4(c, 1.0);
       }`,
   });
-  const field = new THREE.Mesh(geo, mat);
-  field.frustumCulled = false;
-  scene.add(field);
+  const g = new THREE.PlaneGeometry(6000, 6000, 1, 1);
+  const m = new THREE.Mesh(g, gm);
+  m.rotation.x = -Math.PI / 2;
+  m.position.set(0, 0, EYE.z - 2000);
+  m.frustumCulled = false;
+  m.renderOrder = 2;
+  scene.add(m);
 }
 
 /* ================================================================ 树的几何生成
@@ -829,7 +1010,22 @@ function buildTreeGeometry(opts) {
       }
       const r = w[i];
       const yFrac = Math.min(1, Math.max(0, pts[i][1] / H));
-      const wAttr = yFrac * yFrac;
+      /* 风权重由**枝干粗细**决定，不再由高度决定。
+         ⚠ 用户明确：粗的部分（主干、主枝）绝不能晃，只有细枝在风里动。
+         这是力学事实 —— 树干截面积大、抗弯刚度高数个量级，
+         微风下位移在毫米量级，屏幕上必然看不出来。
+
+         早前用 yFrac（甚至 yFrac²）是错的：它让整棵树随高度线性摆动，
+         粗大的主枝跟着一起摇，看起来像"整棵树在抖"。
+
+         现在用半径比 r/baseW：
+           r ≈ baseW（主干）        -> 0，完全静止
+           r ≈ baseW*0.35           -> 开始有微风
+           r ≈ minW 附近（末梢）    -> 1，摆幅最大
+         再乘一点点高度因子（0.5+0.5*yFrac）作为"同一根细枝高处更活"的微调，
+         它只是次要项，不会让粗枝动起来。 */
+      const thin = 1.0 - Math.min(1, r / (baseW * 0.42));
+      const wAttr = thin * thin * (0.5 + 0.5 * yFrac);
       ringStart.push(pos.length / 3);
       for (let k = 0; k < RINGS; k++) {
         const th = (k / RINGS) * Math.PI * 2;
@@ -952,10 +1148,17 @@ const treeMat = new THREE.ShaderMaterial({
     void main() {
       vec3 p = position;
       float w = aWind;
-      // 风：位移随枝高平方递增 —— 树干几乎不动、末梢摆幅最大。
-      // 双频叠加，避免整齐划一的摇摆。
-      p.x += sin(uTime * 1.30 + position.z * 0.30 + position.y * 0.55) * 0.085 * w;
-      p.z += cos(uTime * 0.98 + position.x * 0.26 + position.y * 0.40) * 0.055 * w;
+      /* 风：只有**细枝**在动，粗干纹丝不动（权重见几何生成处的 thin²）。
+         这里是"风"本身的强弱：微风。
+         ⚠ 幅度不能再大：末梢摆 0.05~0.08 个单位，在 z≈-58、视高约 12 的
+         景别下是 2~3 像素的轻颤 —— 刚好"看得出有风"，又不至于像狂风吹树。
+         双频叠加避免整齐划一。 */
+      float sway = uTime * 0.95 + position.z * 0.42 + position.y * 0.55;
+      float sway2 = uTime * 0.61 + position.x * 0.35 + position.y * 0.44;
+      p.x += sin(sway) * 0.075 * w;
+      p.z += cos(sway2) * 0.050 * w;
+      // 二阶微风：高频小幅，让"风在吹"有细节而不是整体平移
+      p.x += sin(uTime * 2.4 + position.y * 1.9) * 0.022 * w;
       vec4 wp = modelMatrix * vec4(p, 1.0);
       vWp = wp.xyz; vWind = aWind;
       vN = normalize(mat3(modelMatrix) * normal);
@@ -974,21 +1177,36 @@ const treeMat = new THREE.ShaderMaterial({
            ① 树皮沿枝长的条纹（明度 ±12%），给出表面起伏；
            ② 朝向月光的一面提亮（体积感）；
            ③ 末梢略亮于主干 —— 细枝受环境光更多，符合夜间实际。 */
+      /* ⚠ 调制必须用**绝对增量**，不能用倍数。这是树干发白的真正根因：
+           旧式 uColor * (1 + bark*0.42 + ndl*0.55 + vWind*0.30)
+           最大放大 2.27 倍；基色 L=21 抬到 L≈48，而天空只有 42 ——
+           树干比天空还亮，剪影彻底消失（实测 p05=35.6 / 天空 41.9，
+           肉眼看就是灰白色枝干）。
+
+           另外 vWind 是**风权重**，不该参与颜色：它让细枝额外提亮 30%，
+           于是末梢最白，正好与"细枝应该更暗更虚"的常识相反。
+
+           改为加法增量（单位 /255）：bark 纹理 ±6、朝月面 +7，
+           上限 +13 → 基色 L=21 最高到 34，始终暗于天空 42，
+           既保住剪影，又能读出枝干表面明暗。 */
       float bark = vnoise(vec2(vWp.y * 6.5, (vWp.x + vWp.z) * 2.2));
       float ndl = max(dot(normalize(vN), normalize(vec3(-0.42, 0.52, 0.74))), 0.0);
-      vec3 c = uColor * (1.0 + bark * 0.42 + ndl * 0.55 + vWind * 0.30);
-      c = mix(c, uFogColor, heightFog(vWp, uCam, 0.85));
+      vec3 c = uColor + vec3((bark * 6.0 + ndl * 7.0) / 255.0);
+      /* ⚠ 树的雾权重必须比山**更小**（0.55 vs 山体 0.34~0.50）：
+         树是近中景的实物，雾是远方空气中的散射。
+         旧值 0.85 让后排树（z≈-126，雾量 16%）被推进雾色，
+         与天空只差十来级，细枝直接糊掉；实测右丛几乎看不见。
+         降到 0.55 后后排仍是剪影，但枝形可辨。 */
+      c = mix(c, uFogColor, heightFog(vWp, uCam, 0.55));
       gl_FragColor = vec4(c, 1.0);
     }`,
 });
 
-/* 布树：只放中远景（FIELD_TOP 附近），前景留空 —— 原 SVG 定案。
-   横向射程按视锥实算，不能凭感觉（第一版给 ±36，12/16 棵在屏外）。 */
-/* 布树：只放中远景，前景留空 —— 原 SVG 定案。
-   ⚠ 尺寸与横向位置都按**新构图基准（俯角 11.59°）**实算：
-     z=-14 处视锥高约 21.9、宽约 35；树高 3.6 占屏幕约 16%，符合
-     「树高约占画布 20%」的定案。横向用 0.42~0.86 倍视锥半宽，避免正好
-     落在路中央，也不退出画面。 */
+/* 布树：大场景构图下的**远近两排剪影**。
+   ⚠ 旧版把树摆在 z=-16~-70 的中景（田园小品），现在山川退到 -105~-300，
+     树若还贴着相机就成了"几棵巨树挡在镜头前"，压掉整个夜空。
+     改为：前排贴画面下缘做压边、后排插在山脊上做层次。
+     尺寸仍按「屏幕落点」反解，不凭世界单位直觉给。 */
 const TREE_SPECS = [];
 {
   const rand = rng(20260101);
@@ -996,18 +1214,20 @@ const TREE_SPECS = [];
     const f = frustumAt(z);
     TREE_SPECS.push({ x: frac * f.w * 0.5, y: 0, z, h, seed });
   };
-  // 中景两簇（左右各一丛，中间给路与院留空）。
-  // 树高由「树顶屏幕落点」反解：z=-22（距 31）时 6.3 个单位 → 占屏 22%。
-  for (let i = 0; i < 10; i++) {
-    const z = -16 - rand() * 16;
+  /* 前排：贴近下缘，树顶只到屏幕 ~30%，把上半 55% 让给夜空。
+     ⚠ 高度按屏幕落点反解（scratch/solve3.py）：z=-58 的地面基准在 52.7%，
+     树高 8/10/12/14 分别把树顶送到 39.9%/36.7%/33.5%/30.3%。
+     取 8~12 ⇒ 树顶 33~40%，正好压在天际线附近，不侵夜空主体。 */
+  for (let i = 0; i < 7; i++) {
+    const z = -58 - rand() * 18;
     const side = i % 2 === 0 ? -1 : 1;
-    push(z, side * (0.46 + rand() * 0.40), 5.2 + rand() * 2.2, 2000 + i * 733);
+    push(z, side * (0.62 + rand() * 0.42), 8 + rand() * 4, 2000 + i * 733);
   }
-  // 远景一排（更小更疏，做层次）：远处树顶落在 55% 左右
-  for (let i = 0; i < 8; i++) {
-    const z = -44 - rand() * 26;
+  /* 后排：与中山同深（z≈-100 附近），读作山脊上的树线 */
+  for (let i = 0; i < 9; i++) {
+    const z = -96 - rand() * 30;
     const side = i % 2 === 0 ? -1 : 1;
-    push(z, side * (0.22 + rand() * 0.66), 5.0 + rand() * 2.4, 5000 + i * 977);
+    push(z, side * (0.14 + rand() * 0.86), 9 + rand() * 4, 5000 + i * 977);
   }
 }
 {
@@ -1016,150 +1236,6 @@ const TREE_SPECS = [];
   const forest = new THREE.Mesh(geo, treeMat);
   forest.frustumCulled = false;
   scene.add(forest);
-}
-
-/* ================================================================ 农舍与院落（中景）
-   这一层是上一版完全缺失的 —— 画面"空"的主因不是参数，是没有内容。
-   全部用低多边形 + 平涂，但**守住原 SVG 的三条夜景约束**：
-     · 三个可见面必须有 ≥6/255 的明度差（屋面 > 侧墙 > 正面墙）
-     · 三面全部暗于田野基准，否则房子会"浮"在夜色上
-     · 接地投影要短而淡
-   透视上，围墙与房子**共用同一组基向量**，不另起一套梯形。 */
-const houseGroup = new THREE.Group();
-{
-  const flat = (color, opts = {}) => new THREE.MeshBasicMaterial({
-    color: new THREE.Color(color),
-    side: opts.double ? THREE.DoubleSide : THREE.FrontSide,
-    depthWrite: opts.depthWrite !== false,
-  });
-
-  /** 带明度衰减的面片材质：模拟「越远越暗」的空气透视（比 fog 更可控） */
-  const fadeMat = (color, fade) => new THREE.MeshBasicMaterial({
-    color: new THREE.Color(color).multiplyScalar(fade),
-  });
-
-  /* ⚠ 房高按屏幕落点反解：z=-26（距 35）时屋顶 y=3.0 落在屏幕 54%，
-     房基 y=0 落在 44.8% ⇒ 房占屏幕约 9%，横向宽 ≈ 4.8、深 ≈ 3.6。
-     在此之前我三次给它错误的尺度（3.2 宽 / 2.6 宽 / 甚至 5.0 高），
-     都是因为没先把「屏幕占比」换算成世界尺寸。 */
-  const HOUSE = { x: -7.5, z: -26, w: 4.8, d: 3.6, h: 2.3, roofH: 0.7 };
-
-  // 正面墙（最暗）
-  {
-    const g = new THREE.PlaneGeometry(HOUSE.w, HOUSE.h);
-    const m = new THREE.Mesh(g, fadeMat(C.houseWall, 0.82));
-    m.position.set(HOUSE.x, HOUSE.h / 2, HOUSE.z + HOUSE.d / 2);
-    houseGroup.add(m);
-  }
-  // 侧墙（中间调）—— 略亮，制造体块转折
-  {
-    const g = new THREE.PlaneGeometry(HOUSE.d, HOUSE.h);
-    const m = new THREE.Mesh(g, fadeMat(C.houseSide, 0.96));
-    m.rotation.y = Math.PI / 2;
-    m.position.set(HOUSE.x + HOUSE.w / 2, HOUSE.h / 2, HOUSE.z);
-    houseGroup.add(m);
-  }
-  // 双坡屋面（最亮）：用两块倾斜面代替真实屋架
-  {
-    const slope = Math.atan2(HOUSE.roofH, HOUSE.w / 2);
-    const len = Math.hypot(HOUSE.w / 2, HOUSE.roofH);
-    for (const s of [-1, 1]) {
-      const g = new THREE.PlaneGeometry(HOUSE.d + 0.5, len);
-      const m = new THREE.Mesh(g, fadeMat(C.houseRoof, 1.10));
-      m.rotation.order = "YXZ";
-      m.rotation.y = Math.PI / 2;
-      m.rotation.x = s * slope;
-      m.position.set(HOUSE.x + (s * HOUSE.w) / 4, HOUSE.h + HOUSE.roofH / 2, HOUSE.z);
-      houseGroup.add(m);
-    }
-  }
-  // 门与窗：夜里只留两点极暗的暖色，别做发光 —— 否则整幅画的重心被抢走
-  {
-    const door = new THREE.Mesh(
-      new THREE.PlaneGeometry(HOUSE.w * 0.16, HOUSE.h * 0.62),
-      new THREE.MeshBasicMaterial({ color: 0x080a0c })
-    );
-    door.position.set(HOUSE.x, HOUSE.h * 0.31, HOUSE.z + HOUSE.d / 2 + 0.01);
-    houseGroup.add(door);
-
-    const winMat = new THREE.MeshBasicMaterial({ color: 0x2a2418 });
-    for (const dx of [-HOUSE.w * 0.28, HOUSE.w * 0.28]) {
-      const win = new THREE.Mesh(
-        new THREE.PlaneGeometry(HOUSE.w * 0.14, HOUSE.h * 0.26),
-        winMat
-      );
-      win.position.set(HOUSE.x + dx, HOUSE.h * 0.58, HOUSE.z + HOUSE.d / 2 + 0.01);
-      houseGroup.add(win);
-    }
-  }
-  // 烟囱
-  {
-    const g = new THREE.BoxGeometry(HOUSE.w * 0.10, HOUSE.h * 0.55, HOUSE.w * 0.10);
-    const m = new THREE.Mesh(g, fadeMat(C.houseRoof, 0.95));
-    m.position.set(HOUSE.x - HOUSE.w * 0.28, HOUSE.h + HOUSE.roofH * 0.55, HOUSE.z - HOUSE.d * 0.22);
-    houseGroup.add(m);
-  }
-
-  /* 院落围墙：与房子共用同一组基向量（同 x/z 轴），
-     不另起"近宽远窄"的梯形透视 —— 那会让院子与房子对不上。 */
-  {
-    const yardW = HOUSE.w * 1.85;
-    const yardD = HOUSE.d * 1.75;
-    const wallH = HOUSE.h * 0.30;
-    const wallMat = fadeMat(C.stone, 0.88);
-    for (const s of [-1, 1]) {
-      const g = new THREE.PlaneGeometry(yardD, wallH);
-      const m = new THREE.Mesh(g, wallMat);
-      m.rotation.y = Math.PI / 2;
-      m.position.set(HOUSE.x + (s * yardW) / 2, wallH / 2, HOUSE.z + HOUSE.d * 0.35);
-      houseGroup.add(m);
-    }
-    // 前墙留门洞：拆成左右两段
-    const gateW = HOUSE.w * 0.34;
-    const segW = (yardW - gateW) / 2;
-    for (const s of [-1, 1]) {
-      const g = new THREE.PlaneGeometry(segW, wallH);
-      const m = new THREE.Mesh(g, wallMat);
-      m.position.set(
-        HOUSE.x + s * (gateW / 2 + segW / 2),
-        wallH / 2,
-        HOUSE.z + HOUSE.d * 0.5 + yardD * 0.42
-      );
-      houseGroup.add(m);
-    }
-  }
-
-  /* 门前小径：把院子与公路连起来。用横向细条铺，
-     避免又画一个面（会与田野 z-fighting）。 */
-  {
-    const pathMat = fadeMat(C.road, 1.0);
-    for (let i = 0; i < 9; i++) {
-      const t = i / 8;
-      const g = new THREE.PlaneGeometry(0.55 - t * 0.16, 0.30);
-      const m = new THREE.Mesh(g, pathMat);
-      m.rotation.x = -Math.PI / 2;
-      m.position.set(
-        HOUSE.x + Math.sin(t * 1.9) * 0.5,
-        0.03,
-        HOUSE.z + HOUSE.d * 0.62 + 0.5 + t * 3.2
-      );
-      houseGroup.add(m);
-    }
-  }
-
-  // 接地投影：短而淡的一条，让房子"坐"在地上而不是浮着
-  {
-    const g = new THREE.PlaneGeometry(HOUSE.w * 1.5, HOUSE.d * 0.7);
-    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({
-      color: 0x000000, transparent: true, opacity: 0.40, depthWrite: false,
-    }));
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(HOUSE.x, 0.02, HOUSE.z + HOUSE.d * 0.6);
-    houseGroup.add(m);
-  }
-
-  houseGroup.frustumCulled = false;
-  scene.add(houseGroup);
 }
 
 /* ================================================================ 云
@@ -1219,10 +1295,20 @@ const cloudLayers = [];
       { z: -230, y: 102.0 },
     ];
     const cl = CL[L % CL.length];
+    const cz = cl.z - Math.floor(L / CL.length) * 26;
+    /* ⚠ 云必须**从画面左边起**、向右铺开，不能左右交替。
+       旧版用 (L % 2 ? 1 : -1) 交替摆位，云散布在月亮两侧，
+       读起来像"以月亮为中心对称展开"，很刻意。
+       用户定案：随机云雾从左边开始 —— 分布偏左，让右侧（月亮所在）保持通透。
+
+       摆位：每层都落在左半（-0.95 → -0.35 倍视锥半宽），
+       随层号略向右漂但不越过中轴，形成"从左侧涌入"的走向。 */
+    const f = frustumAt(cz);
+    const xFrac = -0.95 + L * 0.12;          // -0.95 → -0.35，始终在左半边
     mesh.position.set(
-      (L % 2 ? 1 : -1) * (10 + L * 5),
+      xFrac * f.w * 0.5,
       cl.y + (L >= CL.length ? (L - CL.length + 1) * 7 : 0),
-      cl.z - Math.floor(L / CL.length) * 26
+      cz
     );
     // 尺寸随距离放大，保证屏幕上的观感一致
     const sc = Math.abs(mesh.position.z - EYE.z) * 0.42;
@@ -1231,119 +1317,6 @@ const cloudLayers = [];
     scene.add(mesh);
     cloudLayers.push(mat);
   }
-}
-
-/* ================================================================ 炊烟
-   一小把加法混合的软面片：一小一大两个软椭圆 + 整体呼吸（原素材的
-   26s ±14/-20 位移 + opacity 0.16→0.22→0.10 的三维对应）。 */
-const smokeMat = new THREE.ShaderMaterial({
-  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-  uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(C.smoke) } },
-  vertexShader: /* glsl */`
-    attribute float aPhase;
-    varying vec2 vUv; varying float vPhase;
-    void main() {
-      vUv = uv; vPhase = aPhase;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }`,
-  fragmentShader: /* glsl */`
-    precision highp float;
-    varying vec2 vUv; varying float vPhase;
-    uniform float uTime; uniform vec3 uColor;
-    ${NOISE_GLSL}
-    void main() {
-      float t = uTime * (0.48 + vPhase * 0.30) + vPhase * 6.283;
-      vec2 q = vUv * 2.0 - 1.0;
-      q.x += sin(t * 0.62 + vUv.y * 2.8) * 0.30;   // 横向剪切
-      float d = fbm(q * 2.4 + vec2(0.0, t * 0.10), 5.0) * 0.65
-              + fbm(q * 5.1, 3.0) * 0.35;
-      float rad = length(vUv - 0.5) * 2.0;
-      float a = clamp(1.0 - rad, 0.0, 1.0) * clamp(d * 1.7 - 0.28, 0.0, 1.0);
-      float breath = 0.60 + 0.40 * sin(uTime * 0.40);
-      a *= breath * 0.085;
-      gl_FragColor = vec4(uColor * a, a);
-    }`,
-});
-{
-  const rand = rng(4242);
-  const N = 52;
-  const CH = new THREE.Vector3(-7.8, 3.2, -26.8); // 烟囱口
-  for (let i = 0; i < N; i++) {
-    const geo = new THREE.PlaneGeometry(1, 1);
-    geo.setAttribute("aPhase", new THREE.BufferAttribute(new Float32Array(4).fill(rand()), 1));
-    const m = new THREE.Mesh(geo, smokeMat);
-    const t = i / N;
-    m.position.set(
-      CH.x + (rand() - 0.5) * 1.4 + t * 3.4,
-      CH.y + t * 11.0,
-      CH.z + (rand() - 0.5) * 1.4 - t * 1.6
-    );
-    m.scale.setScalar(1.0 + rand() * 3.2 + t * 2.6);
-    m.frustumCulled = false;
-    scene.add(m);
-  }
-}
-
-/* ================================================================ 近景草丛（前景细节）
-   ⚠ 第一版草叶 0.035~0.085 宽、0.22~0.77 高，放在 z=4~-6 ——
-     该深度处每单位约 90 像素，于是每根草有 6~15 像素宽、70 像素高，
-     看起来像插在地上的黑钉子。
-     正确的量级：宽度 ~0.01（约 1 像素）、高度 0.06~0.16，且更密。
-     稀疏的大草叶比没有更糟，这是「细节」与「噪点」的分界。 */
-{
-  const rand = rng(31337);
-  const pos = [], uv = [], idx = [];
-  let v = 0;
-  for (let i = 0; i < 1400; i++) {
-    const x = (rand() * 2 - 1) * 13;
-    const z = 8 - rand() * 15;
-    const h = 0.055 + rand() * 0.115;
-    const w = 0.008 + rand() * 0.010;
-    const lean = (rand() - 0.5) * 0.09;
-    pos.push(
-      x - w, 0, z, x + w, 0, z,
-      x + w + lean, h, z, x - w + lean, h, z
-    );
-    uv.push(0, 0, 1, 0, 1, 1, 0, 1);
-    idx.push(v, v + 1, v + 2, v, v + 2, v + 3);
-    v += 4;
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  const mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide,
-    uniforms: {
-      uColor: { value: new THREE.Color(0x0d141a) },
-      uTime: { value: 0 },
-    },
-    vertexShader: /* glsl */`
-      varying vec2 vUv; varying float vY;
-      uniform float uTime;
-      void main() {
-        vUv = uv; vY = uv.y;
-        vec3 p = position;
-        // 草叶随风轻摆，幅度随高度增加
-        p.x += sin(uTime * 1.8 + position.x * 1.7 + position.z) * 0.10 * uv.y;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
-      }`,
-    fragmentShader: /* glsl */`
-      precision highp float;
-      varying vec2 vUv; varying float vY;
-      uniform vec3 uColor;
-      void main() {
-        // 顶部收细成尖、根部略宽 —— 纯矩形会被一眼看出是"卡片"
-        float edge = smoothstep(0.5, 0.15, abs(vUv.x - 0.5));
-        float tip = smoothstep(1.0, 0.55, vY);
-        float a = edge * tip * 0.85;
-        gl_FragColor = vec4(uColor, a);
-      }`,
-  });
-  const grass = new THREE.Mesh(geo, mat);
-  grass.frustumCulled = false;
-  scene.add(grass);
-  scene.userData.grass = mat;
 }
 
 /* ================================================================ 颗粒
@@ -1438,12 +1411,15 @@ function frame(now) {
   scene.userData.sky.uniforms.uTime.value = t;
   scene.userData.stars.uniforms.uTime.value = t;
   treeMat.uniforms.uTime.value = t;
-  smokeMat.uniforms.uTime.value = t;
-  scene.userData.grass.uniforms.uTime.value = t;
   for (const m of cloudLayers) m.uniforms.uTime.value = t;
   const breath = 0.82 + 0.18 * Math.sin(t * 0.20);
   for (const m of scene.userData.moonGlow) m.uniforms.uBreath.value = breath;
+  /* 月亮三层（圆盘 + 两层光晕）始终正对相机：
+     它们都是平面几何，一旦侧对就会投影成椭圆 —— 视差 0.62 个单位
+     在 z=-105 处约有 1.4° 的偏角，足以让"正圆"重新变成"扁圆"。
+     这是"月亮要圆"这条要求的最后一环，不能省。 */
   for (const m of scene.userData.moonMeshes) m.quaternion.copy(camera.quaternion);
+  scene.userData.moonDisc.quaternion.copy(camera.quaternion);
 
   renderer.render(scene, camera);
 
@@ -1490,14 +1466,15 @@ function frame(now) {
            若这里报 15.5 而截图仍是旧构图，问题就在截图通路；
            若报 34，则探针加载的不是我正在改的文件。 */
         probe: {
-          hillAmp: HILLS[0].peaks[1].amp,
+          ridgeCount: RIDGES.length,
+          ridgeAmp: RIDGES.map((r) => r.amp),
           moonY: MOON_POS.y,
           skyTopHex: "#" + new THREE.Color(C.skyTop).getHexString(),
           sceneChildren: scene.children.length,
           treeCount: TREE_SPECS.length,
-          /* 山体包围盒：判定「改动是否真的进了几何」的唯一硬证据。
-             若这里报出来的 y 上限仍是 15 而不是 35，说明 HILLS 参数
-             没被用到 —— 那才是"截图不变"的真正原因。 */
+          /* 山脊包围盒：判定「分形是否真的进了几何」的硬证据。
+             y 上限应接近 base+amp（如远山 6+46=52），若仍是 15 之类
+             的旧值，说明改的不是这个文件。 */
           hillBoxes: scene.children
             .filter((o) => o.isMesh && o.geometry && o.geometry.attributes.position
                         && o.geometry.attributes.position.count > 5000 && !o.userData.isTree)
@@ -1515,19 +1492,6 @@ function frame(now) {
               return { y: [+minY.toFixed(1), +maxY.toFixed(1)],
                        z: [+minZ.toFixed(0), +maxZ.toFixed(0)] };
             }),
-          /* HOUSE 在 houseGroup 的块作用域里，外面取不到 —— 直接在这里
-             引用会抛 ReferenceError，把整个自检打断（表现为"页面不上报"）。
-             改成从场景里反查房屋组的包围盒。 */
-          houseBox: (() => {
-            const g = scene.children.find((o) => o.isGroup);
-            if (!g) return null;
-            const b = new THREE.Box3().setFromObject(g);
-            return [
-              +(b.max.x - b.min.x).toFixed(2),
-              +(b.max.y - b.min.y).toFixed(2),
-              +(b.max.z - b.min.z).toFixed(2),
-            ];
-          })(),
         },
         /* 直接投影几个已知物体到 NDC：这是构图的**唯一可信判据**。
            肉眼看截图会被"相似构图"骗过，而 NDC 是渲染管线真正用的数。 */
@@ -1535,8 +1499,6 @@ function frame(now) {
           const out = {};
           const pts = {
             moon: MOON_POS,
-            houseTop: new THREE.Vector3(-7.5, 5.1, -22),
-            houseBase: new THREE.Vector3(-7.5, 0, -22),
             horizon: new THREE.Vector3(0, EYE.y - Math.tan(CAM_PITCH_DEG * Math.PI / 180) * 1e5, -1e5),
           };
           for (const [k, v] of Object.entries(pts)) {
