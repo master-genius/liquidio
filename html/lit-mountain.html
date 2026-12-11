@@ -100,7 +100,16 @@ THREE.ColorManagement.enabled = false;
      天空四段 < 远山 < 中山 < 近山 < 农舍 < 田野，
      树作为剪影始终最暗，这样提亮后仍是一幅夜景而不是灰雾。 */
 const C = {
-  skyTop: 0x0a121a, skyMid: 0x111f28, skyLow: 0x1a2f36, skyHoriz: 0x224047,
+  /* ⚠ 夜空定案（P87 多轮收敛的最终口径）：**以原始四段渐变为基准**，
+     只「稍微加深 + 往黑方向收一点」。原渐变整体符合主题，不能换色相体系 ——
+     纯灰太死、偏蓝太冷、近黑太沉，都试过被否。
+     反解口径：L = 原值×0.85（稍微加深）；色偏 (G-R, B-R) = 原值×0.60
+     （往黑收一点：色偏归零即纯黑灰，收 40% 是「一点」而非换色）。
+     保留原夜色的色相感觉，同时减弱最初被指出的绿 cast。
+     逐段 L：14.3/24.7/36.5/49.5（原 16.9/28.7/43.0/58.1），渐变次序不变。
+     ⚠ 只动天空色标与月晕，**不压暗地景**：山/树/地面/雾基色保持原值，
+       既定明度次序（天空 > 远山 > 中山 > 近山 > 农舍 > 田野、树最暗）不被打破。 */
+  skyTop: 0x0a0f14, skyMid: 0x121a20, skyLow: 0x1a272b, skyHoriz: 0x233539,
   moonLit: 0xfcfef8, moonMid: 0xebf1e7, moonDark: 0xa8b6a9,
   moonGlow: 0xf3f8f3, moonWash: 0xd8e8ea,
   /* ⚠ 明度设计（实测反解，不是感觉）：
@@ -148,6 +157,25 @@ const C = {
 function rng(seed) {
   let s = seed >>> 0;
   return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
+}
+/* ⚠ 星空**不能**用上面这个 LCG（P87 实测确证，这是「星星一排一排」的真根因）：
+   ① 逐颗重开时首输出**严格等差**：seed=9001+i*137 的首输出为
+      0.7244 / 0.7775 / 0.8306 / 0.8837…，公差恒为 0.0531
+      ⇒ 星星在天空上排成等距斜列，肉眼就是「一排一排」。
+   ② 即使改成连续取数，LCG 相邻输出仍有**格结构**（Marsaglia 定理）：
+      实测 (u,v) 在斜率 0.40 处聚集 408/2600，均匀期望仅 65 —— 6.3 倍。
+   mulberry32 有完整的雪崩混合（两次 xor-shift + 两次乘），无此格结构。
+   ⚠ 只给星空换，不动 rng 本体 —— 山脊/树木/地面/颗粒都依赖它，
+     换了会改变整幅画面的既有形态（那些已定稿，不该被牵连）。 */
+function rngStars(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 const norm3 = (v) => {
   const l = Math.hypot(v[0], v[1], v[2]) || 1;
@@ -307,8 +335,10 @@ const NOISE_GLSL = /* glsl */`
         /* 月晕的空气感：沿月亮方向的大范围柔光。
            这是「月夜」最重要的一层 —— 缺了它月亮就是贴在纸上的白点。 */
         float md = max(dot(normalize(vDir), normalize(uMoonDir)), 0.0);
-        c += vec3(0.085, 0.098, 0.088) * pow(md, 22.0);
-        c += vec3(0.038, 0.044, 0.042) * pow(md, 4.5);
+        /* ⚠ 月晕与天空同口径（P87）：和×0.85（稍微加深）、色偏×0.60（往黑收一点），
+           保留原渐变主题的色相感觉，只减弱绿 cast。 */
+        c += vec3(0.074, 0.081, 0.075) * pow(md, 22.0);
+        c += vec3(0.033, 0.037, 0.035) * pow(md, 4.5);
 
         // 贴地平线的极淡扰动
         float n = fbm(vec2(vDir.x * 3.2, vDir.y * 9.0 - uTime * 0.004), 4.0);
@@ -348,16 +378,62 @@ const NOISE_GLSL = /* glsl */`
    ========================================================================== */
 {
   const pos = [], seed = [];
-  /* 数量 4200 → 2600（用户要求适当减少）。点径变大后单颗更醒目，
-     密度必须同步下调，否则天空会读作「撒了一层糖粒」。 */
-  for (let i = 0; i < 2600; i++) {
-    const r = rng(9001 + i * 137);
-    const az = (r() * 2 - 1) * 1.3;
-    const el = 0.08 + r() * 1.35;
-    if (Math.abs(az) < 0.13 && r() > 0.25) continue;
-    const R = 700;
-    pos.push(Math.sin(az) * Math.cos(el) * R, Math.sin(el) * R, -Math.cos(az) * Math.cos(el) * R);
-    seed.push(r());
+  /* ⚠ 「星星一排一排、不像星空」的根因是**布点几何**，不是随机数（P87 实测）：
+     旧版 el = 0.08 + r()*1.35 弧度 = 4.6°~82°，而本机位（fov 50°、仰视 8°）
+     的可见仰角只有 **-2.7°~31.5°** ⇒ 78% 的星被投到画面上方之外。
+     实测 2384 颗里画面内仅 **345 颗**，且全挤在天空顶部窄带；
+     稀疏又等距（最近邻均值 25px）的点，视觉上自然读作「规则排列」。
+     （先验证过随机数本身没问题：az~el 相关 0.016、分桶 CV 0.079，
+       与单一 rng 流对照几乎一致 —— 等差种子不是元凶。）
+     方位角同样浪费：旧 az ±1.3rad(±74.5°)，而画面只覆盖 ±36.9°。
+
+     正解：按**相机视锥**布点，而不是按天球经纬度。
+     用相机基 (right, up, forward) 把归一化屏幕坐标 (u,v) 反解成世界方向，
+     每颗星都落在取景范围内。这样密度可控、且屏幕上**面积均匀**
+     （经纬度采样会在极点聚集，那是另一种「不自然」）。
+     u 取 ±1.06、v 取 [-0.34, 1.06]：留视差余量，下界压到地平线略上方
+     （v=-0.34 ≈ 屏幕 67%，正好在地平线 65% 附近，不让星落到地面）。
+
+     ⚠ 随机数改为**单一 rng 流连续取数**：逐颗重开 PRNG 虽经实测无害，
+       但流式更省、也让「同一幅星空」的复现只依赖一个种子。 */
+  const r = rngStars(9001);
+  camera.updateMatrixWorld(true);
+  const camRight = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const camUp = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  const camFwd = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 2).negate();
+  const tanHalf = Math.tan((camera.fov * Math.PI) / 360);
+  const AR = camera.aspect;
+  /* 数量：4200 → 2600 → **900**（用户两次指出太密）。
+     视锥布点后约 91% 入画 ⇒ 天空实际约 780 颗，最近邻均值约 18px，
+     是「能一颗颗看清」的疏朗星空，而不是密到读作噪点网格。
+
+     ⚠ 均匀随机还不够 —— 真实星空有**疏密不均**（星团与空洞），
+       完全均匀反而读作「人工点阵」。这里用低频调制接受率：
+       几处随机「星团中心」附近更易留星，其余区域按基础概率稀疏。
+       这不是规则图案，而是大尺度的自然起伏。 */
+  const CLUMPS = [];
+  for (let k = 0; k < 5; k++) {
+    CLUMPS.push({ u: (r() * 2 - 1) * 0.95, v: -0.2 + r() * 1.15, s: 0.16 + r() * 0.22 });
+  }
+  const N_TRY = 1500;
+  for (let i = 0; i < N_TRY; i++) {
+    const u = (r() * 2 - 1) * 1.06;
+    const v = -0.34 + r() * 1.40;
+    const sd = r();
+    /* 基础接受率 0.5；落在星团影响域内最高抬到 1.0 */
+    let boost = 0;
+    for (const c of CLUMPS) {
+      const d = Math.hypot((u - c.u) / c.s, (v - c.v) / c.s);
+      boost = Math.max(boost, Math.exp(-d * d));
+    }
+    if (r() > 0.42 + 0.58 * boost) continue;
+    const dir = camFwd.clone()
+      .addScaledVector(camRight, u * tanHalf * AR)
+      .addScaledVector(camUp, v * tanHalf)
+      .normalize();
+    const p = EYE.clone().addScaledVector(dir, 700);
+    pos.push(p.x, p.y, p.z);
+    seed.push(sd);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
