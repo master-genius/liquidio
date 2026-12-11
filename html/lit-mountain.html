@@ -325,10 +325,32 @@ const NOISE_GLSL = /* glsl */`
   scene.userData.sky = mat;
 }
 
-/* ================================================================ 星空 */
+/* ================================================================ 星空
+
+   ⚠ 星星必须是**圆形发光**，不能是方块（P86 实测根治）：
+     旧版 gl_PointSize = 0.8~3.1 设备像素，而 gl_PointSize 画的是**方形 quad**。
+     数值复核：S=2px 时四个像素的 alpha **全等于 0.5** —— 字面意义的小方块；
+     S=1px 时就是单个硬像素。截图像素矩阵佐证（中心 250、邻域全 26 的孤立硬点）。
+     点径小于 4px 在数学上无法表达圆形，与颜色/亮度无关。
+     正解三条同时用：
+       ① 点径抬到 4~7px（有面才有形状）；
+       ② 片元用高斯紧核 + 极弱软晕（发光感），而不是线性 (1-r²·4)；
+       ③ 乘径向硬截断 cut=1-smoothstep(0.72,1.0,rr)，rr>=1 严格为 0 ——
+          否则高斯在整个方形内 >0，沿四边留直边（milky-way 踩过同一个坑）。
+     复核：S=5/6/7 时四角 alpha 严格 0、边中点 ≈0.1 ⇒ 像素矩阵呈菱形 = 圆。
+
+   ⚠ 「别太突出」靠**降低峰值**而不是缩小点径（缩小就退回方块）：
+     additive 混合下 result = dst + c·a²，故亮度对 a 是平方关系。
+     乘 uGain=0.66 后峰值由旧版 246 降到 ~172，且光晕柔和铺开、不再是硬点。
+
+   ⚠ 呼吸：慢速正弦（周期 6~20s），幅度 0.68~1.0 —— 峰值 93~172，
+     是「缓缓明灭」而不是闪烁。每颗相位/频率由 aSeed 错开，避免整片同步呼吸。
+   ========================================================================== */
 {
   const pos = [], seed = [];
-  for (let i = 0; i < 4200; i++) {
+  /* 数量 4200 → 2600（用户要求适当减少）。点径变大后单颗更醒目，
+     密度必须同步下调，否则天空会读作「撒了一层糖粒」。 */
+  for (let i = 0; i < 2600; i++) {
     const r = rng(9001 + i * 137);
     const az = (r() * 2 - 1) * 1.3;
     const el = 0.08 + r() * 1.35;
@@ -345,6 +367,9 @@ const NOISE_GLSL = /* glsl */`
     uniforms: {
       uTime: { value: 0 }, uScale: { value: 1 },
       uColor: { value: new THREE.Color(C.star) },
+      /* 整体增益：additive 下亮度 ∝ a²，0.66 把峰值从 246 压到 ~172。
+         「不突出」调这个，不要去缩点径（缩了就退回方块）。 */
+      uGain: { value: 0.66 },
     },
     vertexShader: /* glsl */`
       attribute float aSeed;
@@ -353,19 +378,28 @@ const NOISE_GLSL = /* glsl */`
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
-        gl_PointSize = uScale * (0.8 + aSeed * 2.3);
-        vTw = 0.40 + 0.60 * (0.5 + 0.5 * sin(uTime * (0.30 + aSeed * 1.6) + aSeed * 47.0));
+        /* 4.0~7.0 设备像素：小于 4px 无法表达圆形（见上方注释的数值复核）。
+           幂律偏小 —— 多数 4~5px，少数 6~7px 作层次。 */
+        gl_PointSize = uScale * (4.0 + 3.0 * pow(aSeed, 1.7));
+        /* 呼吸：周期约 6~20s（0.32~1.05 rad/s），幅度 0.68~1.0。
+           aSeed*47 错开相位，避免整片同步明灭。 */
+        vTw = 0.68 + 0.32 * (0.5 + 0.5 * sin(uTime * (0.32 + aSeed * 0.73) + aSeed * 47.0));
         vSeed = aSeed;
       }`,
     fragmentShader: /* glsl */`
       precision highp float;
       varying float vTw; varying float vSeed;
-      uniform vec3 uColor;
+      uniform vec3 uColor; uniform float uGain;
       void main() {
         vec2 d = gl_PointCoord - 0.5;
-        float r2 = dot(d, d);
-        if (r2 > 0.25) discard;
-        float a = (1.0 - r2 * 4.0) * vTw;
+        float r2 = dot(d, d) * 4.0;      // 0=中心 1=内切圆边 2=方形角
+        float rr = sqrt(r2);
+        /* 径向硬截断：rr>=1 严格为 0，杜绝沿 quad 四边的直边（方块根因之一） */
+        float cut = 1.0 - smoothstep(0.72, 1.0, rr);
+        if (cut <= 0.0) discard;
+        /* 高斯紧核 + 极弱软晕 = 圆形发光；线性 (1-r²·4) 会让边缘发硬 */
+        float a = (exp(-r2 * 5.5) + 0.22 * exp(-r2 * 1.8)) * cut * vTw * uGain;
+        if (a < 0.002) discard;
         // 少数星偏暖或偏蓝：全部同色会像噪点而不是星空
         vec3 c = mix(uColor, mix(vec3(1.0,0.95,0.86), vec3(0.80,0.88,1.0), vSeed), 0.45);
         gl_FragColor = vec4(c * a, a);
