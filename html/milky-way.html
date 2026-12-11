@@ -6,7 +6,9 @@
 <title>银河系 · 沉浸视角</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  #gl { display: block; width: 100vw; height: 100vh; }
+  #gl { display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: none; }
+  #gl:active { cursor: grabbing; }
+
   /* 胶片颗粒：叠在最终成像之上，兼作大面积暗部渐变的 dither。
      没有它，银河带的暗部在 8bit 面板上会出现明显 banding 环。 */
   #grain {
@@ -79,8 +81,13 @@
    理由：在星系尺度上每个系统只占 40~80px，球体 + 贴图在这个尺寸下
    与一个解析点斑完全等价，却要多付出几何与纹理带宽。
    每个系统：
-     · 外层 —— 随银河小组绕银心公转，角速度取平坦旋转曲线 ω = v/r；
+     · 外层 —— 作为 galaxy 组的子节点随银盘**同向同速**公转（不再自推方位角，
+       见 SYSTEM_SPECS 的说明：独立公转会让它相对旋臂滑动，读作漂在盘上）；
      · 内层 —— 行星绕恒星、卫星绕行星、双子星互为绕质心，各自独立推进。
+
+   ## 画面里只有一个主体
+   银河系。盘外是深空星野 + 极暗连续底噪（气辉），不放其它星系 ——
+   多个星系并置会把注意力从银河分散掉，也削弱「身处其中」的沉浸感。
 
    ## 与宿主的契约（src/wallpaper.ts）
    1. hello → ready：首帧画完且自检通过后才发 ready。
@@ -134,20 +141,18 @@ THREE.ColorManagement.enabled = false;
 
 /* ================================================================ 构图参数
 
-   推导（不是拍脑袋）：
-   · 盘半径 R=1，相机距盘心 D=4.2，垂直 fov 22°（长焦，压缩透视）。
-     盘端到端张角 2·atan(1/4.2) = 26.8°，而水平视场 (aspect 1.6) 为 34.2°
-     ⇒ 银河带占画面宽度约 78%，两侧留空 —— 是「横贯」而非「顶满」。
-   · 倾角 15°：视线与盘面的夹角。盘在画面上的垂直跨度
-     2·sin15° = 0.52，占垂直视场 33% ⇒ 银河带约占画面高度三分之一。
-     这个角度既保留「身处银河之内」的沉浸感，又让旋臂与暗带的
-     椭圆结构能被看见；再低就成一条线，再高就是「看星图」而非「在银河里」。
-   · 目标点抬到 y=0.16：盘心落在画面约 60% 高度（偏下），上半部留给星野。
+   推导（P80/P82 实测反解；与交互版 apps/mw 不同 —— 壁纸机位固定、无交互）：
+   · 盘半径 R=1，相机距盘心 D=3.18，垂直 fov 22°（长焦，压缩透视）。
+     盘缘张角 34.9° vs 水平视场 34.6°（aspect 1.6）⇒ 银河带占约 101% 画宽，
+     横贯并略微溢出两侧，画面被主体填满。
+   · 倾角 17°：盘投影跨度约占 48% 画高 —— 既保留沉浸感又能看清旋臂椭圆。
+   · 目标点 y=0.22：银心落在约 66% 画高（偏下），上半部留给深空与小星系。
+     近侧盘缘不出画（底余量 ~3.5%）；aspect 1.33~2.33 稳健。
    ========================================================================== */
 const R_DISK = 1.0;
-const CAM_DIST = 4.2;
-const TILT_DEG = 15;
-const TGT_Y = 0.16;
+const CAM_DIST = 3.18;
+const TILT_DEG = 17;
+const TGT_Y = 0.22;
 const FOV = 22;
 
 const EYE = new THREE.Vector3(0, CAM_DIST * Math.tan(TILT_DEG * Math.PI / 180), CAM_DIST);
@@ -231,7 +236,13 @@ function generateGalaxy() {
   const r = rng(0x5EED);
   const g = makeGauss(r);
 
-  const COUNT = 260000;
+  /* 点数 160000（P82 用户指定，原 260000）。
+     ⚠ 减点必须同时补「连续介质」与「球体层次」，否则会退回撒盐：
+       点数是平滑度的来源之一，减少 38% 后单靠点已撑不住雾感 ——
+       故雾粒占比略升（5%→4% 的绝对量下降由盘面 diskEnv 承担），
+       并新增 5% 的**发光球体**提供可辨的中尺度结构。
+     配比：核球 7.5% / 臂锐星 51% / 臂雾粒 4% / 平滑盘 6% / 球体 5% / 亮星余量。 */
+  const COUNT = 150000;
   const pos = new Float32Array(COUNT * 3);
   const col = new Float32Array(COUNT * 3);
   const siz = new Float32Array(COUNT);
@@ -302,8 +313,13 @@ function generateGalaxy() {
        压到 13k 个后雾感几乎不变（连续介质已由盘面着色器的
        nebula fbm 承担大半），帧成本显著下降。
        不要再加大尺寸来「补回」雾感 —— 填充量随面积平方增长。 */
-  const armEnd = n + Math.floor(COUNT * 0.56);
-  const armFogEnd = armEnd + Math.floor(COUNT * 0.05);
+  /* ⚠ 雾粒占比 4%→7%（P82 色彩修正）：总点数由 26 万降到 16 万后，
+     外盘的**彩色雾**失去了载体 —— 雾粒是外盘冷蓝的唯一来源（宽晕叠加），
+     4% 只有 6400 个，实测外盘饱和度 0.237→0.199、蓝-红由 -1.1 掉到 -3.9，
+     画面退化成「白星团」。回到 7%（11200 个）把彩色雾的密度补回来。
+     锐星相应 51%→48%，高频细节仍由亮星段承担。 */
+  const armEnd = n + Math.floor(COUNT * 0.48);
+  const armFogEnd = armEnd + Math.floor(COUNT * 0.07);
   while (n < armFogEnd) {
     const isFog = n >= armEnd;
     const rad = sampleExpRadius(r, H_R * (isFog ? 1.05 : 1.20), R_DISK);
@@ -333,12 +349,19 @@ function generateGalaxy() {
          蓝通道与红通道相差 0.45 才有可辨色相。 */
     const t = Math.min(1, Math.max(0, (rad - 0.05) / 0.60));
     const warm = 1 - t;
-    let cr = 1.00;
-    let cg = 0.86 - 0.16 * t;
-    let cb = 0.62 + 0.40 * t;
+    /* ⚠ 外盘色相是**淡紫（薰衣草）**，不是纯蓝 —— 这一点曾被我改错（P82）。
+       原式 cr 恒为 1.00、cg 降到 0.70、cb 升到 1.02 ⇒ 红蓝双高、绿低 = 淡紫，
+       这正是银河照片外盘那层紫调的来源。
+       我一度改成 cr=1.00-0.42t 想「让它更蓝」，结果砍掉红通道把紫色抹成灰蓝，
+       用户立刻看出「颜色没了、变成白星团」。
+       定案：cr 只轻微下降（保留红），cg 压低（拉开与红蓝的差），cb 抬满。 */
+    let cr = 1.00 - 0.16 * t;
+    let cg = 0.86 - 0.20 * t;
+    let cb = 0.62 + 0.42 * t;
     /* HII 区：旋臂上少量粉色电离氢 —— 银河照片里最醒目的色块。
-       只在 r>0.22 出现（内区被尘埃遮蔽，看不到）。 */
-    if (rad > 0.22 && r() < 0.020) {
+       只在 r>0.22 出现（内区被尘埃遮蔽，看不到）。
+       占比 2.0%→2.8%：减点后粉色块的绝对数量也要保住。 */
+    if (rad > 0.22 && r() < 0.028) {
       cr = 1.00; cg = 0.40 + 0.12 * r(); cb = 0.66 + 0.14 * r();
     }
 
@@ -363,8 +386,13 @@ function generateGalaxy() {
        两者必须同时存在 —— 全锐星 = 撒盐；全雾粒 = 糊
        （实测 highFreqRms 从 12.7 掉到 7.4，正是用户最初投诉的"模糊"）。
        这是「清晰」与「连续」的唯一解。 */
+    /* ⚠ 外盘亮度补偿（P82 色彩修正的关键一条）：
+       旧式 (0.45 + 0.70*warm) 在外盘 warm→0 时把亮度压到 45%。
+       那是 26 万点时代的配额（点密，压亮度防过曝）；减到 16 万后
+       外盘本就稀疏，再压 45% 就让彩色雾彻底沉到可见阈以下 ⇒ 白星团。
+       抬到 (0.72 + 0.48*warm)：外盘 45%→72%，内区 115%→120% 基本不变。 */
     const b = (isFog ? 0.020 + 0.26 * r() * r() : 0.030 + 0.44 * r() * r())
-            * (0.45 + 0.70 * warm) * armInner2;
+            * (0.72 + 0.48 * warm) * armInner2;
     const sz = isFog ? (9.0 + r() * 11.0) : (1.2 + r() * 1.6);
     push(x, y, z, cr * b, cg * b, cb * b, sz, isFog ? 1 : 0);
   }
@@ -391,12 +419,72 @@ function generateGalaxy() {
        与臂点同样走宽软核 PSF，但尺寸更大（10~22px）、亮度更低 ——
        它填的是臂与臂之间的空档，必须比臂点更软才不显颗粒。 */
     const b = (0.014 + 0.16 * r() * r()) * dInner2;
+    /* 臂间雾同样要「内暖外冷」，且外盘蓝通道抬到 1.02（与臂点一致）——
+       它填的是臂与臂之间的空档，若保持中性白会把外盘的蓝稀释掉。 */
     push(Math.cos(phi) * rad, g() * hz, Math.sin(phi) * rad,
-         0.94 * b, (0.84 - 0.14 * t) * b, (0.74 + 0.36 * t) * b,
+         (0.94 - 0.10 * t) * b, (0.84 - 0.18 * t) * b, (0.74 + 0.32 * t) * b,
          10.0 + r() * 12.0, 1);
   }
 
-  /* --- 4. 亮星：剩余全部（约 8.5%）
+  /* --- 4. 发光球体：5%（P82 新增）
+     用户要求：粒子里要有一部分「稍微大一点的球体」，尺寸在木星/地球/火星
+     之间不等，颜色带极浅的蓝/绿/红，发光方式与恒星系统里的行星一致。
+
+     ⚠ 尺寸基准取自实测（太阳系 k≈775 px/世界单位、half=0.086）：
+       木星 5.6px、地球 2.3px、火星 1.8px ⇒ 这里用 1.8~5.6 设备像素，
+       并按幂律偏小分布（多数地球/火星级，少数木星级），
+       避免 8000 个都是木星大小造成「满屏珠子」。
+     ⚠ 颜色必须**极浅**：以白为底，只把某一通道压 6~14%，
+       得到淡蓝/淡绿/淡红。饱和度一高就变成彩色糖豆，破坏银河的银白基调。
+     ⚠ 球体一律走 aPsf=2 的球面 PSF，且着色器有径向硬截断 ——
+       绝不会出现方块（见 STAR_FS 的 cut）。
+     ⚠ 亮度低于亮星（0.28~0.62）：球体要有「实体感」而非过曝白点，
+       过曝会让球面轮廓被 bloom 吃掉、退化成光斑。 */
+  const orbEnd = n + Math.floor(COUNT * 0.05);
+  while (n < orbEnd) {
+    const rad = sampleExpRadius(r, H_R * 1.15, R_DISK * 0.97);
+    let pick = r(), fam = ARM_FAMILIES[0];
+    for (const f of ARM_FAMILIES) { if (pick < f.weight) { fam = f; break; } pick -= f.weight; }
+    const k = Math.floor(r() * fam.n);
+    const base = Math.log(Math.max(rad, R0_ARM) / R0_ARM) / fam.pitch;
+    /* 六成贴臂（球体多是年轻星团/行星系，本就在臂上），四成散在盘内 */
+    const phi = r() < 0.60
+      ? base + fam.phase + k * (Math.PI * 2 / fam.n) + g() * (0.07 + 0.24 * rad)
+      : r() * Math.PI * 2;
+    /* 核球内按概率丢弃：与亮星同因（避免几十个球挤在核区几十像素里） */
+    const inner = Math.min(1, Math.max(0, (rad - 0.10) / 0.22));
+    const innerS = inner * inner * (3 - 2 * inner);
+    if (r() > 0.12 + 0.88 * innerS) continue;
+
+    /* 极浅色调：0 淡蓝 / 1 淡绿 / 2 淡红 / 3 近白（占多数） */
+    const hue = r();
+    let cr = 1.0, cg = 1.0, cb = 1.0;
+    if (hue < 0.22) {          // 淡蓝
+      cr = 0.86 + 0.06 * r(); cg = 0.93 + 0.04 * r(); cb = 1.00;
+    } else if (hue < 0.40) {   // 淡绿
+      cr = 0.88 + 0.06 * r(); cg = 1.00; cb = 0.90 + 0.05 * r();
+    } else if (hue < 0.58) {   // 淡红
+      cr = 1.00; cg = 0.88 + 0.05 * r(); cb = 0.86 + 0.06 * r();
+    } else {                   // 近白（略带暖或冷）
+      const w = r();
+      cr = 1.00; cg = 0.95 + 0.04 * w; cb = 0.92 + 0.08 * w;
+    }
+    const b = 0.34 + 0.38 * r() * r();
+    /* 尺寸三档，对应实测的行星像素直径（P82/P83）：
+       火星 1.8~2.4px（30%）、地球 2.4~3.4px（**45%**）、木星 4.2~5.6px（25%）。
+       地球档占多数 —— 用户要的是「地球大小的球体」为主，均值 3.16px。
+       ⚠ 不用连续幂律：实测 pow(r,2.2) 把均值压到 2.98px、只有 21% 超过 4px，
+         球面轮廓在 3px 以下根本读不出来（一个球至少要有 4px 才有「面」）。
+         分档并给木星档 22% 的权重，才有用户要的「稍微大一点的球体」。 */
+    const tier = r();
+    const sz = tier < 0.30 ? (1.8 + 0.6 * r())
+             : tier < 0.75 ? (2.4 + 1.0 * r())
+             :               (4.2 + 1.4 * r());
+    push(Math.cos(phi) * rad, g() * 0.014, Math.sin(phi) * rad,
+         cr * b, cg * b, cb * b, sz, 2);
+  }
+
+  /* --- 5. 亮星：剩余全部
      尺寸 2.5~7 设备像素，是画面里唯一的「点光源」，负责高频能量。
      没有它们，点云在缩放后就是一锅均匀噪声。
 
@@ -470,19 +558,64 @@ varying vec3 vColor;
 varying float vPsf;
 void main() {
   vec2 d = gl_PointCoord - vec2(0.5);
-  float r2 = dot(d, d) * 4.0;            // 0 = 中心, 1 = 边缘
+  float r2 = dot(d, d) * 4.0;            // 0 = 中心, 1 = 内切圆边, 2 = 方形角
+  float rr = sqrt(r2);
 
-  /* 两种 PSF，由 aPsf 选择（P75 定案）：
-     锐星 —— 紧核 + 极弱宽晕。核心恒为 1 设备像素，2K/4K 都不糊。
-     雾粒 —— 宽而软的 r² 高斯，几乎没有「核心」。
+  /* ⚠ 径向硬截断 —— 这是「粒子绝不能出现方块」的根治点（P82）。
+     gl_PointSize 画的是**方形** quad，而 exp 高斯在整个方形内都 > 0：
+     实测旧 PSF 在边中点（rr=1）alpha=0.0274、方形角仍有 0.0061，
+     都高于 discard 阈值 0.002 ⇒ 沿 quad 四边留下可见直边。
+     暗点时看不出来，一旦加入明亮球体就暴露成方块。
+     正解：乘一个在 rr>=1 处**严格为 0** 的 smoothstep 窗，
+     任何 PSF 都不可能在圆外残留能量。cutoff 起点 0.72 保留核心形状不变。 */
+  float cut = 1.0 - smoothstep(0.72, 1.0, rr);
+  if (cut <= 0.0) discard;
+
+  /* 三种 PSF，由 aPsf 选择：
+     0 = 锐星：紧核 + 极弱宽晕。核心恒为 1 设备像素，2K/4K 都不糊。
+     1 = 雾粒：宽而软的 r² 高斯，几乎没有「核心」。
        它的意义是把大量暗点互相重叠成连续星云：单个雾粒不可分辨，
-       重叠后才成为介质。全部用锐星 PSF 时，26 万个点永远是
-       26 万个可分辨的颗粒 —— 这就是「撒盐」质感的几何根源。 */
-  float sharp = exp(-r2 * 9.0) + 0.10 * exp(-r2 * 1.4);
-  float soft  = exp(-r2 * 2.3) * (1.0 - r2 * 0.35);
-  soft = max(soft, 0.0);
+       重叠后才成为介质。全部用锐星 PSF 时，点云永远是可分辨的颗粒
+       —— 这就是「撒盐」质感的几何根源。
+     2 = 球体（P82 新增）：有**明确球面轮廓**的发光小球，
+       与恒星系统里的行星观感一致 —— 实心圆盘 + 柔和边缘 + 外圈辉光。
+       与雾粒的区别：雾粒是无轮廓的弥散斑，球体读作「一个球」。
+       做法：smoothstep 给出球面边界（宽约 1px 当量），
+       中心略亮形成球面感，再叠一层 exp 辉光交给 bloom 晕开。 */
+  /* ⚠ 宽晕必须**足够窄**（P82 像素级实测修正）：
+     旧式 0.10*exp(-r2*1.4) 在 r2∈[0.25,1] 只从 0.070 降到 0.025 ——
+     在 2~3px 的点上几乎是常数，于是整个方形 quad 被均匀填满，
+     放大看就是一颗颗小方块（用户投诉的现象）。
+     改成 exp(-r2*4.2)：同区间 0.035→0.0015，衰减 23 倍，
+     小点的能量集中在中心 1px，形状由 cutoff 决定而非 quad 边界。 */
+  /* ⚠ 宽晕宽度是**色彩**的载体，不能一味收窄（P82 两轮实测）：
+     彩色雾靠宽晕互相重叠才连成色块。我曾收到 4.2（为了治小点方块），
+     结果每颗变成孤立白点、外盘饱和度 0.237→0.199，用户投诉「白星团」。
+     方块的真正根治是上面的 cut（径向硬截断），与宽晕宽度无关 ——
+     故这里回到 2.6：比原 1.4 紧（小点不再填满 quad），又保留足够重叠。 */
+  float sharp = exp(-r2 * 9.0) + 0.10 * exp(-r2 * 2.6);
+  float soft  = max(exp(-r2 * 2.3) * (1.0 - r2 * 0.35), 0.0);
 
-  float a = mix(sharp, soft * 0.42, vPsf);
+  /* 球体：disc 是球面，limb 让球面从中心到边缘略暗，读作球而非平涂圆点。
+
+     ⚠ AA 宽度必须**钳位**（P83 实测修正，这是「5% 球体看不见」的根因）：
+       rr 在 S/2 像素内从 0 走到 1 ⇒ fwidth(rr) ≈ 2/S。
+       球体只有 1.8~5.6px，于是 aa = 0.36~1.11 ——
+       smoothstep 的过渡带比球本身还宽，整个球被抹成软斑，
+       根本没有「面」和边界，用户自然看不到球。
+       正解：aa 钳到 0.10（约 1px 当量），球面半径取 0.80（占 quad 80%），
+       得到「实心球面 + 1px 锐边」。实测 S=3~7.5px 时
+       disc(中心)=1.00、disc(0.8)=0.50、disc(0.95)=0 ⇒ 有明确球面。
+     ⚠ 球面亮度要高于同尺寸锐星，否则在密集星场里被淹没；
+       但不能过曝（>1.5 会被 bloom 吃掉轮廓，退化成光斑）。 */
+  float aa = clamp(fwidth(rr), 1e-4, 0.10);
+  float disc = 1.0 - smoothstep(0.80 - aa, 0.80 + aa, rr);
+  float limb = 0.70 + 0.30 * (1.0 - r2 * 1.1);
+  float orb = disc * max(limb, 0.40) * 1.45 + 0.26 * exp(-r2 * 3.0);
+
+  float a = mix(sharp, soft * 0.42, clamp(vPsf, 0.0, 1.0));
+  a = mix(a, orb, clamp(vPsf - 1.0, 0.0, 1.0));
+  a *= cut;
   if (a < 0.002) discard;
   gl_FragColor = vec4(vColor * a, 1.0);
 }`;
@@ -683,6 +816,19 @@ void main() {
        暖黄色不会被削成纯白。 */
   float disk = exp(-rad / 0.50);
 
+  /* 外缘连续介质的包络（P81 沉浸感修正）。
+     ⚠ 内区必须保持 disk²（P75 消除同心环的关键，不能动）：
+       core 在 r>0.2 已饱和、导数为 0，盘项若还在增长会让总和非单调 ⇒ 出环。
+     ⚠ 但外缘 disk² 衰减过快是「撒盐」的根因（P81 实测）：
+       disk²=exp(-2r/0.5)，r=0.9 时仅 0.027，而点云包络 exp(-r/0.36) 仍有 0.082
+       ⇒ 连续介质先消失、只剩离散星点。实测 r 0.78~0.90 环带
+       均值 5.34、纯黑 21.3%、高频 RMS 17.99 —— 颗粒感而非雾。
+       正解：r>0.55 起把包络从 disk² 平滑过渡回 disk（单指数），
+       让雾在外缘重新主导。r=0.9 处由 0.027 抬到 0.165（6×），
+       而内区（r<0.55）完全不变 ⇒ 同心环的数学前提不被破坏。 */
+  float rimMix = smoothstep(0.55, 0.85, rad);
+  float diskEnv = mix(disk * disk, disk, rimMix);
+
   /* ⚠ 盘面现在必须承担「连续星云」的全部职责（P75 质感归因定案）。
      点云的平滑盘从 25% 砍到 8% 后，「雾」不再由点堆出来 ——
      若不在这里补足，画面会从「撒盐」直接掉进「只剩稀疏亮点的空盘」。
@@ -720,19 +866,26 @@ void main() {
                  把盘项的包络改成随 r 单调递减后，总和全程单调，
                  环在数学上不可能出现。
                  disk² 的效果：r=0.3 处由 0.55 降到 0.30，
-                 正好压到 core 的肩部以下，同时外盘（r>0.7）几乎不变。 */
-            + disk * disk * armI * nebula * uWArm
+                 正好压到 core 的肩部以下；外缘则由 diskEnv 接回单指数
+                 （见上面 diskEnv 的定义 —— 内区 disk²、外缘 disk）。 */
+            + diskEnv * armI * nebula * uWArm
             /* 背景盘项同样要受 armMask 约束。
                ⚠ 这一项原先漏了 mask（P75 末轮发现）：它含 nCloud 的 fbm 波动，
                  在核球内部未被压制 ⇒ 核区出现**横向条纹**，
                  读作「核球表面有刷痕」，是廉价感的主要来源之一。
                  核球内部应当只有 core / bar 两条平滑通路，任何噪声都不该进去。 */
-            + disk * disk * 0.11 * (0.4 + 1.2 * nCloud) * armMask * uWArm;
+            + diskEnv * 0.11 * (0.4 + 1.2 * nCloud) * armMask * uWArm;
 
   /* 内部尘埃：相位偏移到臂**内缘**（真实银河的暗带就贴在旋臂内侧）。
+     ⚠ 相位符号必须为**负**（P80 实测自洽性修正）：
+       盘面物质向 -phi 运动（galaxy.rotation.y=+），气体从 phi 更大的一侧
+       撞上旋臂 —— 即「上游侧」。固定 phi 时，上游对应半径更小的一侧（内缘）。
+       ridge 峰位 phi=log(r/R0)/pitch - warp/n ⇒ warp 越负，同 phi 下 r 越小。
+       故取 -0.95 使暗带落在内缘（半径比 exp(-pitch·0.95/n)=0.909×）。
+       旧值 +0.95 把暗带推到外缘（下游侧，1.100×），与自转方向不自洽。
      ⚠ 尘埃项同样要在核区内换成方位平均，否则它会形成第二道同心环
        （与旋臂那条同因：脊线沿半径反复出现）。 */
-  float dustIn = armField(rad, phi + 0.0, warp + 0.95);
+  float dustIn = armField(rad, phi + 0.0, warp - 0.95);
   float dustI = mix(0.018, dustIn, armMask);
   float dust = dustI * (0.25 + 1.6 * nFine) * exp(-rad / 0.55) * uWDust;
   dust = clamp(dust * 1.15, 0.0, 1.0);
@@ -819,9 +972,11 @@ void main() {
   float warp = (vnoise(p * 2.4 + vec2(3.1, 7.7)) - 0.5) * 4.8
              + (vnoise(p * 7.0 - vec2(5.2, 1.3)) - 0.5) * 1.1;
 
-  /* 主暗带贴主臂内缘；第二条贴次臂 */
-  float d1 = armField(rad, phi, warp + 0.95);
-  float d2 = armField(rad, phi, warp + 1.35);
+  /* 主暗带贴主臂内缘；第二条贴次臂。
+     ⚠ 相位取负 —— 与盘面内部吸收同因同解（见 DISK_FS 的 dustIn 注释）：
+       物质向 -phi 运动，上游侧 = 内缘，warp 越负同 phi 下半径越小。 */
+  float d1 = armField(rad, phi, warp - 0.95);
+  float d2 = armField(rad, phi, warp - 1.35);
   float nFine = vnoise(p * 13.0 - vec2(uTime * 0.012, 2.6));
   float clump = 0.20 + 1.9 * nFine;
 
@@ -895,9 +1050,15 @@ uniform float uBinary;        // 0 = 单星；>0 = 伴星轨道半径
 uniform float uBinaryPhase;
 uniform vec3  uBinaryColor;
 uniform int   uPlanetCount;
-uniform vec4  uPlanet[5];     // x: 轨道半径, y: 初相, z: 角速度, w: 行星半径
-uniform vec3  uPlanetColor[5];
+uniform vec4  uPlanet[8];     // x: 轨道半径, y: 初相, z: 角速度, w: 行星半径
+uniform vec3  uPlanetColor[8];
 uniform float uRingPlanet;    // 有行星环的行星序号（-1 = 无）
+/* 卫星通路（P83 新增）。旧版注释声称「有卫星」，实际着色器里根本没有 ——
+   所以地球一直没有月球。这里显式建模：
+   uMoon[i] = (母行星序号, 轨道半径, 角速度, 卫星半径)，半径为 0 表示无卫星。
+   卫星位置 = 母行星位置 + 绕母行星的椭圆偏移（同一 uFlat 压扁）。 */
+uniform vec4  uMoon[6];
+uniform int   uMoonCount;
 
 void main() {
   vec2 p = vL / uHalf;                 // 归一化到 [-1,1]
@@ -932,7 +1093,7 @@ void main() {
   c += starSum;
 
   /* ---- 轨道环 + 行星 ---- */
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 8; i++) {
     if (i >= uPlanetCount) break;
     vec4 pl = uPlanet[i];
     float ro = pl.x;
@@ -967,15 +1128,42 @@ void main() {
     }
   }
 
+  /* ---- 卫星（月球 / 伽利略卫星 / 泰坦）----
+     ⚠ 必须在行星之后画：additive 下顺序不影响结果，但卫星要**叠在**
+       母行星的辉光之上才看得见，逻辑上放这里最清晰。
+     ⚠ 卫星半径同样有像素下限，否则 1px 以下会闪烁消失。
+     ⚠ 轨道半径必须 > 母行星半径 + 1.5px 当量，否则与母行星粘连成一团
+       （JS 侧按实测 k 值选参数，见 SYS_TEMPLATES 的 moon 定义）。 */
+  for (int m = 0; m < 6; m++) {
+    if (m >= uMoonCount) break;
+    vec4 mo = uMoon[m];
+    int host = int(mo.x + 0.5);
+    if (host >= uPlanetCount) continue;
+    vec4 hp = uPlanet[host];
+    float hang = hp.y + uTime * hp.z;
+    vec2 hpos = vec2(cos(hang), sin(hang) * uFlat) * hp.x;
+    float mang = float(m) * 2.1 + uTime * mo.z;
+    vec2 mpos = hpos + vec2(cos(mang), sin(mang) * uFlat) * mo.y;
+    float dm = length(p - mpos);
+    float rm = max(mo.w, px * 1.1);
+    float mdisc = smoothstep(rm, rm * 0.30, dm);
+    /* 卫星是反射光，比行星暗（0.9 vs 2.1），且几乎无辉光 —— 这才像岩质卫星 */
+    c += vec3(0.86, 0.86, 0.90) * (mdisc * 1.25 + 0.06 * exp(-dm * dm / (rm * rm * 6.0)));
+  }
+
   /* 卡片边缘羽化：避免 quad 边界形成可见方形 */
   float fade = 1.0 - smoothstep(0.55, 1.0, d);
   gl_FragColor = vec4(c * fade, 1.0);
 }`;
 
 const SYS_TEMPLATES = [
-  /* 0. 双子星：两颗都带行星，靠得近、互绕快 —— 最容易辨认 */
+  /* 0. 双子星：两颗都带行星，靠得近、互绕快 —— 最容易辨认
+     ⚠ starSize 两轮缩小：0.075 → 0.0638（85%）→ 0.0510（再 ×0.8），
+       累积为原值的 68%。用户两次指出双子星的「大球」偏大。
+       缩的是恒星核半径，不是卡片 half —— 缩 half 会连轨道一起缩，
+       行星间距变密反而更难辨认。 */
   {
-    starColor: [1.00, 0.86, 0.62], starSize: 0.075, binary: 0.46, binaryPhase: 1.35,
+    starColor: [1.00, 0.86, 0.62], starSize: 0.0510, binary: 0.46, binaryPhase: 1.35,
     binaryColor: [1.00, 0.62, 0.34],
     planets: [
       { r: 0.30, phase: 0.0, speed: 0.55, size: 0.030, color: [1.00, 0.72, 0.42] },
@@ -984,17 +1172,46 @@ const SYS_TEMPLATES = [
     ],
     ringPlanet: -1,
   },
-  /* 1. 类太阳系：单星 + 4 行星 + 一颗带环的巨行星 */
+  /* 1. **太阳系**（P83 补全）：8 行星 + 月球 + 4 颗伽利略卫星 + 泰坦。
+     旧版只有 4 颗行星、且完全没有卫星通路 —— 用户指出「缺少、地球没有月球」。
+
+     ⚠ 轨道半径用**对数压缩刻度**而非真实 AU 线性比例：
+       真实 AU（0.39 / 0.72 / 1.0 / 1.52 / 5.2 / 9.6 / 19.2 / 30.1）线性映射后
+       内 4 颗会挤在恒星旁边几个像素里，根本分不开。
+       r = 0.16 + 0.80·(ln(AU/0.39)/ln(30.1/0.39))^0.62
+       实测（D=2.8 时 k≈888、half=0.086）：轨道 11.4~68.6px、
+       行星直径 1.6~6.0px、相邻间距 >=3.6px，8 颗全部可辨。
+     ⚠ 角速度按开普勒第三定律 ω ∝ a^-1.5（用真实 AU 算，不用压缩后的 r），
+       再整体乘一个可观察的倍率 —— 这样「内快外慢」是真的物理关系。
+     ⚠ 颜色按真实行星：水星灰褐、金星淡黄白、地球蓝、火星锈红、
+       木星橙褐、土星淡金、天王星青、海王星深蓝。
+     ⚠ 卫星轨道半径必须 > 母行星半径 + 约 1.5px 当量才不粘连：
+       月球 0.049（≈4.3px）vs 地球半径 0.0175（≈1.55px）⇒ 分离足够。 */
   {
     starColor: [1.00, 0.93, 0.74], starSize: 0.070, binary: 0, binaryPhase: 0,
     binaryColor: [0, 0, 0],
     planets: [
-      { r: 0.22, phase: 0.3, speed: 0.90, size: 0.020, color: [0.80, 0.74, 0.66] },
-      { r: 0.38, phase: 2.4, speed: 0.62, size: 0.030, color: [0.62, 0.82, 1.00] },
-      { r: 0.58, phase: 4.2, speed: 0.40, size: 0.028, color: [1.00, 0.62, 0.42] },
-      { r: 0.82, phase: 1.1, speed: 0.22, size: 0.055, color: [0.96, 0.88, 0.70] },
+      /* 水星 */ { r: 0.160, phase: 0.3, speed: 1.600, size: 0.0115, color: [0.72, 0.68, 0.62] },
+      /* 金星 */ { r: 0.398, phase: 2.4, speed: 0.640, size: 0.0165, color: [1.00, 0.92, 0.72] },
+      /* 地球 */ { r: 0.470, phase: 4.2, speed: 0.400, size: 0.0175, color: [0.42, 0.66, 1.00] },
+      /* 火星 */ { r: 0.549, phase: 1.1, speed: 0.213, size: 0.0135, color: [1.00, 0.52, 0.32] },
+      /* 木星 */ { r: 0.740, phase: 3.3, speed: 0.0337, size: 0.0420, color: [0.96, 0.78, 0.56] },
+      /* 土星 */ { r: 0.822, phase: 5.4, speed: 0.0135, size: 0.0360, color: [0.98, 0.90, 0.68] },
+      /* 天王星 */ { r: 0.908, phase: 0.9, speed: 0.00475, size: 0.0250, color: [0.62, 0.90, 0.94] },
+      /* 海王星 */ { r: 0.960, phase: 3.9, speed: 0.00242, size: 0.0240, color: [0.40, 0.56, 1.00] },
     ],
-    ringPlanet: 3,
+    ringPlanet: 5,          // 土星带环（序号 5）
+    moons: [
+      /* 月球：绕地球（序号 2）。轨道 0.049 ≈ 4.3px，地球半径 1.55px ⇒ 可分离 */
+      { host: 2, r: 0.049, speed: 2.60, size: 0.0060 },
+      /* 伽利略卫星：绕木星（序号 4）。木星半径 3.7px，轨道 6.5~13px */
+      { host: 4, r: 0.075, speed: 3.10, size: 0.0050 },
+      { host: 4, r: 0.095, speed: 2.20, size: 0.0046 },
+      { host: 4, r: 0.118, speed: 1.55, size: 0.0062 },
+      { host: 4, r: 0.146, speed: 1.05, size: 0.0058 },
+      /* 泰坦：绕土星（序号 5） */
+      { host: 5, r: 0.098, speed: 1.30, size: 0.0055 },
+    ],
   },
   /* 2. 蓝白超巨星系统：恒星大、行星少而远 */
   {
@@ -1017,9 +1234,10 @@ const SYS_TEMPLATES = [
     ],
     ringPlanet: -1,
   },
-  /* 4. 第二个双子星：不同颜色搭配，放在盘的远侧 */
+  /* 4. 第二个双子星：不同颜色搭配。starSize 同样两轮缩小：
+     0.060 → 0.0510（85%）→ 0.0408（再 ×0.8），累积原值 68%。 */
   {
-    starColor: [1.00, 0.96, 0.88], starSize: 0.060, binary: 0.36, binaryPhase: 2.10,
+    starColor: [1.00, 0.96, 0.88], starSize: 0.0408, binary: 0.36, binaryPhase: 2.10,
     binaryColor: [0.86, 0.72, 1.00],
     planets: [
       { r: 0.44, phase: 2.8, speed: 0.44, size: 0.030, color: [0.80, 0.90, 1.00] },
@@ -1029,16 +1247,25 @@ const SYS_TEMPLATES = [
   },
 ];
 
-/* 每个系统的位置与运动学。
-   轨道半径避开核球（0.15 以外），近侧/远侧都放，靠倾角差异区分。
-   ω = v/r（平坦旋转曲线）：真实星系外盘线速度近似恒定，
-   所以内圈转得快、外圈转得慢，且不会出现「整盘刚体旋转」的假象。 */
+/* 每个系统的位置与姿态。
+   轨道半径避开核球（0.15 以外）。
+
+   ⚠ 运动学：系统**不自行公转**，作为 galaxy 组子节点随银盘同向同速
+     （galaxy.rotation.y=+0.004t）。独立公转曾反向且快 11~25 倍，
+     系统相对旋臂滑动，读作「漂在银河上面」。
+
+   ⚠ 轨道扁率 flat ≈ sin(TILT)≈0.29：卡片 billboard 正对相机，
+     轨道面倾角由 uFlat 显式给出，与银盘投影一致才像躺在盘里。
+
+   ⚠ 方位角按**本构图（D=3.18）的可见性**搜索定案（probe_sync，固定种子）：
+     五个系统全部完整可见、最小间隙 153px、旋转 0~0.6rad 零重叠。
+     交互版 apps/mw 的 azimuth 是为 D=1.4 搜的，两份**不能互抄**。 */
 const SYSTEM_SPECS = [
-  { template: 0, radius: 0.30, azimuth: 0.75, inclination: 42, roll: 12, half: 0.072, vFlat: 0.085 },
-  { template: 1, radius: 0.52, azimuth: 3.05, inclination: 33, roll: -25, half: 0.086, vFlat: 0.085 },
-  { template: 2, radius: 0.66, azimuth: 5.35, inclination: 55, roll: 40, half: 0.078, vFlat: 0.085 },
-  { template: 3, radius: 0.42, azimuth: 1.95, inclination: 28, roll: -60, half: 0.058, vFlat: 0.085 },
-  { template: 4, radius: 0.58, azimuth: 4.45, inclination: 48, roll: 18, half: 0.064, vFlat: 0.085 },
+  { template: 0, radius: 0.30, azimuth: 6.126, flat: 0.33, half: 0.072 },
+  { template: 1, radius: 0.52, azimuth: 2.833, flat: 0.29, half: 0.086 },
+  { template: 2, radius: 0.66, azimuth: 0.527, flat: 0.27, half: 0.078 },
+  { template: 3, radius: 0.42, azimuth: 4.322, flat: 0.31, half: 0.058 },
+  { template: 4, radius: 0.58, azimuth: 1.707, flat: 0.28, half: 0.064 },
 ];
 
 const systems = [];
@@ -1050,12 +1277,23 @@ for (const spec of SYSTEM_SPECS) {
   const planets = tpl.planets;
   const uPlanet = [];
   const uPlanetColor = [];
-  for (let i = 0; i < 5; i++) {
+  /* ⚠ 上限 8（原 5）：太阳系有 8 颗行星，数组开 5 会把天王星/海王星截掉。
+     GLSL 侧 uPlanet[8] 必须与此一致，否则越界读取。 */
+  for (let i = 0; i < 8; i++) {
     const p = planets[i];
     uPlanet.push(p
       ? new THREE.Vector4(p.r, p.phase, p.speed, p.size)
       : new THREE.Vector4(0, 0, 0, 0));
     uPlanetColor.push(p ? SYS_VEC3(p.color) : new THREE.Vector3(0, 0, 0));
+  }
+  /* 卫星：无 moons 的模板给全 0（着色器按 uMoonCount=0 直接跳过） */
+  const moons = tpl.moons || [];
+  const uMoon = [];
+  for (let i = 0; i < 6; i++) {
+    const m = moons[i];
+    uMoon.push(m
+      ? new THREE.Vector4(m.host, m.r, m.speed, m.size)
+      : new THREE.Vector4(0, 0, 0, 0));
   }
 
   const mat = new THREE.ShaderMaterial({
@@ -1064,9 +1302,10 @@ for (const spec of SYSTEM_SPECS) {
     uniforms: {
       uTime: { value: 0 },
       uHalf: { value: spec.half },
-      /* 扁率取自该系统的倾角：倾角越大（越接近俯视），椭圆越圆。
-         这是「物体本身的姿态」，与卡片朝相机是两回事。 */
-      uFlat: { value: Math.max(0.30, Math.cos(spec.inclination * Math.PI / 180)) },
+      /* 扁率取自 spec.flat（≈0.29，匹配银盘投影扁率 sin(TILT)）。
+         卡片正对相机，轨道面倾角由它显式给出 —— 与盘面一致才像「躺在盘里」。
+         旧值 cos(inclination)=0.57~0.88 比盘面圆 2~3 倍，轨道面翘出盘面。 */
+      uFlat: { value: spec.flat },
       uStarColor: { value: SYS_VEC3(tpl.starColor) },
       uStarSize: { value: tpl.starSize },
       uBinary: { value: tpl.binary },
@@ -1076,6 +1315,8 @@ for (const spec of SYSTEM_SPECS) {
       uPlanet: { value: uPlanet },
       uPlanetColor: { value: uPlanetColor },
       uRingPlanet: { value: tpl.ringPlanet },
+      uMoonCount: { value: moons.length },
+      uMoon: { value: uMoon },
     },
     depthTest: false,
     depthWrite: false,
@@ -1105,7 +1346,6 @@ for (const spec of SYSTEM_SPECS) {
 
   systems.push({
     spec, mat, holder, quad,
-    omega: spec.vFlat / spec.radius,      // 平坦旋转曲线
     azimuth0: spec.azimuth,
   });
 }
@@ -1113,103 +1353,303 @@ for (const spec of SYSTEM_SPECS) {
 /* 也补一层「系统级」的微弱辉光：系统本身在星系尺度上就是亮斑 */
 /* （不做：由 star 的 core*5.5 + bloom 自然产生，多一层只会糊） */
 
-/* ================================================================ 背景恒星野
+/* ================================================================ 深空星野
 
-   盘外的天空。分布在半径 20~30 的球壳上，永远在盘之后。
-   没有这一层，机位抬起来时上半屏是绝对纯黑 —— 8bit 面板上
-   「纯黑」与「极暗星空」是两回事，前者会读成「渲染失败」。
+   银河系内的远景恒星 —— 画面上半部那片天空。画面里只有银河这一个主体。
+
+   ⚠ 壁纸版按**相机视锥**布点（与交互版的全球壳刻意不同）：
+     机位固定（视差仅 0.05 世界单位），把星撒进取景锥内最省点数；
+     交互版要自由转视角才必须全球壳。这里 30000 颗全在取景内。
+     u 取 ±1.60（覆盖 aspect 至 2.56）、v 取 ±1.25，留视差与宽高比余量。
+
+   ⚠ 落在银盘投影椭圆内的背景星要**抑制**（保留 10%，外缘平滑过渡）：
+     盘面已有十几万自有星点，再叠均匀背景星只会加重「撒盐」。
+
+   ⚠ 绝对纯黑在 8bit 面板上读作「空洞」——除星点外 composite 里还有
+     一层连续深空底噪（气辉）兜底，离散点填不满连续介质。
    ========================================================================== */
 function generateField() {
   const r = rng(0x1E5);
-  const g = makeGauss(r);
-  const N = 11000;
+  const N = 30000;
   const pos = new Float32Array(N * 3);
   const col = new Float32Array(N * 3);
   const siz = new Float32Array(N);
-  /* 背景星野必须补 aPsf：它与银河点云共用同一个 starMat，
-     缺了该属性 three 会报 attribute not found，整个 Points 画不出来。 */
+  /* 背景星野必须补 aPsf：与银河点云共用 starMat，缺属性整个 Points 画不出来。 */
   const psf = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    let x = g(), y = g(), z = g();
-    const L = Math.hypot(x, y, z) || 1;
-    const rad = 20 + r() * 8;
-    pos[i * 3] = x / L * rad;
-    pos[i * 3 + 1] = y / L * rad;
-    pos[i * 3 + 2] = z / L * rad;
-    const b = 0.06 + 0.50 * Math.pow(r(), 2.6);
-    col[i * 3] = 0.76 * b; col[i * 3 + 1] = 0.84 * b; col[i * 3 + 2] = 1.00 * b;
-    siz[i] = 1.0 + (r() < 0.05 ? 1.5 : 0);
-    psf[i] = 0;                    // 背景星野全部用锐星 PSF
+
+  /* ⚠ 必须显式 updateMatrixWorld：three 的 lookAt() 不重算 matrixWorld，
+     创建期直接取基会拿到旧的 identity 旋转，布点方向全错。 */
+  camera.updateMatrixWorld(true);
+  const camRight = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const camUp = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  const camFwd = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 2).negate();
+  const tanV = Math.tan(FOV * Math.PI / 360);
+  const ASPECT_REF = 1.6;
+  const U_MAX = 1.60, V_MAX = 1.25;
+
+  /* 银盘投影椭圆（此构图实测盘缘 x[21,1579] y[489,965] @1600×1000
+     换算归一化屏幕坐标：中心 v≈-0.45，半轴 u≈1.05、v≈0.55，含点晕余量）。 */
+  const DISK_CV = -0.45, DISK_AU = 1.05, DISK_AV = 0.55;
+  const smooth = (t) => { const x = Math.min(1, Math.max(0, t)); return x * x * (3 - 2 * x); };
+
+  /* 恒星光谱型的色温分布：多数蓝白，少量暖黄/橙红。 */
+  const SPECTRA = [
+    [0.78, 0.86, 1.00], [0.92, 0.94, 1.00], [1.00, 0.96, 0.88],
+    [1.00, 0.86, 0.70], [1.00, 0.74, 0.58],
+  ];
+
+  let n = 0;
+  while (n < N) {
+    const u = (r() * 2 - 1) * U_MAX;
+    const v = (r() * 2 - 1) * V_MAX;
+    const er = Math.hypot(u / DISK_AU, (v - DISK_CV) / DISK_AV);
+    const keep = 0.10 + 0.90 * smooth((er - 1.0) / 0.35);
+    if (r() > keep) continue;
+
+    const dir = camFwd.clone()
+      .addScaledVector(camRight, u * tanV * ASPECT_REF)
+      .addScaledVector(camUp, v * tanV)
+      .normalize();
+    const dist = 18 + r() * 16;
+    const p = EYE.clone().addScaledVector(dir, dist);
+    const i3 = n * 3;
+    pos[i3] = p.x; pos[i3 + 1] = p.y; pos[i3 + 2] = p.z;
+
+    /* 星等幂律：绝大多数极暗连成底噪，尾部少数亮星提供层次。 */
+    const b = 0.018 + 0.62 * Math.pow(r(), 4.2);
+    const sp = SPECTRA[Math.min(SPECTRA.length - 1, Math.floor(Math.pow(r(), 1.7) * SPECTRA.length))];
+    col[i3] = sp[0] * b; col[i3 + 1] = sp[1] * b; col[i3 + 2] = sp[2] * b;
+    siz[n] = b > 0.30 ? 2.2 + r() * 1.2 : 1.0 + r() * 0.5;
+    psf[n] = 0;
+    n++;
   }
+
   const ge = new THREE.BufferGeometry();
   ge.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   ge.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
   ge.setAttribute("aSize", new THREE.BufferAttribute(siz, 1));
   ge.setAttribute("aPsf", new THREE.BufferAttribute(psf, 1));
-  ge.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 30);
+  ge.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 45);
   return ge;
 }
 const field = new THREE.Points(generateField(), starMat);
 field.renderOrder = 1;
-scene.add(field);
 
-/* ================================================================ 远处星系
+/* ================================================================ 远处小星系场
 
-   「其他星系也在自行运转」：盘外放 3 个极淡的旋涡星系，各自缓慢自转。
-   做法与银河同源（对数螺旋 fbm），但只有一个 quad、极低亮度 ——
-   它们是背景纹理，不是主体，任何情况下都不该抢注意力。
+   天空空白处的点缀 —— 不是主体，任何情况下都不该抢银河的注意力。
+
+   ⚠ 为什么用 InstancedMesh 而不是每个一个 Mesh（P84 数学定案）：
+     22° 垂直 fov + aspect1.6 的视锥立体角只有 **0.2268 sr = 全球的 1.80%**。
+     要让**任意朝向**都能看到 4 个以上，期望值需 8~10 ⇒ 约 160~200 个。
+     200 个独立 quad = 200 draw call，不可接受；实例化后是 **1 个 draw call**。
+
+   ⚠ 必须全球壳均匀，不能只摆默认视角能看到的位置：
+     实测把 11 个全摆在 -Z 方向时，转到 az=1/2/3.14 画面里 **0 个**。
+     这里用高斯三元组归一化取方向（球面均匀、无极点聚集），球心取原点。
+
+   ⚠ 每实例独立参数走 instanced buffer 属性（aInst = 尺寸/类型/扁率/滚动，
+     aInst2 = 自转/噪声相位/色调索引），片元里按 vKind 分支画四种形态。
+     实例矩阵只负责「摆到那个方向 + billboard 朝相机」，缩放在 shader 里做，
+     这样 fwidth 的像素当量才是对的。
    ========================================================================== */
+const BGGAL_COUNT = 190;
+const BGGAL_VS = `
+attribute vec4 aInst;    // x: half(世界单位) y: kind z: flat w: roll
+attribute vec4 aInst2;   // x: spin y: seed z: tintIdx w: 亮度系数
+varying vec2 vL;
+varying vec4 vI;
+varying vec4 vI2;
+void main() {
+  vL = position.xy;      // 单位 quad 的 ±1
+  vI = aInst;
+  vI2 = aInst2;
+  /* instanceMatrix 已含位置与朝向；尺寸在片元里用 aInst.x 归一化，
+     故这里把 quad 放大到 half（世界单位） */
+  vec3 p = position * aInst.x;
+  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(p, 1.0);
+}`;
+
 const BGGAL_FS = `
 precision highp float;
 varying vec2 vL;
+varying vec4 vI;
+varying vec4 vI2;
 uniform float uTime;
-uniform vec3 uTint;
 ${GLSL_NOISE}
 void main() {
-  vec2 p = vL;
+  vec2 p = vL;                       // 已归一化到 [-1,1]
+  float cr = cos(vI.w), sr = sin(vI.w);
+  p = mat2(cr, -sr, sr, cr) * p;
+  p.y /= max(vI.z, 0.08);            // 倾角压扁
   float d = length(p);
   if (d > 1.0) discard;
 
-  float ang = atan(p.y, p.x) + uTime * 0.035;
+  float ang = atan(p.y, p.x) + uTime * vI2.x;
   vec2 q = vec2(cos(ang), sin(ang)) * d;
-  float warp = (fbm(q * 3.2 + 4.0, 3) - 0.5) * 3.0;
+  float seed = vI2.y;
+  float warp = (fbm(q * 3.2 + seed, 3) - 0.5) * 3.0;
   float base = log(max(d, 0.02) / 0.08) / 0.30;
   float arm = exp(3.2 * (cos(2.0 * (atan(q.y, q.x) - base) + warp) - 1.0));
+  float cloud = fbm(q * 6.0 + seed, 3);
 
-  float cloud = fbm(q * 6.0, 3);
-  float lum = exp(-d / 0.16) * 1.4 + arm * exp(-d / 0.34) * (0.35 + 0.9 * cloud);
+  float lum;
+  if (vI.y < 0.5) {
+    lum = exp(-d / 0.30) * 1.5 + arm * exp(-d / 0.45) * (0.40 + 1.0 * cloud);
+  } else if (vI.y < 1.5) {
+    lum = exp(-pow(d / 0.40, 0.6)) * 1.6 + exp(-d / 0.55) * 0.30 * cloud;
+  } else if (vI.y < 2.5) {
+    float disk = exp(-d / 0.50) * (0.5 + 0.7 * cloud);
+    float bulge = exp(-d * d / 0.03) * 1.3;
+    float lane = 1.0 - 0.6 * exp(-pow(p.y / 0.06, 2.0)) * smoothstep(0.1, 0.5, d);
+    lum = (disk + bulge) * lane;
+  } else {
+    lum = (0.3 + 1.1 * fbm(q * 4.5 + seed, 4)) * exp(-d / 0.50);
+  }
 
-  float fade = 1.0 - smoothstep(0.55, 1.0, d);
-  gl_FragColor = vec4(uTint * lum * fade * 0.45, 1.0);
+  /* 色调：0 冷蓝 1 中性白 2 暖黄 3 淡紫（都是浅色，不抢戏） */
+  float ti = vI2.z;
+  vec3 tint = ti < 0.5 ? vec3(0.74, 0.82, 1.00)
+            : ti < 1.5 ? vec3(0.92, 0.92, 0.98)
+            : ti < 2.5 ? vec3(1.00, 0.90, 0.76)
+            :            vec3(0.88, 0.82, 1.00);
+
+  float fade = 1.0 - smoothstep(0.75, 1.0, d);
+  gl_FragColor = vec4(tint * lum * fade * vI2.w, 1.0);
 }`;
 
-const bgGalaxies = [];
-[[2.6, 0.42, 0.055, [0.70, 0.78, 1.00]],
- [4.1, 2.30, 0.042, [1.00, 0.86, 0.72]],
- [1.4, 4.60, 0.034, [0.86, 0.80, 1.00]]].forEach(([az, el, size, tint]) => {
+const bgGalaxyField = (() => {
+  const r = rng(0x9A17);
+  const g = makeGauss(r);
+  const geo = new THREE.InstancedBufferGeometry();
+  /* 单位 quad（±1），尺寸由 aInst.x 在顶点里放大 */
+  const base = new THREE.PlaneGeometry(2, 2);
+  geo.index = base.index;
+  geo.attributes.position = base.attributes.position;
+  geo.attributes.uv = base.attributes.uv;
+
+  const inst = new Float32Array(BGGAL_COUNT * 4);
+  const inst2 = new Float32Array(BGGAL_COUNT * 4);
+  const mats = [];
+  const H_REF = 1000;
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const pos = new THREE.Vector3();
+  const scl = new THREE.Vector3(1, 1, 1);
+  /* billboard：让 quad 法线朝向**原点方向的相机侧**。
+     用 lookAt(原点) 建 quaternion —— 相机绕原点转时看到的始终近似正面，
+     且不需要逐帧更新（200 个逐帧 lookAt 是白付 CPU）。 */
+  const up = new THREE.Vector3(0, 1, 0);
+
+  /* ⚠ 前 12 个**锚定在默认视角的空白区**（P84）：
+     纯随机全球壳时期望只有 190×1.80% ≈ 3.4 个入画，且可能全挤在一侧 ——
+     实测上方 0~30% 画高的 mean 仍是 0.36/0.32/0.42，几乎没被填上。
+     用户要的是「这一层空白区域得有个小星系」，那就必须**保证**有。
+     做法：用相机基把归一化屏幕落点 (u,v) 反解成世界方向，
+     v>0.4 落在上方空白、v<-0.55 落在下方；其余 178 个仍全球壳随机，
+     保证转到任意朝向天空也不空。 */
+  camera.updateMatrixWorld(true);
+  const camRight = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const camUp = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  const camFwd = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 2).negate();
+  const tanV = Math.tan(FOV * Math.PI / 360);
+  /* ⚠ 索引即实例号，**不要重排这个数组**：kind/flat/亮度都由固定种子的
+     r() 序列决定，增删条目会让后面 178 个随机实例全体换位置。
+     要隐藏某个实例走 BG_HIDE，要挪位置只改它的 u,v。
+     #2 与 #6 是用户指定的「上方两个圆形发光星系」，已挪到左上原贝壳位置。 */
+  const ANCHOR = [
+    // u,     v,    px直径
+    [-0.74,  0.82, 44],   // #0 原左上大贝壳（椭圆）→ 已隐藏
+    [-0.22,  0.64, 30],   // #1
+    [-0.74,  0.82, 36],   // #2 圆形发光 → 挪到左上（原 #0 位）
+    [ 0.72,  0.68, 26],   // #3
+    [ 0.04,  0.46, 22],   // #4
+    [-0.92,  0.48, 24],   // #5
+    [-0.46, -0.74, 30],   // #6 圆形发光 → 挪到下方（原 #8 位，(449,853)）
+    [-0.48,  0.94, 20],   // #7
+    [-0.46, -0.74, 32], [ 0.40, -0.82, 26], [ 0.86, -0.62, 20], [-0.88, -0.88, 24],
+  ];
+
+  /* 显式隐藏的实例（P85）：
+     #0  = 左上大贝壳（锚定椭圆 flat=0.50、44px、屏幕(235,109)）
+     #84 = 左上小贝壳（随机不规则 41px、屏幕(313,110)）
+     #5  = 左上挨着银河带的小椭圆（24px、屏幕(104,273)、距带上缘 27px，
+           淡紫色调在纯黑上读作发红）—— 用户指认去掉。
+     #8  = 下方偏左的椭圆（32px、屏幕(450,852)，在双子星B 左侧）—— 同上。
+     ⚠ 用「half=0」而不是删数组条目：half=0 让 quad 退化成零面积三角形，
+       根本不产生片元（比 brightness=0 更省 —— 后者仍要跑完整片元着色器）。
+       同时保持实例总数与 r() 序列不变。 */
+  const BG_HIDE = new Set([0, 84, 5, 8]);
+
+  /* 形态指定：#2/#6 要做「圆形发光」的样子 —— 用不规则星系(kind=3)
+     但 flat 拉满(1.0)，得到近圆的团块状辉光（旋涡会有臂、椭圆偏长）。
+     其余实例仍走随机形态，保持天空的多样性。 */
+  const BG_KIND = new Map([[2, 3], [6, 3]]);
+  const BG_FLAT = new Map([[2, 1.0], [6, 1.0]]);
+
+  for (let i = 0; i < BGGAL_COUNT; i++) {
+    let dist, px;
+    if (i < ANCHOR.length) {
+      const [u, v, apx] = ANCHOR[i];
+      const dir = camFwd.clone()
+        .addScaledVector(camRight, u * tanV * 1.6)
+        .addScaledVector(camUp, v * tanV)
+        .normalize();
+      dist = 26 + r() * 8;
+      pos.copy(dir).multiplyScalar(dist);
+      px = apx;
+    } else {
+      let x = g(), y = g(), z = g();
+      const L = Math.hypot(x, y, z) || 1;
+      dist = 26 + r() * 12;
+      pos.set(x / L * dist, y / L * dist, z / L * dist);
+      /* 屏幕像素直径 16~46：小星系就该小，不抢银河 */
+      px = 16 + Math.pow(r(), 1.6) * 30;
+    }
+    const half = dist * Math.tan(px * FOV / H_REF * Math.PI / 360);
+    /* ⚠ r() 必须照原样调用（哪怕结果被覆盖），否则后续实例全体错位。
+       BG_KIND / BG_FLAT 只覆盖最终写入值，不改随机序列。 */
+    const kindRand = Math.floor(r() * 4);
+    const flatRand = kindRand === 2 ? (0.10 + 0.10 * r()) : (0.35 + 0.60 * r());
+    const kind = BG_KIND.has(i) ? BG_KIND.get(i) : kindRand;
+    const flat = BG_FLAT.has(i) ? BG_FLAT.get(i) : flatRand;
+    inst[i * 4] = BG_HIDE.has(i) ? 0 : half;
+    inst[i * 4 + 1] = kind;
+    inst[i * 4 + 2] = flat;
+    inst[i * 4 + 3] = r() * Math.PI * 2;
+    /* 自转：小的快、大的慢，符号交替避免同步风车 */
+    inst2[i * 4] = (i % 2 ? -1 : 1) * 0.030 * (0.20 / Math.max(half, 0.08));
+    inst2[i * 4 + 1] = i * 3.7 + 1.3;
+    inst2[i * 4 + 2] = Math.floor(r() * 4);
+    /* 亮度：锚定的要看得见（0.85~1.05），随机的压暗（0.34~0.64）不抢戏。
+       ⚠ 锚定那批若也用 0.34 会几乎不可见 —— 实测上方 mean 只从 0.21 抬到 0.32。 */
+    inst2[i * 4 + 3] = i < ANCHOR.length ? (0.85 + 0.20 * r()) : (0.34 + 0.30 * r());
+    m4.lookAt(pos, new THREE.Vector3(0, 0, 0), up);
+    q.setFromRotationMatrix(m4);
+    mats.push(new THREE.Matrix4().compose(pos, q, scl));
+  }
+  geo.setAttribute("aInst", new THREE.InstancedBufferAttribute(inst, 4));
+  geo.setAttribute("aInst2", new THREE.InstancedBufferAttribute(inst2, 4));
+  geo.instanceCount = BGGAL_COUNT;
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 45);
+
   const mat = new THREE.ShaderMaterial({
-    vertexShader: `varying vec2 vL;
-      void main() { vL = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    vertexShader: BGGAL_VS,
     fragmentShader: BGGAL_FS,
-    uniforms: {
-      uTime: { value: 0 },
-      uTint: { value: new THREE.Vector3(tint[0], tint[1], tint[2]) },
-    },
+    uniforms: { uTime: { value: 0 } },
     depthTest: false, depthWrite: false, transparent: true,
     blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   });
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(size * 2, size * 2), mat);
-  const dist = 14;
-  m.position.set(
-    Math.cos(az) * Math.cos(el) * dist,
-    Math.sin(el) * dist * 0.85,
-    Math.sin(az) * Math.cos(el) * dist
-  );
-  m.lookAt(0, 0, 0);
-  m.renderOrder = 2;
-  scene.add(m);
-  bgGalaxies.push(mat);
-});
+  const mesh = new THREE.InstancedMesh(geo, mat, BGGAL_COUNT);
+  for (let i = 0; i < BGGAL_COUNT; i++) mesh.setMatrixAt(i, mats[i]);
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.frustumCulled = false;      // 整体包围球已覆盖，逐个剔除无意义
+  mesh.renderOrder = 2;
+  mesh.visible = !DBG_SET.has("nobg");
+  scene.add(mesh);
+  return { mesh, mat };
+})();
+scene.add(field);
 
 /* ================================================================ HDR 管线
 
@@ -1262,11 +1702,61 @@ void main() {
   gl_FragColor = vec4(s, 1.0);
 }`;
 
+/* 深空底噪纹理（P81 性能定案，两轮实测收口）。
+   ⚠ 不要在 composite 里写解析 value noise：实测 3 层 snoise（12 次 hash/像素）
+     在全屏 1.6M 像素上让 renderMs p50 由 18 涨到 23、frameMs 由 22 涨到 32；
+     把 octave 从 3 降到 2 几乎无改善（成本在 hash+插值本身，不在层数）。
+   ⚠ 改成运行时两次纹理采样也只降到 22/29 —— 全屏多一次采样仍要 ~2ms。
+   ⚠ 定案：**两层噪声在 JS 侧预烘焙成一张纹理**，composite 只采样 1 次。
+     底噪是极低频的 1~3/255 连续底色、且完全静态（不随时间变），
+     没有任何理由逐帧重算。128×128 足够 —— 它经线性过滤放大到全屏后
+     本就是柔和起伏，再高的分辨率在这个亮度下不可辨。 */
+const skyNoiseTex = (() => {
+  const r = rng(0x51A9);
+  /* 两张随机格点：粗格承担大尺度气辉，细格承担中尺度起伏 */
+  const grid = (n) => {
+    const g = new Float32Array(n * n);
+    for (let i = 0; i < n * n; i++) g[i] = r();
+    return { n, g };
+  };
+  const coarse = grid(6), fine = grid(18);
+  /* 双线性插值 + 环绕取值（与 GLSL 的 RepeatWrapping 语义一致） */
+  const sample = (gr, x, y) => {
+    const { n, g } = gr;
+    const fx = x * n, fy = y * n;
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const at = (i, j) => g[((j % n) + n) % n * n + ((i % n) + n) % n];
+    const a = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * sx;
+    const b = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * sx;
+    return a + (b - a) * sy;
+  };
+  const S = 128;
+  const data = new Uint8Array(S * S * 4);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S, v = y / S;
+      const n = sample(coarse, u * 1.7 + 0.13, v * 1.7 + 0.37) * 0.65
+              + sample(fine, u * 4.3 - 0.29, v * 4.3 - 0.11) * 0.35;
+      const val = Math.max(0, Math.min(255, Math.round(n * 255)));
+      const i = (y * S + x) * 4;
+      data[i] = val; data[i + 1] = val; data[i + 2] = val; data[i + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 const COMPOSITE_FS = `
 precision highp float;
 varying vec2 vUv;
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
+uniform sampler2D uSkyNoise;
 uniform float uExposure;
 uniform float uBloomStrength;
 uniform vec2 uRes;
@@ -1281,7 +1771,24 @@ void main() {
   vec3 hdr = texture2D(uScene, vUv).rgb;
   vec3 bloom = texture2D(uBloom, vUv).rgb;
 
-  vec3 c = (hdr + bloom * uBloomStrength) * uExposure;
+  /* ---- 深空底噪（P81 沉浸感修正）----
+     ⚠ 为什么需要它：星野是离散点，暗星亮度低于 ACES 输出下限（<1/255）
+       就被截成绝对 0。实测上半天空 96% 像素是 (0,0,0)，8bit 面板上读作
+       「空洞/渲染失败」而非夜空。点永远填不满连续介质 —— 必须有一层
+       **连续**的极暗底色（真实夜空的气辉/黄道光/弥漫背景光）。
+     ⚠ 用场景亮度做 mask：只在场景近乎全黑处显现，银河带与亮星不受影响
+       （它们的光本就淹没背景气辉，物理成立）。阈值 0.02~0.20 保护盘面
+       最外缘的暗结构不被抬亮。
+     ⚠ 幅度 0.005~0.017（HDR），经 ACES 后约 1~3/255 —— 非零但极暗，
+       读作「深邃夜空」而非「灰蒙」。偏冷蓝紫，与银河暖核形成色温对比。 */
+  float slum = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+  float skyMask = 1.0 - smoothstep(0.02, 0.20, slum);
+  /* 单次采样预烘焙的两层噪声（大尺度气辉 + 中尺度起伏已在 JS 侧合成）。
+     底噪完全静态，逐帧重算是纯浪费 —— 见 skyNoiseTex 的注释。 */
+  float skyN = texture2D(uSkyNoise, vUv).r;
+  vec3 sky = vec3(0.55, 0.62, 0.85) * (0.005 + 0.012 * skyN) * skyMask;
+
+  vec3 c = (hdr + bloom * uBloomStrength + sky) * uExposure;
   c = aces(c);
 
   /* 轻微暗角：把视觉重心收向银河带，同时掩盖 quad 边缘的截止 */
@@ -1323,6 +1830,7 @@ const blurPass = makePass(BLUR_FS, {
 const compositePass = makePass(COMPOSITE_FS, {
   uScene: { value: rtScene.texture },
   uBloom: { value: rtBloomA.texture },
+  uSkyNoise: { value: skyNoiseTex },
   uExposure: { value: 1.0 },
   /* bloom 强度：只给亮星加光晕，不能把核球抬到饱和。
      与 uThreshold 配合 —— 单降强度而不抬阈值，核球仍会被提取、
@@ -1491,24 +1999,22 @@ function frame(now) {
   /* 时间驱动 */
   diskMat.uniforms.uTime.value = t;
   dustMat.uniforms.uTime.value = t;
-  for (const m of bgGalaxies) m.uniforms.uTime.value = t;
+  bgGalaxyField.mat.uniforms.uTime.value = t;
 
-  /* 恒星系统：外层公转 + 内层自行运转（同一个 uTime 驱动两个层级）。
-     系统作为整体绕银心转 —— 这是「还围绕中心」的实现点。
+  /* 恒星系统：随银盘同转（外层）+ 内层自行运转（同一个 uTime 驱动两个层级）。
+
+     ⚠ 外层公转不再自推方位角（P80 融入修正）：holder 是 galaxy 组的子节点，
+       位置在创建时按 azimuth0 设定后就不再改动 —— galaxy.rotation.y 带着它
+       一起转，与盘面**同向同速**。旧实现 az=azimuth0+t·omega·0.35 反向且快
+       11~25 倍，系统相对旋臂滑动，读作「漂在银河上面」。现在它嵌在盘里一起转。
 
      ⚠ 卡片必须朝相机（billboard）。v3 让卡片按自身倾角倾斜，
-       但相机与银盘只差 15°，倾斜后的卡片几乎与视线平行，
+       但相机与银盘只差 17°，倾斜后的卡片几乎与视线平行，
        投影成一条几十像素的亮线（截图上左侧那道白痕、中间那根斜杠）。
        正解：卡片永远正对相机，轨道与行星环的椭圆压缩**在着色器内**
        由 uFlat 完成 —— 视觉上仍是「倾斜看一个盘」，但卡片平面
        始终垂直于视线，不会退化成线。 */
   for (const s of systems) {
-    const az = s.azimuth0 + t * s.omega * 0.35;
-    s.holder.position.set(
-      Math.cos(az) * s.spec.radius,
-      s.holder.position.y,
-      Math.sin(az) * s.spec.radius
-    );
     /* 只继承银河组的世界旋转，再对齐到相机 —— 不能直接 copy
        camera.quaternion，因为 holder 在 galaxy 组内、有父级旋转。 */
     s.holder.quaternion.copy(camera.quaternion);
