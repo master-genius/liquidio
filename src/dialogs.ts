@@ -654,7 +654,7 @@ export function showSettingsDialog() {
           <label class="check"><input name="autoReconnect" type="checkbox"> 连接断开后自动重连</label>
           <label class="check"><input name="showScrollbar" type="checkbox"> 显示终端滚动条</label>
           <label class="check"><input name="showSysStats" type="checkbox"> 顶栏显示 CPU 与内存占用</label>
-          <p class="section-desc">在顶栏右侧显示「CPU 6% · MEM 10.4/30.6G」。内存为实际占用（不含可回收缓存，同 htop）；超过 60% 数字转橙、超过 80% 转红。窗口过窄时自动隐藏。</p>
+          <p class="section-desc">在顶栏右侧显示「CPU 6.2% · MEM 10.4/30.6G」。内存为实际占用（不含可回收缓存，同 htop）；用量超过 60% 转橙、超过 80% 转红，只染 CPU 与已用内存两个数字。窗口过窄时自动隐藏。</p>
           <label>终端回滚行数 <input name="scrollback" type="number" min="5000" max="100000" step="100" style="width:120px;margin-left:8px"></label>
           <p class="section-desc">终端最多可回看的历史行数（5000–100000，默认 12345）；调小会裁剪已有历史。</p>
           <label class="check"><input name="webgl" type="checkbox"> WebGL 硬件加速渲染（默认关闭；开启可提升渲染性能，但软渲染/驱动异常时可能乱码，按 Ctrl+Shift+R 重建）</label>

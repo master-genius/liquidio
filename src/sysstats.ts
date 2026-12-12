@@ -1,4 +1,6 @@
-/** 顶栏系统占用显示（CPU% · MEM 已用/总量）+ 窄窗口降级。
+/** 顶栏系统占用显示（CPU 一位小数% · MEM 已用/总量G）+ 窄窗口降级。
+ *  分级色（>60% 橙 / >80% 红）只染两个「用量」数字：CPU% 与内存已用量；
+ *  标签与内存总量恒为常规色 —— 总量是机器常量，报警色对它没有语义。
  *
  *  ## 设计要点
  *  1. **同步纯函数渲染**：采样（异步）与渲染（同步）分离，渲染只由最新一次
@@ -74,7 +76,9 @@ function render(el: HTMLElement, s: SysStats | null): void {
   // 非有限值同样按「未就绪」处理，绝不把 NaN 写进文本。
   const cpuOk = s.cpuReady && Number.isFinite(s.cpu);
   const cpu = cpuOk ? Math.min(100, Math.max(0, s.cpu)) : 0;
-  const cpuText = cpuOk ? `${Math.round(cpu)}%` : "—";
+  // 一位小数（用户裁定）：整数档在低负载时长期停在 0%/1%，看不出变化。
+  // 与 title 里的精度一致；tabular-nums 保证字宽不抖。
+  const cpuText = cpuOk ? `${cpu.toFixed(1)}%` : "—";
   const cpuLevel = cpuOk ? levelOf(cpu) : "ok";
 
   el.hidden = false;
@@ -92,7 +96,10 @@ function render(el: HTMLElement, s: SysStats | null): void {
   label("CPU ");
   num(cpuText, cpuLevel);
   label(" · MEM ");
-  num(`${gib(s.memUsed)}/${gib(s.memTotal)}G`, levelOf(memPct));
+  // 分级色只染「已用量」：总量是机器常量，报警色对它没有语义（用户裁定）。
+  // 分隔符与总量走 label（常规色），故这里拆成 span + 文本两段。
+  num(gib(s.memUsed), levelOf(memPct));
+  label(`/${gib(s.memTotal)}G`);
   el.appendChild(frag);
   el.title =
     `CPU 占用 ${cpuOk ? cpu.toFixed(1) + "%" : "采样中"}\n` +
