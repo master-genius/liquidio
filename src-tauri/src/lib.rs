@@ -9,6 +9,7 @@ mod cache;
 mod local;
 mod slot;
 mod sshcfg;
+mod sysstat;
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -39,6 +40,13 @@ pub struct AppState {
     /// None = 未分配（session_acquire 前）；Some((slot, file)) = 已分配。
     /// file drop 即释放锁，进程退出/崩溃内核自动回收。
     slot: Mutex<Option<(usize, std::fs::File)>>,
+    /// 系统占用采样器（顶栏 CPU/内存）。
+    /// ⚠ 必须长期持有：CPU 占用是两次采样之差，每次新建实例永远拿不到有效值。
+    /// 初始化失败时内部为 None，采样返回 ok=false，前端隐藏显示 —— 不影响任何功能。
+    /// ⚠ 用 Arc 包一层：`sys_stats` 要把采样搬进 spawn_blocking 的闭包，
+    /// 需要一份可移动的句柄（State 的引用不能跨线程移入 'static 闭包）。
+    /// 采样是**阻塞**的，绝不能直接在 async worker 线程上跑。
+    sysstat: sysstat::SharedSampler,
 }
 
 type State<'a> = tauri::State<'a, AppState>;
@@ -2798,6 +2806,18 @@ fn system_memory_kb() -> u64 {
     0
 }
 
+/// 顶栏系统占用：CPU 百分比 + 内存已用/总量（字节，不含可回收缓存，同 htop）。
+///
+/// **永不返回 Err**：这是装饰性信息，采样失败一律 ok=false 让前端隐藏。
+/// 若这里返回 Err，前端的 await 会抛异常，一旦漏了 catch 就会打断整条轮询链。
+///
+/// 异步采样的实现集中在 `sysstat::sample_async`（spawn_blocking + blocking_lock），
+/// 命令与契约测试共用同一份 —— 见该函数注释里「为什么必须 spawn_blocking」。
+#[tauri::command]
+async fn sys_stats(state: State<'_>) -> Result<sysstat::SysStats> {
+    Ok(sysstat::sample_async(Arc::clone(&state.sysstat)).await)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 关闭 WebKitGTK 内存压力监控：其默认在 WebProcess RSS ≈ 系统内存一半时直接
@@ -2890,6 +2910,7 @@ pub fn run() {
             profiles: Mutex::new(settings::load_profiles()),
             transfers: Mutex::new(HashMap::new()),
             slot: Mutex::new(None),
+            sysstat: sysstat::shared(),
         })
         .setup(|app| {
             let window = app.get_webview_window("main").expect("main window");
@@ -3044,6 +3065,7 @@ pub fn run() {
             cache_dir,
             restore_window_size,
             webprocess_rss,
+            sys_stats,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
