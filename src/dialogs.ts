@@ -653,6 +653,8 @@ export function showSettingsDialog() {
           <label>点击“+”新建标签页时 <span class="cs-mount" data-cs="newTabMode"></span></label>
           <label class="check"><input name="autoReconnect" type="checkbox"> 连接断开后自动重连</label>
           <label class="check"><input name="showScrollbar" type="checkbox"> 显示终端滚动条</label>
+          <label class="check"><input name="showSysStats" type="checkbox"> 顶栏显示 CPU 与内存占用</label>
+          <p class="section-desc">在顶栏右侧显示「CPU 6% · MEM 10.4/30.6G」。内存为实际占用（不含可回收缓存，同 htop）；超过 60% 数字转橙、超过 80% 转红。窗口过窄时自动隐藏。</p>
           <label>终端回滚行数 <input name="scrollback" type="number" min="5000" max="100000" step="100" style="width:120px;margin-left:8px"></label>
           <p class="section-desc">终端最多可回看的历史行数（5000–100000，默认 12345）；调小会裁剪已有历史。</p>
           <label class="check"><input name="webgl" type="checkbox"> WebGL 硬件加速渲染（默认关闭；开启可提升渲染性能，但软渲染/驱动异常时可能乱码，按 Ctrl+Shift+R 重建）</label>
@@ -1062,6 +1064,7 @@ export function showSettingsDialog() {
   q<HTMLElement>(".wp-glass-blur-val").textContent = `${s.glassBlur ?? 25} px`;
   input("autoReconnect").checked = s.autoReconnect;
   input("showScrollbar").checked = s.showScrollbar;
+  input("showSysStats").checked = s.showSysStats ?? true;
   input("scrollback").value = String(sanitizeScrollback(s.scrollback));
   input("webgl").checked = s.webgl;
   input("mcrEnabled").checked = s.mcrEnabled;
@@ -1497,6 +1500,7 @@ export function showSettingsDialog() {
       newTabMode: newTabModeSel.getValue() as "local" | "dialog",
       autoReconnect: input("autoReconnect").checked,
       showScrollbar: input("showScrollbar").checked,
+      showSysStats: input("showSysStats").checked,
       scrollback: Math.max(5000, Math.min(100000, parseInt(input("scrollback").value, 10) || 12345)),
       webgl: input("webgl").checked,
       mcrEnabled: input("mcrEnabled").checked,

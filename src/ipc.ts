@@ -36,6 +36,21 @@ export interface BuiltinMediaInfo {
   imageCount: number;
 }
 
+/** 顶栏系统占用采样结果（与后端 sysstat::SysStats 对应）。
+ *  ok=false 表示采样不可用（平台不支持/初始化失败），此时其余字段无意义，
+ *  调用方应隐藏显示 —— 后端刻意不返回 Err，避免打断前端轮询链。 */
+export interface SysStats {
+  /** 全局 CPU 占用 0–100 */
+  cpu: number;
+  /** CPU 是否已就绪：首轮采样是差值基准，无意义，第二轮起才出数 */
+  cpuReady: boolean;
+  /** 已用物理内存（字节，不含可回收缓存） */
+  memUsed: number;
+  /** 物理内存总量（字节）；0 表示取不到，不得做除法 */
+  memTotal: number;
+  ok: boolean;
+}
+
 export const api = {
   settingsGet: () => invoke<Settings>("settings_get"),
   settingsSet: (settings: Settings) => invoke<void>("settings_set", { settings }),
@@ -154,6 +169,7 @@ export const api = {
   restoreWindowSize: () => invoke<void>("restore_window_size"),
   /** 本实例渲染进程（WebKitWebProcess）内存信息：RSS + WebKit 自杀阈值（字节） */
   webprocessRss: () => invoke<{ rss: number; threshold: number }>("webprocess_rss"),
+  sysStats: () => invoke<SysStats>("sys_stats"),
 
   /** 以 base64 读取文件内容（供 Agent 图片上传使用） */
   readFileBase64: (path: string, maxBytes: number) => invoke<string>("read_file_base64", { path, maxBytes }),

@@ -396,34 +396,73 @@ body {
 
 #drag-space {
   flex: 1;
-  /* 居中放标签页计数器，同时保留整块作为窗口拖拽区 */
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  /* 整块作为窗口拖拽区。标签页计数器与系统占用已移到右侧 #win-controls，
+     这里不再放任何内容 —— 空出来的宽度就是拖拽命中区。 */
   min-width: 0;
 }
 
-/* 标签页计数器：[i/t]
-   ⚠ pointer-events:none 是必须的 —— 父节点 #drag-space 挂着
-     data-tauri-drag-region，若这块文字可接收指针事件，点击标题栏中央
-     就无法拖拽窗口了（命中被内层元素吃掉）。
-   另外刻意不设 user-select:none 之外的效果：它只是提示，不该有交互态。 */
+/* 顶栏右侧的两组状态文字：系统占用 + 标签页计数器。
+   ⚠ pointer-events:none 是必须的 —— 它们紧邻窗口按钮，若可接收指针事件，
+     点击这块区域就无法拖拽窗口（命中被内层元素吃掉）。
+   ⚠ tabular-nums：数字等宽，2s 刷新时不会因字宽变化而左右抖动。 */
+#sys-stats,
 #tab-counter {
   pointer-events: none;
   user-select: none;
+  -webkit-user-select: none;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   color: var(--term-fg);
-  opacity: 0.45;
-  padding: 0 10px;
   white-space: nowrap;
+  align-self: center;
   /* 数字变化时不做过渡：它属于状态指示，闪烁反而干扰视线 */
+}
+
+/* 系统占用：左侧一条竖线与工具栏/拖拽区分隔 */
+#sys-stats {
+  opacity: 0.62;
+  padding: 0 12px 0 12px;
+  border-left: 1px solid color-mix(in srgb, var(--term-fg) 22%, transparent);
+}
+
+/* 占用数值分级配色：>60% 橙、>80% 红。
+   只给数字上色，标签（CPU/MEM）保持常规色 —— 整段变色会过于刺眼。
+   颜色取偏暖的琥珀与柔和的珊瑚红，不用纯 #f00（在暗色玻璃上过于扎眼）。 */
+#sys-stats .stat-num {
+  color: inherit;
+}
+#sys-stats .stat-num[data-level="warn"] {
+  color: #e8a33d;
+}
+#sys-stats .stat-num[data-level="crit"] {
+  color: #f0685e;
+}
+
+/* 标签页计数器 [i/n]：与占用信息之间留较大间隔（用户指定）。
+   占用隐藏时它仍紧邻关于按钮，故间隔用 margin-left 而非依赖前一个元素。 */
+#tab-counter {
+  opacity: 0.45;
+  margin-left: 28px;
+  padding: 0 12px 0 0;
+}
+
+/* 窄窗口降级：由 sysstats.ts 按**窗口宽度**打标记（阈值 960/820，实测算出）。
+   ⚠ 不用 @media 也不观察 drag-space 宽度：前者无法表达「工具栏占宽固定、
+     剩余拖拽区不足」这层语义；后者会因自身显隐改变被观察元素尺寸而自激振荡。
+   narrow=1：隐藏占用信息，保留 [i/n]；narrow=2：两者都隐藏。
+   ⚠ 属性缺失（JS 尚未跑完）时按「都显示」处理，与窄档同为 0 语义；
+     JS 首帧 syncNarrow() 会立刻纠正，不会长期错档。 */
+:root[data-titlebar-narrow="1"] #sys-stats,
+:root[data-titlebar-narrow="2"] #sys-stats,
+:root[data-titlebar-narrow="2"] #tab-counter {
+  display: none;
 }
 
 #win-controls {
   display: flex;
   align-items: stretch;
+  /* 状态文字与窗口按钮同排：文字 align-self:center，按钮 stretch 满高 */
 }
 
 .win-btn {

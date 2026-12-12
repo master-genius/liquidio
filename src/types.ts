@@ -74,6 +74,9 @@ export interface Settings {
   tabFontSize: number;
   /** 显示终端滚动条 */
   showScrollbar: boolean;
+  /** 顶栏显示系统占用（CPU% + 内存已用/总量，不含缓存，同 htop）。默认开启。
+   *  关闭时不起轮询；窄窗口下自动隐藏，与本开关无关。 */
+  showSysStats: boolean;
   /** 终端最大回滚行数（5000–100000，默认 12345；非法值回退默认） */
   scrollback: number;
   /** WebGL 硬件加速渲染（默认关；开启后使用 WebGL 渲染器，关闭回退 Canvas） */

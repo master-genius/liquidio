@@ -123,6 +123,10 @@ pub struct Settings {
     pub tab_font_size: u16,
     /// 显示终端滚动条（默认显示）
     pub show_scrollbar: bool,
+    /// 顶栏显示系统占用（CPU 百分比 + 内存已用/总量）。默认开启。
+    /// 关闭时前端不起轮询、不调命令，零开销；窄窗口下自动隐藏（与本开关无关）。
+    #[serde(default = "default_true")]
+    pub show_sys_stats: bool,
     /// 终端最大回滚行数（范围 5000–100000，默认 12345；非法值由前端回退默认）
     #[serde(default = "default_scrollback")]
     pub scrollback: u32,
@@ -388,6 +392,7 @@ impl Default for Settings {
             tab_font_family: String::new(),
             tab_font_size: 12,
             show_scrollbar: true,
+            show_sys_stats: true,
             scrollback: 12345,
             webgl: false,
             new_tab_mode: "local".into(),
@@ -1752,6 +1757,26 @@ pub(crate) mod tests {
         assert!(json.contains("\"overlayAlpha\":0.35"), "实际 JSON: {json}");
         let back: Settings = serde_json::from_str(&json).expect("反序列化失败");
         assert_eq!(back.overlay_alpha, 0.35);
+    }
+
+    /// 顶栏系统占用开关：默认开启、camelCase 往返、旧配置缺字段时补 true。
+    ///
+    /// 三条都要锁：默认值决定老用户升级后的观感；字段名决定前端能否读到；
+    /// 缺字段回退决定旧 settings.json 不会因新增项而反序列化失败或静默关闭。
+    #[test]
+    fn show_sys_stats_default_and_roundtrip() {
+        assert!(Settings::default().show_sys_stats, "默认应开启");
+
+        let mut s = Settings::default();
+        s.show_sys_stats = false;
+        let json = serde_json::to_string(&s).expect("序列化失败");
+        assert!(json.contains("\"showSysStats\":false"), "实际 JSON: {json}");
+        let back: Settings = serde_json::from_str(&json).expect("反序列化失败");
+        assert!(!back.show_sys_stats, "显式关闭必须能往返（不被默认值压回）");
+
+        // 旧配置无此字段 → serde default 补 true，而不是 false
+        let old: Settings = serde_json::from_str(r#"{"showScrollbar":true}"#).expect("旧配置应能解析");
+        assert!(old.show_sys_stats, "缺字段时应回退为开启");
     }
 
     /// 迁移决策（纯函数，无环境依赖）：三条规则一次覆盖
