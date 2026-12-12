@@ -43,6 +43,12 @@
    2. pause / resume：窗口隐藏/失焦时真的停掉 rAF。
    3. pointer：宿主因 `pointer-events: none` 收走鼠标事件，这里只消费其转发。
 
+   ## 双宿主形态（moon-light 起）
+   同一份页面既作为 LiquidIO 内置 HTML 壁纸（wallpaper:// + iframe），
+   也要能通过 URL 直接打开（apps/moon-light，importmap 用绝对路径 /moon-light/three/）。
+   两者的唯一差异是 importmap 一行；输入通路由 `HOSTED` 分支覆盖：
+   宿主内只认 postMessage，独立访问时自己监听 pointermove / visibilitychange。
+
    ## 本轮修复的四个实测 bug（都来自 P72 逐对象验证）
    ① **田野绕序反了** → 被背面剔除，画面上那片"平坦青色地面"其实从未渲染过，
       看到的是天空球下半部。
@@ -338,7 +344,14 @@ const NOISE_GLSL = /* glsl */`
         /* ⚠ 月晕与天空同口径（P87）：和×0.85（稍微加深）、色偏×0.60（往黑收一点），
            保留原渐变主题的色相感觉，只减弱绿 cast。 */
         c += vec3(0.074, 0.081, 0.075) * pow(md, 22.0);
-        c += vec3(0.033, 0.037, 0.035) * pow(md, 4.5);
+        /* ⚠ 大范围月晕的指数必须够大（原 4.5 → 14）：
+           pow(md,4.5) 衰减极慢，md=0.9（离月 25°）处仍有 0.62，
+           等于给**整片天空**铺一层灰白底 —— 剥离实测：这一项独占
+           远处天空亮度的 3.11/255（grain/云/月晕外层各自 <0.1）。
+           收到 14 后 md=0.9 处只剩 0.23，远处天空回到深色（13.87→11.25），
+           而月亮近旁的空气感由上面 pow(md,22) 那一项承担，不受影响。
+           ⚠ 幅度 0.033 不要动：改幅度会连月晕一起削弱，那是「没有月晕」的老坑。 */
+        c += vec3(0.033, 0.037, 0.035) * pow(md, 14.0);
 
         // 贴地平线的极淡扰动
         float n = fbm(vec2(vDir.x * 3.2, vDir.y * 9.0 - uTime * 0.004), 4.0);
@@ -1384,7 +1397,14 @@ const cloudLayers = [];
           float erode = fbm(p * 2.2 + 11.0, 6.0);
           float a = smoothstep(0.44, 0.70, body * 0.72 + erode * 0.28);
           a *= smoothstep(0.0, 0.34, vUv.y) * smoothstep(1.0, 0.56, vUv.y);
-          a *= smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
+          /* ⚠ 横向两端必须用**长渐隐**（左 30% / 右 35%），不能用窄淡出带：
+             quad 的左右缘是几何硬截断。旧版右淡出只有 2%（约 7px）、
+             左 14%（约 50px），而各层右缘停在画面内不同 x 处 ——
+             窄淡出带读作「云被整齐切断的隐形竖线」，各层切断位置还不同
+             （用户指认的时空穿梭感）。长渐隐让云尾自然稀薄消散，
+             任何一层停在画面内都不会出现竖线；层间错位摆位保证
+             云带从左贯穿月亮直到右缘。层宽/浓度/飘速一律不动。 */
+          a *= smoothstep(0.0, 0.30, vUv.x) * smoothstep(1.0, 0.65, vUv.x);
           gl_FragColor = vec4(uColor, a * uAlpha);
         }`,
     });
@@ -1406,15 +1426,15 @@ const cloudLayers = [];
     ];
     const cl = CL[L % CL.length];
     const cz = cl.z - Math.floor(L / CL.length) * 26;
-    /* ⚠ 云必须**从画面左边起**、向右铺开，不能左右交替。
-       旧版用 (L % 2 ? 1 : -1) 交替摆位，云散布在月亮两侧，
-       读起来像"以月亮为中心对称展开"，很刻意。
-       用户定案：随机云雾从左边开始 —— 分布偏左，让右侧（月亮所在）保持通透。
-
-       摆位：每层都落在左半（-0.95 → -0.35 倍视锥半宽），
-       随层号略向右漂但不越过中轴，形成"从左侧涌入"的走向。 */
+    /* ⚠ 层位置横跨整个画面（-0.95 → +0.75），不再全挤左半。
+       旧版 6 层都在左半，右半没有云，读作「云飘到月亮就没了」。
+       现在各层分布到右侧，云带贯穿月亮直到右缘。
+       ⚠ 「隐形竖线」的根治不在摆位而在**淡出带宽度**（见 fragment 注释）：
+       各层右缘停在画面内不同 x 处是离散云带的必然，只要淡出带足够长
+       （35% ≈ 126px），云尾就是渐稀消散而不是被切断。
+       层宽与浓度一律不动（用户定死）；只动摆位与淡出带。 */
+    const xFrac = -0.95 + L * 0.34;          // -0.95 → +0.75，覆盖到右半
     const f = frustumAt(cz);
-    const xFrac = -0.95 + L * 0.12;          // -0.95 → -0.35，始终在左半边
     mesh.position.set(
       xFrac * f.w * 0.5,
       cl.y + (L >= CL.length ? (L - CL.length + 1) * 7 : 0),
@@ -1493,6 +1513,30 @@ window.addEventListener("message", (e) => {
     }
   }
 });
+
+/* 独立访问（apps/moon-light）时的输入通路：宿主不存在，没人转发消息，
+   这里自己接鼠标与可见性。宿主内**不得**绑定 —— iframe 是
+   pointer-events:none，事件根本到不了这里，绑了也是死代码；
+   而 pause 若被本地可见性判据触发，会与宿主的省电判据互相打架。 */
+if (!HOSTED) {
+  window.addEventListener("pointermove", (e) => {
+    const w = window.innerWidth || 1;
+    const h = window.innerHeight || 1;
+    view.pointer.x = Math.min(1, Math.max(0, e.clientX / w));
+    view.pointer.y = Math.min(1, Math.max(0, e.clientY / h));
+  }, { passive: true });
+
+  const syncPause = () => {
+    if (document.hidden) {
+      view.paused = true;
+    } else if (view.paused) {
+      view.paused = false;
+      lastPaint = -1e9;
+      requestAnimationFrame(frame);
+    }
+  };
+  document.addEventListener("visibilitychange", syncPause);
+}
 
 /* 门控用**重置制**而非累加制：累加制在非整数倍刷新率的屏上会产生
    2/3 帧交替的节拍感（1.0.8 定下的规矩，沿用）。 */

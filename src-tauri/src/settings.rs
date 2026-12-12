@@ -656,6 +656,15 @@ pub fn seed_bundled_wallpapers(bundled: &std::path::Path) -> usize {
         }
     }
 
+    // 改名回收（1.2.3）：旧的 lit-mountain.html 已被 moon-light.html 取代。
+    // copy_tree 只增不删，不显式删掉它就会在配置域永久留一份僵尸页面 ——
+    // 它仍会出现在选择器列表里，点开是同一幅画，用户无从分辨哪个是活的。
+    // 只在「版本变化」分支执行一次（同 svgs 的规矩），不碰用户自加的文件：
+    // 只删这一个确切文件名，不删目录。
+    if let Ok(dir) = builtin_html_dir() {
+        let _ = std::fs::remove_file(dir.join("lit-mountain.html"));
+    }
+
     // 版本戳最后写：中途失败就不写，下次启动重试（同步幂等，重试无副作用）
     if let Ok(p) = seed_version_path() {
         let _ = std::fs::write(p, want);
@@ -907,6 +916,27 @@ fn migrate(s: &mut Settings, raw: &serde_json::Value) -> bool {
     // 顺序有意义：wallpaper_source 的判据要看 dirs 迁移后的结果，必须排在它之后。
     (migrate_legacy_blur(s, raw) | migrate_font_weight(s) | migrate_wallpaper_dirs(s, raw))
         | migrate_wallpaper_source(s, raw)
+        | migrate_wallpaper_html_rename(s, raw)
+}
+
+/// 内置 HTML 页面改名（1.2.3）：`lit-mountain.html` → `moon-light.html`。
+///
+/// 只改**配置值**，不碰文件 —— 配置域里那份旧页面由播种的退役回收处理。
+/// 判据是「值恰好等于旧文件名」，因此对任何其它值都无副作用：
+///   · 用户选的是别的页面 → 不动；
+///   · 用户已在面板里选过新名字 → 不动（幂等）；
+///   · 空串（未选，取首个）→ 不动。
+///
+/// 不做这个迁移的后果不是报错而是**静默换壁纸**：showHtml 找不到匹配项时
+/// 退回列表首个页面，用户会以为壁纸被重置了，且界面上看不出原因。
+fn migrate_wallpaper_html_rename(s: &mut Settings, _raw: &serde_json::Value) -> bool {
+    const OLD: &str = "lit-mountain.html";
+    const NEW: &str = "moon-light.html";
+    if s.wallpaper_html == OLD {
+        s.wallpaper_html = NEW.to_string();
+        return true;
+    }
+    false
 }
 
 /// 旧配置（只有目录列表、没有来源概念）→ 来源 = 自选目录。
@@ -1574,6 +1604,30 @@ pub(crate) mod tests {
         });
     }
 
+    /// 改名回收（1.2.3）：版本变化时删掉配置域里那份旧页面，且只删这一个文件名。
+    ///
+    /// copy_tree 只增不删，不显式回收的话旧页面会永久留在配置域，
+    /// 且仍出现在 HTML 选择器列表里 —— 同一幅画两份入口，用户无从分辨。
+    #[test]
+    fn legacy_html_page_removed_on_version_change() {
+        with_isolated_config("seed-drop-lm", |tmp| {
+            let bundle = fake_bundle(tmp, &["i.webp"]);
+            std::fs::create_dir_all(bundle.join("html")).unwrap();
+            std::fs::write(bundle.join("html/moon-light.html"), b"<new>").unwrap();
+
+            // 老用户现状：配置域里是旧名页面
+            let h = builtin_html_dir().unwrap();
+            std::fs::write(h.join("lit-mountain.html"), b"<old>").unwrap();
+            std::fs::write(h.join("mine.html"), b"<user>").unwrap();
+
+            seed_bundled_wallpapers(&bundle);
+
+            assert!(!h.join("lit-mountain.html").exists(), "改名前那份必须被回收");
+            assert!(h.join("moon-light.html").is_file(), "新页面必须到位");
+            assert!(h.join("mine.html").is_file(), "用户自加的页面绝不能被删");
+        });
+    }
+
     /// 反向保护：同版本重播种不得删除用户后来自己建的 svgs/。
     /// 若把回收写成「每次启动都 remove_dir_all」，用户新建的目录会被无声清空 ——
     /// 那是数据损失，不是退役。
@@ -1853,6 +1907,29 @@ pub(crate) mod tests {
     /// 测试辅助：JSON 字面量 → Value（迁移判据看的是原始 JSON，不是反序列化结果）
     fn json(raw: &str) -> serde_json::Value {
         serde_json::from_str(raw).expect("测试 JSON 应合法")
+    }
+
+    /// 内置 HTML 页面改名（1.2.3）：旧值必须迁到新名字，其它值一律不动。
+    ///
+    /// 不做这个迁移的后果是**静默换壁纸**而不是报错：showHtml 在清单里找不到
+    /// 匹配项时退回首个页面，用户看到的是另一幅画，界面上却毫无提示。
+    #[test]
+    fn wallpaper_html_rename_migrated() {
+        let mut s = Settings::default();
+        s.wallpaper_html = "lit-mountain.html".into();
+        assert!(migrate(&mut s, &json(r#"{}"#)), "旧文件名必须触发迁移");
+        assert_eq!(s.wallpaper_html, "moon-light.html");
+
+        // 幂等：迁移后的值不再变动（否则每次 load 都写盘）
+        assert!(!migrate(&mut s, &json(r#"{}"#)), "已改名后必须短路");
+
+        // 其它值一律不动：用户选的别的页面、空串（未选，取首个）
+        for keep in ["milky-way.html", "tao-flow.html", ""] {
+            let mut s = Settings::default();
+            s.wallpaper_html = keep.into();
+            migrate(&mut s, &json(r#"{}"#));
+            assert_eq!(s.wallpaper_html, keep, "非旧名必须原样保留：{keep:?}");
+        }
     }
 
     /// glassBlur 默认 25，但 0 是**合法取值**，必须能往返。
