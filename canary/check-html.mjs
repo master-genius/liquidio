@@ -17,7 +17,7 @@
  *      这一项比语法报错更早、更直接地指出根因。
  *
  * 用法：node canary/check-html.mjs [file...]
- *   缺省检查 milky-way.html 与 lit-mountain.html。
+ *   缺省检查 milky-way.html 与 moon-light.html。
  */
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -26,7 +26,7 @@ import { join, basename } from "node:path";
 
 const files = process.argv.slice(2).length
   ? process.argv.slice(2)
-  : ["html/milky-way.html", "html/lit-mountain.html"];
+  : ["html/milky-way.html", "html/moon-light.html"];
 
 const tmp = mkdtempSync(join(tmpdir(), "lio-check-"));
 let failed = false;

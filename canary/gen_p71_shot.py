@@ -35,7 +35,7 @@ window.addEventListener('message', function (e) {
   if (e.data && e.data.type === 'fail') window.__fail = e.data.reason;
 });
 </script>
-<iframe id="f" src="/html/lit-mountain.html?shot=1&cb=__CB__"></iframe>
+<iframe id="f" src="/html/moon-light.html?shot=1&cb=__CB__"></iframe>
 <script>
 (function () {
   var f = document.getElementById('f');
