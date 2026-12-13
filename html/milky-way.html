@@ -1077,9 +1077,13 @@ void main() {
   /* ---- 中央恒星 / 双子星 ---- */
   vec3 starSum = vec3(0.0);
   if (uBinary > 0.001) {
-    /* 双子星互为绕质心：两颗星以 ±r 半径反向旋转 */
+    /* 双子星互为绕质心：两颗星以 ±r 半径反向旋转。
+       ⚠ 轨道纵轴必须乘 uFlat（与行星/卫星同一椭圆压扁）：轨道面躺在本系统
+       盘平面里，正对相机的卡片上投影才是扁椭圆。旧版正圆立着转，两星屏幕
+       间距每半圈从全宽塌到 ~uFlat 倍（0.22/0.28），加性辉光糊成一团再分开，
+       读作「合并→分开」脉动而非互绕；卡片越小（像素越少）越明显。 */
     float a = uTime * uBinaryPhase;
-    vec2 o = vec2(cos(a), sin(a)) * uBinary * 0.5;
+    vec2 o = vec2(cos(a), sin(a) * uFlat) * uBinary * 0.5;
     for (int i = 0; i < 2; i++) {
       vec2 sp = (i == 0) ? o : -o;
       float dd = length(p - sp);
