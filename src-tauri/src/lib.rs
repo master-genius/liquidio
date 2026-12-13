@@ -383,6 +383,72 @@ async fn sweep_draining(state: &AppState) -> usize {
     swept
 }
 
+/// 无 pane 连接的断线巡检判定（**纯函数**，可穷举单测）。
+///
+/// 背景：`trigger_reconnect` 的唯一调用点是 pane 读任务（ssh/pane.rs）。没有 pane 的
+/// 连接（`liofile -r` → ensureRemoteConn 建的纯 SFTP 连接）断线后无人触发重连，会停在
+/// 「state=Alive 但 is_alive()=false」的僵尸态；`sweep_draining` 只扫 Draining，扫不到它。
+///
+/// **只增不改的边界**：本判定只回答「无 pane 且无传输的死连接该怎么办」。调用方
+/// （sweep_zombie_conns）已先排除「有 pane / 有传输 / 非 Alive」的连接 —— 那些连接的
+/// 恢复/拆除路径（pane 读任务、settle_conn、sweep_draining）原样保留，巡检绝不介入，
+/// 杜绝「巡检抢跑状态机、吞掉 Reconnecting/Closed 广播」的回归。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZombieVerdict {
+    /// auto_reconnect=true：触发重连（幂等）。成功后 sftp 缓存已置 None，浮层下次操作自愈。
+    Reconnect,
+    /// auto_reconnect=false：按真实阻碍量放弃（无阻碍立即拆，有则进 Draining 由原结算收尾）。
+    Abandon,
+}
+
+fn zombie_verdict(auto_reconnect: bool) -> ZombieVerdict {
+    if auto_reconnect {
+        ZombieVerdict::Reconnect
+    } else {
+        ZombieVerdict::Abandon
+    }
+}
+
+/// 僵尸连接巡检（纯增，挂在既有 30s 心跳上，零新任务/零新循环）。
+///
+/// 仅处理「state=Alive 但 is_alive()=false 且无 pane 且无传输」的连接：
+/// 这类连接今天没有任何恢复或拆除路径，会永久僵尸化。其余状态一律 Skip，
+/// 与 sweep_draining / pane 读任务 / settle_conn 的既有行为完全正交。
+async fn sweep_zombie_conns(app: &tauri::AppHandle, state: &AppState) -> usize {
+    let conns: Vec<Arc<Connection>> = {
+        let m = state.conns.lock().await;
+        m.values().cloned().collect()
+    };
+    let mut handled = 0;
+    for conn in conns {
+        // 只碰 Alive：Reconnecting/Draining/Terminated 各有既有归属，不介入。
+        if !matches!(conn.state().await, ssh::conn::ConnState::Alive) {
+            continue;
+        }
+        // 有 pane 的连接：恢复由 pane 读任务负责，巡检不得抢跑（见 zombie_verdict 注释）。
+        let obstacles = obstacles_of(state, &conn.id).await;
+        if obstacles.panes > 0 || obstacles.transfers > 0 {
+            continue;
+        }
+        // 活着的连接无需处理。is_alive 读 handle.is_closed，纯内存查询，无网络往返。
+        if conn.is_alive().await {
+            continue;
+        }
+        match zombie_verdict(conn.auto_reconnect.load(Ordering::SeqCst)) {
+            ZombieVerdict::Reconnect => {
+                conn.clone().trigger_reconnect(app.clone());
+                handled += 1;
+            }
+            ZombieVerdict::Abandon => {
+                // 按真实阻碍量走既有放弃路径（此处阻碍必为 0 → 立即拆）。
+                let _ = request_abandon(state, &conn.id).await;
+                handled += 1;
+            }
+        }
+    }
+    handled
+}
+
 /// 请求放弃一条连接，返回**是否已真正拆除**。
 ///
 /// `true` = 已出表、handle 已断；`false` = 进入 `Draining`，等阻碍（活跃传输 / 剩余
@@ -864,6 +930,32 @@ async fn conn_alive(state: State<'_>, conn_id: String) -> Result<bool> {
         return Ok(true);
     }
     Ok(lease::still_alive(&conn_id))
+}
+
+#[cfg(test)]
+mod zombie_sweep_tests {
+    use super::*;
+
+    /// 纯判定穷举：auto=true 必重连、auto=false 必放弃，二者互斥且覆盖全部输入。
+    #[test]
+    fn zombie_verdict_covers_both_preferences() {
+        assert_eq!(zombie_verdict(true), ZombieVerdict::Reconnect);
+        assert_eq!(zombie_verdict(false), ZombieVerdict::Abandon);
+    }
+
+    /// 回归锁：巡检的介入边界必须是「Alive + 无 pane + 无传输 + 已死」。
+    /// 这里锁住判定函数本身的语义不漂移；调用方的前置过滤（state/obstacles/is_alive）
+    /// 由 sweep_zombie_conns 的 continue 链保证，任何一条被删都会让有 pane 连接被误介入。
+    #[test]
+    fn verdict_is_a_total_function_over_bool() {
+        for auto in [true, false] {
+            let v = zombie_verdict(auto);
+            // 不允许出现「既不重连也不放弃」的第三态（那会让死连接继续僵尸化）
+            assert!(matches!(v, ZombieVerdict::Reconnect | ZombieVerdict::Abandon));
+            // 偏好与动作一一对应，不得交叉
+            assert_eq!(matches!(v, ZombieVerdict::Reconnect), auto);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3002,6 +3094,8 @@ pub fn run() {
                         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                         let state = handle.state::<AppState>();
                         let _ = sweep_draining(&state).await;
+                        // 纯增：无 pane 死连接的自愈/回收（与 sweep_draining 正交，不介入有 pane 连接）
+                        let _ = sweep_zombie_conns(&handle, &state).await;
                     }
                 });
             }
