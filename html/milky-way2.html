@@ -485,9 +485,10 @@ function generateGalaxy() {
          球面轮廓在 3px 以下根本读不出来（一个球至少要有 4px 才有「面」）。
          分档并给木星档 22% 的权重，才有用户要的「稍微大一点的球体」。 */
     const tier = r();
-    const sz = tier < 0.30 ? (1.8 + 0.6 * r())
+    /* m: 球体档整体 ×0.85（用户指认偏大）；锐星/雾粒/亮星不动 */
+    const sz = (tier < 0.30 ? (1.8 + 0.6 * r())
              : tier < 0.75 ? (2.4 + 1.0 * r())
-             :               (4.2 + 1.4 * r());
+             :               (4.2 + 1.4 * r())) * 0.85;
     push(Math.cos(phi) * rad, g() * 0.014, Math.sin(phi) * rad,
          cr * b, cg * b, cb * b, sz, 2);
   }
