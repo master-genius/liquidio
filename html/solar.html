@@ -23,6 +23,16 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
+/* ============================================================ 宿主握手
+   宿主（src/wallpaper.ts）按「页面是否先发 hello」决定是否转为等 ready：
+   - 发了 hello → 等 ready 才点亮，且**点亮后立刻同步一次暂停态**；
+   - 没发 hello → onload 立即放行，但**永远不会收到 resume**（宿主只在
+     握手分支里发），于是「失焦收到 pause → 动画链停住 → 再也等不到 resume」。
+   这正是本页此前「越跑越卡/忽然不动」的根因。必须与 milky-way 同构。 */
+const HOSTED = window.parent !== window;
+const post = (m) => { if (HOSTED) { try { window.parent.postMessage(m, "*"); } catch {} } };
+post({ type: "hello" });
+
 /* ============================================================================
    3D 太阳系 · 沉浸巡览（无框架移植版）
    移植自 apps/solar/routes/immersive2.html，逻辑逐项保留：
@@ -101,8 +111,11 @@ scene.add(new THREE.AmbientLight(0xffffff, 0.6));
 const sunLight = new THREE.PointLight(0xffffff, 2.5, 0, 0);
 sunLight.position.set(0, 0, 0);
 sunLight.castShadow = true;
-sunLight.shadow.mapSize.width = 2048;
-sunLight.shadow.mapSize.height = 2048;
+/* ③ 阴影贴图 2048 → 1024：sunLight 是 PointLight，阴影走立方体（6 面），
+   2048² × 6 ≈ 2520 万像素/帧，行星每帧动所以每帧重算 —— 这是常驻壁纸的主要开销。
+   1024² × 6 ≈ 630 万，直接降 4 倍；远景缩略尺度上观感无差。 */
+sunLight.shadow.mapSize.width = 1024;
+sunLight.shadow.mapSize.height = 1024;
 sunLight.shadow.bias = -0.0001;
 scene.add(sunLight);
 
@@ -330,8 +343,10 @@ const TOUR = {
     ];
     for (const phase of this.phases) {
       const speed = phase.speedRef || planetSystem[phase.focus].data.speed;
-      phase.minFrames = Math.ceil((Math.PI * 2 / speed) * phase.minPeriods);
-      phase.maxExtraFrames = phase.minFrames * 10;
+      /* 原版按「帧数」计时：(2π/speed) 帧 × 周期数，隐含 60fps 假设。
+         改成秒，使巡览节奏同样与帧率无关：minSecs = 帧数 / 60。 */
+      phase.minSecs = ((Math.PI * 2 / speed) * phase.minPeriods) / 60;
+      phase.maxExtraSecs = phase.minSecs * 10;
     }
     this.phaseIndex = 0;
     this.phaseTimer = 0;
@@ -377,13 +392,14 @@ const TOUR = {
     }
   },
 
-  tick() {
+  /* dt：本帧经过的秒数（由 animate 传入），使计时与帧率无关 */
+  tick(dt) {
     if (userDragging) return;
     const phase = this.phases[this.phaseIndex];
-    this.phaseTimer++;
-    if (this.phaseTimer < phase.minFrames) return;
+    this.phaseTimer += dt;
+    if (this.phaseTimer < phase.minSecs) return;
     if (this.isAligned()) { this.advance(); return; }
-    if (this.phaseTimer > phase.minFrames + phase.maxExtraFrames) this.advance();
+    if (this.phaseTimer > phase.minSecs + phase.maxExtraSecs) this.advance();
   },
 
   resumeAt(name) {
@@ -413,19 +429,103 @@ const tmpTarget = new THREE.Vector3();
 const tmpDesired = new THREE.Vector3();
 const ZERO = new THREE.Vector3(0, 0, 0);
 
-function animate() {
-  requestAnimationFrame(animate);
+/* ============================================================ 壁纸运行形态适配
+   本页是内置壁纸页，会被 wallpaper:// iframe 常驻加载。
+   只做「隐藏即停」：宿主 pause 消息 + 本地 visibilitychange 双判据取或
+   （各平台最小化时 visibility / blur 触发情况不一致，两者互补）。
+   ⚠ 刻意**不做帧率门控** —— 见下方说明。 */
+const view = { paused: false, started: false };
+/* ============================================================ 稳定 60fps
+   把输出钉在 60fps（用户要求：观感足够，且比跑满 120Hz 更稳）。
 
-  // 公转与自转
+   ⚠ 不能简单写 `now - last < 1000/60` 就完事：
+     120Hz 屏帧间隔 8.333ms，两帧恰好 16.667ms，与目标 16.6667ms 几乎相等，
+     浮点误差会让部分帧判成「不够」而跳过两帧，周期性掉到 40fps，更不顺。
+     故留 2ms 容差：8.33 跳过、16.66 稳定通过。
+
+   ⚠ 与早先那个 12ms 版本的差别：12ms 在 120Hz 上同样是每 2 帧画 1 帧，
+     但判定基准是「距上次回调」，节拍会漂；这里用「距上次**实际渲染**」，
+     且运动是时间驱动，跳过的帧不会让转速变化。 */
+const FRAME_MS = 1000 / 60;      // 16.667ms
+const FRAME_TOL = 2;             // 容差：防浮点误差把 16.66 判成不够
+let lastRender = -1;             // 上次**实际渲染**的时刻（非上次回调）
+
+/* HOSTED / post 已在文件开头（握手处）定义，此处直接复用 */
+window.addEventListener("message", (e) => {
+  const d = e.data;
+  if (!d || typeof d.type !== "string") return;
+  if (d.type === "pause") {
+    /* ⚠ 首帧尚未画出时收到 pause：不能直接置 paused ——
+       animate() 会在入口 return 且不再排 rAF，页面永久静止（黑屏/卡死）。
+       milky-way 的做法是记 pausePending、首帧画完再生效，这里同构。 */
+    if (!view.started) return;
+    view.paused = true;
+  } else if (d.type === "resume") {
+    if (view.paused) {
+      view.paused = false;
+      lastRender = -1;            // 暂停期间 rAF 链已断：重排并重置渲染基准
+      requestAnimationFrame(animate);
+    }
+  }
+});
+
+/* 兜底自愈（B）：无论宿主是否按契约发 resume，只要页面重新变为可见，
+   就主动解除暂停并重排 rAF。这样即使握手机制将来出问题，也不会永久卡死。
+   ⚠ 只在「由隐藏转可见」时介入，不覆盖宿主显式 pause（窗口失焦但可见时
+      宿主仍可暂停，此时本监听不触发）。 */
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && view.paused) {
+    view.paused = false;
+    lastRender = -1;                // 重置渲染基准，避免恢复首帧被门控吞掉
+    requestAnimationFrame(animate);
+  }
+});
+
+/* ============================================================ 时间驱动（关键修复）
+   原版用 `rotation.y += speed` 做**每帧增量** —— 转速 = speed × 帧率。
+   作为壁纸时 iframe 被引擎节流，帧率远低于浏览器独立打开，于是「周期变慢」，
+   而画面并不卡（每帧都正常渲染），表现正是「运行周期慢」。
+   milky-way / moon-light 都不受影响，因为它们的运动走 uTime（时间驱动）。
+
+   这里改为**基于累计时间的绝对角度**：angle = speed × 经过秒数。
+   于是帧率 30/60/120 下公转周期完全一致，与帧率彻底解耦。
+   ⚠ 用累计 dt 而非 (now - t0)：暂停/恢复后不会瞬移。 */
+let simTime = 0;             // 累计仿真秒数（暂停期间不增长）
+let prevNow = -1;
+
+function animate(now) {
+  if (view.paused) return;                  // 暂停：连调度一起停，不是空转
+  requestAnimationFrame(animate);
+  /* 60fps 门控：以「距上次实际渲染」判定（见上）。 */
+  if (lastRender >= 0 && now - lastRender < FRAME_MS - FRAME_TOL) return;
+
+  /* dt 用真实经过时间（首帧 0）：运动是时间驱动，跳过若干帧也不改变转速。
+     上限 0.1s：切标签页回来等长间隔不会让行星瞬移一大段。 */
+  const dt = lastRender < 0 ? 0 : Math.min((now - lastRender) / 1000, 0.1);
+  lastRender = now;
+  prevNow = now;
+  simTime += dt;
+  /* 首帧一次性动作：用标志位挡住，绝不能每帧执行 ——
+     post() 是跨进程 postMessage，每帧一条在 120Hz 下就是每秒 120 条 IPC，
+     宿主还要做槽位反查与集合操作，是实打实的每帧开销。 */
+  if (!view.started) {
+    view.started = true;
+    post({ type: "ready" });
+  }
+
+  /* 公转与自转：绝对角度 = 角速度 × 累计时间（帧率无关）。
+     原版 `+= speed` 的数值是「每帧弧度」，此处等价换算为「每秒弧度」：
+     以原版 60fps 为基准，每帧 0.015 ⇒ 每秒 0.9。保留同样的观感速度。 */
+  const FPS_BASE = 60;
   planets.forEach(p => {
     const obj = planetSystem[p.name];
-    obj.group.rotation.y += p.speed;
-    obj.mesh.rotation.y += 0.005;
-    if (obj.data.moonRef) obj.data.moonRef.rotation.y += 0.02;
+    obj.group.rotation.y = p.speed * FPS_BASE * simTime;
+    obj.mesh.rotation.y = 0.005 * FPS_BASE * simTime;
+    if (obj.data.moonRef) obj.data.moonRef.rotation.y = 0.02 * FPS_BASE * simTime;
   });
-  sun.rotation.y += 0.002;
+  sun.rotation.y = 0.002 * FPS_BASE * simTime;
 
-  TOUR.tick();
+  TOUR.tick(dt);
 
   // 切换过渡：offset 缓动
   if (TOUR.camOffsetAnim) {
@@ -440,11 +540,15 @@ function animate() {
     if (targetObject) {
       targetObject.mesh.getWorldPosition(tmpTarget);
       tmpDesired.copy(tmpTarget).add(cameraOffset);
-      camera.position.lerp(tmpDesired, 0.05);
-      controls.target.lerp(tmpTarget, 0.05);
+      /* lerp 系数也须帧率无关：原 0.05/帧 是 60fps 下的手感，
+         换算为「每秒等效」=> k = 1-(1-0.05)^(dt*60) */
+      const kFast = 1 - Math.pow(0.95, dt * 60);
+      camera.position.lerp(tmpDesired, kFast);
+      controls.target.lerp(tmpTarget, kFast);
     } else if (isTransitioning) {
-      camera.position.lerp(initialCameraPos, 0.03);
-      controls.target.lerp(ZERO, 0.03);
+      const kSlow = 1 - Math.pow(0.97, dt * 60);
+      camera.position.lerp(initialCameraPos, kSlow);
+      controls.target.lerp(ZERO, kSlow);
       if (camera.position.distanceTo(initialCameraPos) < 1) isTransitioning = false;
     }
   }
@@ -452,7 +556,9 @@ function animate() {
   controls.update();
   renderer.render(scene, camera);
 }
-animate();
+/* ⚠ 首帧必须带时间戳：animate(now) 靠 now 做 60fps 门控与 dt 计算，
+   无参调用会让 now=undefined ⇒ 比较恒为 NaN ⇒ 门控失效、dt 污染。 */
+animate(performance.now());
 
 window.onresize = () => {
   camera.aspect = window.innerWidth / window.innerHeight;
