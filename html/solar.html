@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>3D太阳系 · 沉浸巡览</title>
+<style>
+  body { margin: 0; overflow: hidden; background-color: #000; font-family: sans-serif; }
+  canvas { display: block; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./three/three.module.min.js",
+    "three/addons/": "./three/addons/"
+  }
+}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+/* ============================================================================
+   3D 太阳系 · 沉浸巡览（无框架移植版）
+   移植自 apps/solar/routes/immersive2.html，逻辑逐项保留：
+   9 天体 + 月球 + 土星环 + 地球大气、太阳点光源与阴影、点击聚焦、
+   自动巡览 TOUR（最小周期 + 重合判定 + 缓动过渡）。
+   three 使用本项目版本 r185（与 liquidio html/three 逐字节同源）；
+   原 importmap 指向 /three/build|examples/jsm，此处改为本项目 addons 结构。
+
+   仓库内版本：置于 html/solar.html，importmap 与贴图均用相对路径
+   （./three/...、textures/...），随壁纸资源打包、经 wallpaper:// 协议加载。
+
+   本次按要求调整两处观感参数：
+     ① 最大放大限制更小（拉近的极限更远，不会贴到行星表面）
+     ② 默认相机距离更远（初始全景更宏观）
+   ========================================================================== */
+
+// ─── 1. 场景 ────────────────────────────────────────────────────────────
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 30000);
+/* ② 默认距离更远：原 (0,90,320)，改为更宏观的全景机位 */
+const initialCameraPos = new THREE.Vector3(0, 190, 680);
+camera.position.copy(initialCameraPos);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+/* ① 最大放大限制更小：minDistance 25 → 90（拉近极限更远，避免贴脸；
+      同时保证聚焦小行星时不会穿进球体内部） */
+controls.minDistance = 90;
+controls.maxDistance = 4000;
+
+// ─── 2. 交互（点击聚焦 / 空白复位）─────────────────────────────────────
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let isDragging = false;
+let mouseDownTime = 0;
+let userDragging = false;
+
+renderer.domElement.addEventListener("pointerdown", () => {
+  isDragging = false;
+  mouseDownTime = performance.now();
+  userDragging = true;
+});
+
+renderer.domElement.addEventListener("pointermove", () => {
+  isDragging = true;
+});
+
+renderer.domElement.addEventListener("pointerup", (event) => {
+  userDragging = false;
+  const timeDelta = performance.now() - mouseDownTime;
+  if (isDragging && timeDelta > 200) return;
+
+  pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+  raycaster.setFromCamera(pointer, camera);
+  const intersects = raycaster.intersectObjects(scene.children, true);
+  const hit = intersects.find(item => item.object.userData && item.object.userData.name);
+
+  if (hit) focusPlanet(hit.object.userData.name);
+  else resetView();
+});
+
+// ─── 3. 光照 ────────────────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+
+const sunLight = new THREE.PointLight(0xffffff, 2.5, 0, 0);
+sunLight.position.set(0, 0, 0);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.width = 2048;
+sunLight.shadow.mapSize.height = 2048;
+sunLight.shadow.bias = -0.0001;
+scene.add(sunLight);
+
+// ─── 4. 贴图 ────────────────────────────────────────────────────────────
+const textureLoader = new THREE.TextureLoader();
+const textures = {
+  sun: "textures/sun.jpg",
+  mercury: "textures/mercury.jpg",
+  venus: "textures/venus.jpg",
+  earth: "textures/earth.jpg",
+  moon: "textures/moon.jpg",
+  mars: "textures/mars.jpg",
+  jupiter: "textures/jupiter.jpg",
+  saturn: "textures/saturn.jpg",
+  uranus: "textures/uranus.jpg",
+  neptune: "textures/neptune.jpg",
+  pluto: "textures/pluto.jpg",
+};
+/* 原实现按 `${protocol}//${host}/${rel}` 拼绝对地址；这里改成相对当前页
+   （页面位于 /solar-immersive/，贴图在同级 textures/），
+   既保持"可直接用 URL 打开"，也不依赖部署路径。 */
+for (const k in textures) textures[k] = `${textures[k]}`;
+
+// ─── 5. 星空 ────────────────────────────────────────────────────────────
+function getStarTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 32;
+  const ctx = canvas.getContext("2d");
+  const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  g.addColorStop(0, "rgba(255,255,255,1)");
+  g.addColorStop(0.5, "rgba(255,255,255,0.2)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(canvas);
+}
+
+function createStars() {
+  const count = 8000;
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(count * 3);
+  for (let i = 0; i < count * 3; i++) pos[i] = (Math.random() - 0.5) * 6000;
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: 0xffffff, size: 2, transparent: true, opacity: 0.8,
+    map: getStarTexture(), depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+  const stars = new THREE.Points(geo, mat);
+  stars.raycast = () => {};   // 不参与拾取，点空白才能复位
+  scene.add(stars);
+}
+createStars();
+
+// ─── 6. 太阳 ────────────────────────────────────────────────────────────
+const sun = new THREE.Mesh(
+  new THREE.SphereGeometry(17, 64, 64),
+  new THREE.MeshBasicMaterial({ map: textureLoader.load(textures.sun), color: 0xffffff }),
+);
+sun.userData = { name: "sun" };
+scene.add(sun);
+
+const glow = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 32, 32),
+  new THREE.MeshBasicMaterial({ color: 0xffa900, transparent: true, opacity: 0.15, side: THREE.BackSide }),
+);
+glow.raycast = () => {};
+scene.add(glow);
+
+// ─── 7. 行星系统 ────────────────────────────────────────────────────────
+const planets = [
+  { name: "mercury", size: 3.2, distance: 35,  speed: 0.015,  tex: textures.mercury },
+  { name: "venus",   size: 5.8, distance: 55,  speed: 0.012,  tex: textures.venus },
+  { name: "earth",   size: 6,   distance: 80,  speed: 0.01,   tex: textures.earth, hasMoon: true },
+  { name: "mars",    size: 4,   distance: 105, speed: 0.008,  tex: textures.mars },
+  { name: "jupiter", size: 12,  distance: 150, speed: 0.004,  tex: textures.jupiter },
+  { name: "saturn",  size: 10,  distance: 200, speed: 0.003,  tex: textures.saturn, hasRing: true },
+  { name: "uranus",  size: 7,   distance: 250, speed: 0.002,  tex: textures.uranus },
+  { name: "neptune", size: 7,   distance: 290, speed: 0.0015, tex: textures.neptune },
+  { name: "pluto",   size: 2.5, distance: 330, speed: 0.001,  tex: textures.pluto },
+];
+
+const planetSystem = {};
+
+function createPlanet(data) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  // 轨道线
+  const orbit = new THREE.Mesh(
+    new THREE.RingGeometry(data.distance - 0.3, data.distance + 0.3, 128),
+    new THREE.MeshBasicMaterial({ color: 0x666666, side: THREE.DoubleSide, transparent: true, opacity: 0.15 }),
+  );
+  orbit.rotation.x = Math.PI / 2;
+  orbit.raycast = () => {};
+  scene.add(orbit);
+
+  // 行星本体
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(data.size, 64, 64),
+    new THREE.MeshPhongMaterial({ map: textureLoader.load(data.tex), shininess: 10 }),
+  );
+  mesh.position.x = data.distance;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { name: data.name };
+  group.add(mesh);
+
+  // 地球大气
+  if (data.name === "earth") {
+    const atmo = new THREE.Mesh(
+      new THREE.SphereGeometry(data.size + 0.3, 32, 32),
+      new THREE.MeshPhongMaterial({
+        color: 0x44aaff, transparent: true, opacity: 0.3,
+        side: THREE.BackSide, blending: THREE.AdditiveBlending,
+      }),
+    );
+    atmo.userData = { name: data.name };
+    mesh.add(atmo);
+  }
+
+  // 月球
+  if (data.hasMoon) {
+    const moon = new THREE.Mesh(
+      new THREE.SphereGeometry(1.6, 32, 32),
+      new THREE.MeshPhongMaterial({ map: textureLoader.load(textures.moon) }),
+    );
+    moon.position.set(12, 0, 0);
+    moon.castShadow = true;
+    moon.receiveShadow = true;
+    moon.userData = { name: data.name };
+    const moonGroup = new THREE.Group();
+    mesh.add(moonGroup);
+    moonGroup.add(moon);
+    data.moonRef = moonGroup;
+  }
+
+  // 土星环
+  if (data.hasRing) {
+    const ringGeo = new THREE.RingGeometry(data.size * 1.4, data.size * 2.3, 64);
+    const uv = ringGeo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      const x = uv.getX(i) - 0.5, y = uv.getY(i) - 0.5;
+      uv.setXY(i, Math.sqrt(x * x + y * y), 0);
+    }
+    const ring = new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshPhongMaterial({ color: 0xcfa36a, side: THREE.DoubleSide, transparent: true, opacity: 0.8 }),
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.rotation.y = -0.2;
+    ring.userData = { name: data.name };
+    mesh.add(ring);
+  }
+
+  planetSystem[data.name] = { mesh, group, data };
+}
+
+planets.forEach(createPlanet);
+planetSystem["sun"] = { mesh: sun, group: new THREE.Group() };
+
+// ─── 8. 视角控制变量 ────────────────────────────────────────────────────
+let targetObject = null;
+const cameraOffset = new THREE.Vector3(0, 20, 50);
+let isTransitioning = false;
+
+/**
+ * 聚焦某星球 / 复位。
+ * ① 最大放大限制：这里给出的 offset 长度不得小于 controls.minDistance，
+ *    否则 OrbitControls 会把相机顶回去，造成"拉近卡住"的抖动。
+ */
+function focusPlanet(name) {
+  const ps = planetSystem[name];
+  if (!ps) return;
+  targetObject = ps;
+  isTransitioning = false;
+  let dist;
+  if (name === "sun") dist = 240;
+  else if (name === "saturn" || name === "jupiter") dist = 200;
+  else dist = ps.data.size * 5 + 70;
+  if (dist < controls.minDistance) dist = controls.minDistance + 20;
+  cameraOffset.set(dist, dist * 0.5, dist);
+  TOUR.resumeAt(name);
+}
+
+function resetView() {
+  targetObject = null;
+  isTransitioning = true;
+  TOUR.restart();
+}
+
+// ─── 9. 自动巡览 ────────────────────────────────────────────────────────
+const ALIGN_THRESHOLD = 0.06;
+const CAM_OFFSET_DURATION = 40;
+
+function angleDiff(a, b) {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+const TOUR = {
+  phases: [],
+  phaseIndex: 0,
+  phaseTimer: 0,
+  camOffsetAnim: null,
+
+  build() {
+    const earthSpeed = planetSystem.earth.data.speed;
+    this.phases = [
+      { focus: "none",    minPeriods: 2, speedRef: earthSpeed },
+      { focus: "sun",     minPeriods: 2, speedRef: earthSpeed },
+      { focus: "mercury", minPeriods: 2, speedRef: null },
+      { focus: "venus",   minPeriods: 2, speedRef: null },
+      { focus: "earth",   minPeriods: 2, speedRef: null },
+      { focus: "mars",    minPeriods: 2, speedRef: null },
+      { focus: "jupiter", minPeriods: 1, speedRef: null },
+      { focus: "saturn",  minPeriods: 1, speedRef: null },
+      { focus: "uranus",  minPeriods: 1, speedRef: null },
+      { focus: "neptune", minPeriods: 1, speedRef: null },
+      { focus: "pluto",   minPeriods: 1, speedRef: null },
+    ];
+    for (const phase of this.phases) {
+      const speed = phase.speedRef || planetSystem[phase.focus].data.speed;
+      phase.minFrames = Math.ceil((Math.PI * 2 / speed) * phase.minPeriods);
+      phase.maxExtraFrames = phase.minFrames * 10;
+    }
+    this.phaseIndex = 0;
+    this.phaseTimer = 0;
+  },
+
+  applyPhase() {
+    const phase = this.phases[this.phaseIndex];
+    if (phase.focus === "none") {
+      targetObject = null;
+      isTransitioning = true;
+    } else {
+      isTransitioning = false;
+      const ps = planetSystem[phase.focus];
+      if (!ps) return;
+      targetObject = ps;
+      // ① 焦距统一按 minDistance 抬升（原实现是 120/100/size*5+25）
+      let dist;
+      if (phase.focus === "sun") dist = 240;
+      else if (phase.focus === "saturn" || phase.focus === "jupiter") dist = 200;
+      else dist = ps.data.size * 5 + 70;
+      if (dist < controls.minDistance) dist = controls.minDistance + 20;
+      cameraOffset.set(dist, dist * 0.5, dist);
+    }
+  },
+
+  isAligned() {
+    const phase = this.phases[this.phaseIndex];
+    const next = this.phases[(this.phaseIndex + 1) % this.phases.length];
+    if (phase.focus === "none" || next.focus === "none") return true;
+    const a = planetSystem[phase.focus].group.rotation.y;
+    const b = planetSystem[next.focus].group.rotation.y;
+    return Math.abs(angleDiff(a, b)) < ALIGN_THRESHOLD;
+  },
+
+  advance() {
+    const prevFocus = this.phases[this.phaseIndex].focus;
+    const prevOffset = cameraOffset.clone();
+    this.phaseIndex = (this.phaseIndex + 1) % this.phases.length;
+    this.phaseTimer = 0;
+    this.applyPhase();
+    if (prevFocus !== "none" && this.phases[this.phaseIndex].focus !== "none") {
+      this.camOffsetAnim = { from: prevOffset, to: cameraOffset.clone(), t: 0 };
+    }
+  },
+
+  tick() {
+    if (userDragging) return;
+    const phase = this.phases[this.phaseIndex];
+    this.phaseTimer++;
+    if (this.phaseTimer < phase.minFrames) return;
+    if (this.isAligned()) { this.advance(); return; }
+    if (this.phaseTimer > phase.minFrames + phase.maxExtraFrames) this.advance();
+  },
+
+  resumeAt(name) {
+    if (!this.phases) return;
+    const idx = this.phases.findIndex(p => p.focus === name);
+    if (idx >= 0) {
+      this.phaseIndex = idx;
+      this.phaseTimer = 0;
+      this.camOffsetAnim = null;
+      this.applyPhase();
+    }
+  },
+
+  restart() {
+    this.phaseIndex = 0;
+    this.phaseTimer = 0;
+    this.camOffsetAnim = null;
+    this.applyPhase();
+  },
+};
+
+TOUR.build();
+TOUR.applyPhase();
+
+// ─── 10. 主循环 ─────────────────────────────────────────────────────────
+const tmpTarget = new THREE.Vector3();
+const tmpDesired = new THREE.Vector3();
+const ZERO = new THREE.Vector3(0, 0, 0);
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  // 公转与自转
+  planets.forEach(p => {
+    const obj = planetSystem[p.name];
+    obj.group.rotation.y += p.speed;
+    obj.mesh.rotation.y += 0.005;
+    if (obj.data.moonRef) obj.data.moonRef.rotation.y += 0.02;
+  });
+  sun.rotation.y += 0.002;
+
+  TOUR.tick();
+
+  // 切换过渡：offset 缓动
+  if (TOUR.camOffsetAnim) {
+    const anim = TOUR.camOffsetAnim;
+    anim.t += 1 / CAM_OFFSET_DURATION;
+    cameraOffset.lerpVectors(anim.from, anim.to, easeInOutCubic(Math.min(anim.t, 1)));
+    if (anim.t >= 1) TOUR.camOffsetAnim = null;
+  }
+
+  // 视角
+  if (!userDragging) {
+    if (targetObject) {
+      targetObject.mesh.getWorldPosition(tmpTarget);
+      tmpDesired.copy(tmpTarget).add(cameraOffset);
+      camera.position.lerp(tmpDesired, 0.05);
+      controls.target.lerp(tmpTarget, 0.05);
+    } else if (isTransitioning) {
+      camera.position.lerp(initialCameraPos, 0.03);
+      controls.target.lerp(ZERO, 0.03);
+      if (camera.position.distanceTo(initialCameraPos) < 1) isTransitioning = false;
+    }
+  }
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+window.onresize = () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+};
+</script>
+</body>
+</html>
