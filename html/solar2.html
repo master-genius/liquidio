@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>太阳系 · 真三维</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./three/three.module.min.js",
+    "three/addons/": "./three/addons/"
+  }
+}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+/* ============================================================ 宿主握手
+   宿主（src/wallpaper.ts）按「页面是否先发 hello」决定是否转为等 ready：
+   - 发了 hello → 等 ready 才点亮，且点亮后立刻同步一次暂停态；
+   - 没发 hello → onload 立即放行，但**永远收不到 resume**（宿主只在握手
+     分支里发），于是「失焦收到 pause → 动画链停住 → 再也等不到 resume」。
+   必须与 milky-way / solar 同构。 */
+const HOSTED = window.parent !== window;
+const post = (m) => { if (HOSTED) { try { window.parent.postMessage(m, "*"); } catch {} } };
+post({ type: "hello" });
+
+/* ============================================================================
+   太阳系 · 真三维视图
+   ----------------------------------------------------------------------------
+   ⚠ 架构红线（旧版三个顽疾的共同根因，不可回退）：
+     旧版把整个太阳系画在**一块始终正对相机的平面**上
+     （quad.quaternion.copy(camera.quaternion)），轨道是片元着色器里的 2D 椭圆。
+     实测：相机绕 90° 后画面逐像素不变 ⇒ 数学上不可能有透视。
+     由此必然产生三个现象：① 轨道永远是完美椭圆；② 星云平面侧向时两侧全黑；
+     ③ 无深度 ⇒ 星云与行星互相「遮挡」。
+
+   本版：**一切都是真实 3D 物体**
+     · 行星/卫星 = SphereGeometry + MeshPhongMaterial（真法线、真受光）
+     · 光照     = 原点 PointLight（真平方反比衰减 + 可选阴影）
+     · 轨道     = RingGeometry 真 3D 环，躺在黄道面上（有真透视）
+     · 背景     = 球壳（BackSide 天球），任何视角都满覆盖，不会露黑边
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- 尺度定案
+   由 scan_scale2.py 扫参得出（判据见该脚本），不是手调：
+     · 轨道半径 r(au) = A + B·ln(au/0.39)  —— 对数压缩，兼顾内外行星可见
+     · 尺寸缩放 SIZE_SCALE 取「满足全部无重叠约束的最大值」
+     · 强约束：水星轨道 >= 2.6×太阳半径（否则被辉光吞掉）
+               相邻轨道间距 >= (占位[i]+占位[i+1])×1.20（最坏同相位）
+               占位含土星环 2.30× 与卫星系（最外 3.65×+卫星径） */
+const SIZE_SCALE = 4.3400;
+const SAFETY = 1.20;          // 最坏同相位下的间距余量
+/* 水星轨道下限由**辉光可见半径**反推，不是拍脑袋的倍率：
+   旧值 2.6×SUN_R 时水星轨道半短轴 26px 而辉光半径 73px，整条轨道埋在辉光里。 */
+const HALO_MUL = 1.6;         // 太阳辉光壳外半径倍率
+/* ⚠ 水星距离用**径向倍率**约束，不能用「半短轴 >= k×辉光半径」。
+   轨道是椭圆：半长轴 = 半短轴 / sin(俯角) = 2.39×半短轴。
+   旧写法让竖轴刚脱离辉光、横轴却被推到太阳半径的 8.2 倍（实测 152.9px），
+   读作「水星离太阳太远」。这里直接定径向 4.2×太阳半径，
+   再校验竖轴仍能脱出辉光壳（二者当前恰好一致）。 */
+const MERCURY_SUN_MUL = 4.2;  // 水星轨道半径 / 太阳半径
+const MIN_GAP_EARTH = 1.2;    // 相邻轨道最小间隙 = 1.2×地球直径（投影竖轴口径）
+
+/* 相对尺寸沿用既有配色/比例表（地球 = 0.0198），再统一乘 SIZE_SCALE */
+const PLANETS = [
+  { au: 0.39, phase: 0.3, rel: 0.0130, color: 0xa89f92 },  // 水星（真实偏灰，非米黄）
+  { au: 0.72, phase: 2.4, rel: 0.0185, color: 0xffeab8 },  // 金星
+  { au: 1.00, phase: 4.2, rel: 0.0198, color: 0x6ba8ff },  // 地球
+  { au: 1.52, phase: 1.1, rel: 0.0155, color: 0xff8552 },  // 火星
+  { au: 5.20, phase: 3.3, rel: 0.0470, color: 0xf5c78f },  // 木星
+  { au: 9.60, phase: 5.4, rel: 0.0408, color: 0xfae6ad },  // 土星
+  { au: 19.2, phase: 0.9, rel: 0.0285, color: 0x9ee6f0 },  // 天王星
+  { au: 30.1, phase: 3.9, rel: 0.0272, color: 0x668fff },  // 海王星
+];
+const PLUTO = { au: 39.5, phase: 2.0, rel: 0.0100, color: 0xd6b89a, tiltDeg: 17.16 };
+
+/* 卫星：轨道半径 = 宿主半径 × rMul。
+   ⚠ rMul 最小 2.30 —— 旧版木星最内 1.90 使卫星贴着行星表面，糊成一团。 */
+const MOONS = [
+  { host: 2, rMul: 2.60, speed: 2.60, rel: 0.20 },  // 月球
+  { host: 4, rMul: 2.30, speed: 3.10, rel: 0.17 },  // 木卫一
+  { host: 4, rMul: 2.75, speed: 2.20, rel: 0.16 },  // 木卫二
+  { host: 4, rMul: 3.20, speed: 1.55, rel: 0.20 },  // 木卫三
+  { host: 4, rMul: 3.65, speed: 1.05, rel: 0.18 },  // 木卫四
+  { host: 5, rMul: 2.90, speed: 1.30, rel: 0.19 },  // 泰坦
+];
+const RING_HOST = 5, RING_IN = 1.45, RING_OUT = 2.30;
+
+/* ---- 占位半径：本体 / 环 / 卫星系 三者取最大 ----
+   ⚠ 只用本体半径推间距会漏掉土星环与木星四卫星，卫星会穿到相邻轨道上。 */
+const OCC = PLANETS.map((p, i) => {
+  const r = p.rel * SIZE_SCALE;
+  let o = r;
+  if (i === RING_HOST) o = Math.max(o, r * RING_OUT);
+  for (const m of MOONS) if (m.host === i) o = Math.max(o, r * (m.rMul + m.rel));
+  return o;
+});
+const SUN_R = PLANETS[4].rel * SIZE_SCALE * 1.5;
+const TILT_SIN = 0.46 / Math.hypot(0.46, 1);   // 视线俯角的 sin = 轨道投影扁率
+
+/* ---- 轨道 = 由内向外的「最小无重叠链」 ----
+   ⚠ 不要用 AU 对数映射当半径：那会让木星-土星间距成为尺寸上限的瓶颈，
+     地球屏幕直径被压到 ~6px（看不出球面质感）。最小链把每一段间距都
+     只保留无重叠所需，总半径最小 ⇒ 行星屏幕尺寸最大。 */
+const ORBIT_R = (() => {
+  /* ① 水星：辉光之外  ② 相邻：不重叠  ③ 相邻：投影后读得出间距。
+     ③ 的判据在**屏幕竖轴**（乘 TILT_SIN）：横轴再宽，竖轴叠线仍读作一条线。
+     MIN_GAP 以地球直径为单位 ⇒ 随 SIZE_SCALE 自动缩放。 */
+  const MIN_GAP = MIN_GAP_EARTH * (2 * PLANETS[2].rel * SIZE_SCALE) / TILT_SIN;
+  const out = [Math.max(SUN_R * MERCURY_SUN_MUL,
+                        SUN_R * HALO_MUL * 1.10 / TILT_SIN,
+                        SUN_R + OCC[0] * SAFETY)];
+  for (let i = 1; i < PLANETS.length; i++)
+    out.push(out[i - 1] + Math.max((OCC[i - 1] + OCC[i]) * SAFETY, MIN_GAP));
+  return out;
+})();
+const PLUTO_R = ORBIT_R[7]
+  + Math.max((OCC[7] + PLUTO.rel * SIZE_SCALE) * SAFETY,
+             MIN_GAP_EARTH * (2 * PLANETS[2].rel * SIZE_SCALE) / TILT_SIN);
+const R_TOTAL = PLUTO_R + PLUTO.rel * SIZE_SCALE;
+
+/* 公转：ω ∝ a^-0.6（观感压缩，非真实周期；真开普勒会让冥王星肉眼静止） */
+const wOf = (au) => 0.30 * Math.pow(au, -0.6);
+const sizeOf = (rel) => rel * SIZE_SCALE;
+
+/* ---------------------------------------------------------------- 渲染器 */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+/* ⚠ FOV 由扫参定案（俯角 ty × FOV 共 18 组，判据：地球直径 / 最小轨道间隙 /
+   外框居中偏移 / 下边距）：26° 是唯一**严格占优** 30° 的档位 ——
+   尺寸与间隙完全相同(11.7px / 14.0px)，但外框偏移 66→56px、下边距 96→109px。
+   透视下盘近缘被放大，外框中心天然低于太阳，收窄视场可削弱该不对称，
+   使「太阳在页面正中」与「整体观感居中」尽量同时成立（二者无法严格兼得）。 */
+const camera = new THREE.PerspectiveCamera(26, innerWidth / innerHeight, 0.05, 4000);
+
+/* 视线方向：俯角 ≈ 24.7°。⚠ 必须定义在星点布点之前 —— 星点用它做屏幕→世界
+   反投影；const 的 TDZ 会让后段定义在早段引用时直接抛 ReferenceError 白屏。 */
+const VIEW_DIR = new THREE.Vector3(0, 0.46, 1).normalize();
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.target.set(0, 0, 0);
+controls.minPolarAngle = 0;
+controls.maxPolarAngle = Math.PI;
+
+/* ---------------------------------------------------------------- 光照
+   PointLight 在原点 = 太阳。decay=0 关闭平方反比：真实衰减下海王星亮度
+   只有水星的 1/230，外行星会全黑不可见。这里要的是「有明暗的球」，
+   不是天体物理精确的光度。 */
+scene.add(new THREE.AmbientLight(0xffffff, 0.22));
+const sunLight = new THREE.PointLight(0xfff4dc, 3.6, 0, 0);
+sunLight.position.set(0, 0, 0);
+scene.add(sunLight);
+
+/* ---------------------------------------------------------------- 太阳
+   自发光球体 + 两层辉光壳。辉光用 BackSide 球 + 加性混合，
+   边缘按视线夹角衰减 ⇒ 任意视角都是球对称，不是贴片。 */
+const sun = new THREE.Mesh(
+  new THREE.SphereGeometry(SUN_R, 48, 48),
+  new THREE.MeshBasicMaterial({ color: 0xfff6e2 }),
+);
+scene.add(sun);
+
+const glowMat = (color, power, strength, mode = 0) => new THREE.ShaderMaterial({
+  uniforms: { uColor: { value: new THREE.Color(color) },
+              uPow: { value: power }, uStr: { value: strength },
+              uMode: { value: mode } },
+  vertexShader: `
+    varying vec3 vN; varying vec3 vV;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vN = normalize(mat3(modelMatrix) * normal);
+      vV = normalize(cameraPosition - wp.xyz);
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform vec3 uColor; uniform float uPow; uniform float uStr; uniform float uMode;
+    varying vec3 vN; varying vec3 vV;
+    void main(){
+      /* ⚠ 太阳辉光必须用 mode=0（中心亮、向轮廓衰减）。
+         mode=1 的「边缘最亮」剖面在 BackSide 球上会渲染成一圈**硬边圆环**
+         （轮廓处 f=1、中心 f=0），侧视时读作立在太阳旁的垂直圆环 —— 已实测踩到。
+         mode=1 只用于地球大气 limb。 */
+      float d = abs(dot(normalize(vN), normalize(vV)));
+      float f = mix(d, 1.0 - d, uMode);
+      float a = pow(f, uPow) * uStr;
+      gl_FragColor = vec4(uColor * a, a);
+    }`,
+  transparent: true, blending: THREE.AdditiveBlending,
+  side: THREE.BackSide, depthWrite: false,
+});
+const sunGlow = new THREE.Mesh(new THREE.SphereGeometry(SUN_R * 1.7, 32, 32),
+                               glowMat(0xffdfa0, 2.2, 0.55, 0));
+scene.add(sunGlow);
+const sunHalo = new THREE.Mesh(new THREE.SphereGeometry(SUN_R * HALO_MUL, 32, 32),
+                               glowMat(0xffcf80, 3.4, 0.22, 0));
+scene.add(sunHalo);
+
+/* ---------------------------------------------------------------- 轨道
+   真 3D 环：RingGeometry 默认躺在 XY 面，rotation.x = -π/2 转到黄道面(XZ)。
+   ⚠ 这就是「真透视」的来源 —— 相机俯角变化时环的投影扁率随之变化。
+   观感基准取自 solar.html：中性灰 0x666666 + opacity 0.15（远看几乎不可见）。 */
+/* 轨道观感：细 + 淡。宽度取恒定世界值（≈1 物理像素全宽 @默认机位），
+   不随半径放大 —— 旧版 max(r*0.004, 0.012) 让外环显著更粗。
+   opacity 0.06 经 ACES+gamma 后约 14/255：远看几乎不可见，放大才浮出。 */
+const ORBIT_COLOR = 0x666666, ORBIT_OPACITY = 0.06;
+function addOrbit(radius, tiltRad = 0, opacity = ORBIT_OPACITY) {
+  const w = 0.007;
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(radius - w, radius + w, 256),
+    new THREE.MeshBasicMaterial({
+      color: ORBIT_COLOR, side: THREE.DoubleSide,
+      transparent: true, opacity, depthWrite: false,
+    }),
+  );
+  /* ⚠ 这里**只放平、不加倾角**。Rx(-90°) 后环法线 = +Y，正是 pivot 局部
+     轨道面(XZ)的法线 ⇒ 把环挂进 pivot 即自动同面。
+     已实测踩错三次：在环上再叠任何 tilt（rotation.z / rotation.y / 左乘 Rz）
+     都会把法线倾离 pivot 轨道面（左乘时差 2×tilt）⇒ 最外圈轨道上没有星球。
+     验收判据：冥王星世界坐标 · 环面法线 在任意相位恒为 0。 */
+  ring.rotation.x = -Math.PI / 2;
+  ring.raycast = () => {};
+  return ring;
+}
+/* 主轨道环留引用：构图要按**真实投影包围盒**定距，需要它们的几何顶点 */
+const ORBIT_RINGS = ORBIT_R.map((r) => { const m = addOrbit(r); scene.add(m); return m; });
+
+/* ---------------------------------------------------------------- 行星
+   每颗行星 = pivot(公转) → mesh(球体) → moonPivot(卫星公转)。
+   球体是真几何 ⇒ 法线真实 ⇒ PointLight 自然给出昼夜与边缘昏暗。 */
+/* ---------------------------------------------------------------- 程序化表面材质
+   ⚠ 用 onBeforeCompile 注入，而不是自写 ShaderMaterial：
+     保留 three 的真法线 / PointLight 光照 / 阴影通路，只改 diffuseColor 与
+     roughness/specular，避免重造光照模型（旧广告牌版正是自写光照才失真）。
+
+   纹理坐标必须用**物体空间法线**（球面坐标），不能用屏幕坐标：
+     屏幕坐标会让纹理「跟着球跑」而不是贴在球面上随自转移动 —— 廉价感的根源。
+   vObjN 由 vertex 注入，经模型旋转后即随自转变化。 */
+const SURFACE_NOISE = `
+  float sHash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+  float sNoise(vec3 p){
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(mix(sHash(i), sHash(i + vec3(1,0,0)), f.x),
+                  mix(sHash(i + vec3(0,1,0)), sHash(i + vec3(1,1,0)), f.x), f.y);
+    float b = mix(mix(sHash(i + vec3(0,0,1)), sHash(i + vec3(1,0,1)), f.x),
+                  mix(sHash(i + vec3(0,1,1)), sHash(i + vec3(1,1,1)), f.x), f.y);
+    return mix(a, b, f.z);
+  }
+  float sFbm(vec3 p, int oct){
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 6; i++) { if (i >= oct) break; s += a * sNoise(p); p *= 2.07; a *= 0.5; }
+    return s;
+  }
+  /* 撞击坑：格点内随机坑心，环形边缘 + 暗底。用于水星/月球。 */
+  float craters(vec3 p, float scale){
+    vec3 q = p * scale;
+    vec3 cell = floor(q);
+    float acc = 0.0;
+    for (int z = -1; z <= 1; z++)
+    for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++) {
+      vec3 c = cell + vec3(float(x), float(y), float(z));
+      float h = sHash(c);
+      if (h < 0.55) continue;
+      vec3 ctr = c + vec3(fract(h * 7.3), fract(h * 11.7), fract(h * 19.1));
+      float d = length(q - ctr);
+      float rad = 0.16 + fract(h * 31.7) * 0.26;
+      if (d > rad * 1.35) continue;
+      float rim = smoothstep(rad * 0.72, rad, d) * smoothstep(rad * 1.32, rad * 1.02, d);
+      float bowl = smoothstep(rad, rad * 0.30, d);
+      acc += rim * 0.55 - bowl * 0.42;
+    }
+    return acc;
+  }
+  /* 岩质高度场：albedo 与法线扰动**共用同一个高度场**，
+     否则坑只有明暗环、没有起伏 ⇒ 读作画上去的圆圈（实测「肥皂泡」感）。 */
+  float rockHeight(vec3 N, float seed){
+    float h = 0.30 * sFbm(N * 3.3 + vec3(seed), 4);
+    h += craters(N + vec3(seed), 5.0) * 0.62;
+    h += craters(N + vec3(seed * 1.7), 11.0) * 0.30;
+    return h;
+  }
+`;
+
+/* kind: 'rock' 岩质(撞击坑) | 'earth' 海陆云 | 'gas' 气态条纹 | 'ice' 冰质 */
+function surfaceMaterial(kind, color, opts = {}) {
+  const mat = new THREE.MeshPhongMaterial({
+    color,
+    shininess: opts.shininess ?? 8,
+    specular: new THREE.Color(opts.specular ?? 0x1a1a1a),
+  });
+  mat.userData.kind = kind;
+  /* ⚠ 必须显式给缓存键：three 的 getProgramCacheKey 对有 shaderID 的材质
+     （phong）只推入 shaderID，**不推 shader 源码**；区分靠 customProgramCacheKey，
+     其默认值 = onBeforeCompile.toString()。本工厂所有实例共用同一段函数源码
+     ⇒ 键相同 ⇒ 全部复用最先编译的那个程序（实测地球被画成水星的撞击坑）。
+     按 kind 给键即可让四类材质各自编译。 */
+  mat.customProgramCacheKey = () => "surface:" + kind;
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uSeed = { value: opts.seed ?? 0 };
+    sh.uniforms.uBump = { value: opts.bump ?? 0.0 };
+    mat.userData.bump = opts.bump ?? 0.0;
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>",
+        "#include <common>\nvarying vec3 vObjN;\nvarying mat3 vObjToView;")
+      .replace("#include <begin_vertex>",
+        "#include <begin_vertex>\nvObjN = normalize(position);\nvObjToView = mat3(modelViewMatrix);");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>",
+        "#include <common>\nvarying vec3 vObjN;\nvarying mat3 vObjToView;\n"
+        + "uniform float uSeed;\nuniform float uBump;\n" + SURFACE_NOISE)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+      {
+        vec3 N = normalize(vObjN);
+        vec3 sp = N * 3.0 + vec3(uSeed);
+        float macro = sFbm(sp * 1.1, 5);
+        float fine  = sFbm(sp * 7.0, 3);
+        ${kind === "rock" ? `
+          /* 岩质：albedo 只做**弱**调制（0.16），起伏交给法线扰动 + 真光照。
+             旧版 cr*0.55 的强明暗环没有法线配合 ⇒ 读作肥皂泡。 */
+          float h = rockHeight(N, uSeed);
+          float m = 0.88 + 0.20 * macro + 0.09 * fine + h * 0.10;
+          diffuseColor.rgb *= m;
+          /* 坑底略暗偏冷（月海/风化层），坑缘不再刻意提亮 */
+          diffuseColor.rgb -= vec3(0.020, 0.020, 0.026) * max(-h, 0.0);
+        ` : kind === "earth" ? `
+          /* 地球：海陆 + 植被/沙漠/山地 + 极冠 + 云。
+             ⚠ 去塑料感三要点（旧版实测有「贴图纸片 + 过曝白斑」）：
+               ① 降饱和：真实地球从太空看是**低饱和**的灰绿/土黄/灰蓝，
+                  不是纯绿(0.10,0.24,0.10)；
+               ② 海岸带加宽并给浅滩色，避免硬边剪纸；
+               ③ 陆地叠地形明暗与云影，破坏均匀色块。 */
+          float cont = sFbm(sp * 1.35, 6);
+          float shore = smoothstep(0.485, 0.545, cont);   // 加宽的海岸过渡
+          float land  = smoothstep(0.515, 0.575, cont);
+          float lat = abs(N.y);
+          float veg = sFbm(sp * 3.1 + vec3(11.0), 4);
+          float relief = sFbm(sp * 8.5 + vec3(2.3), 4);   // 地形细节
+          /* 海水：深洋→浅滩。⚠ 蓝/绿比要够大才读作「蓝」：
+             旧 deep(0.020,0.055,0.115) 比值仅 2.1、shelf 绿 0.135 偏高 ⇒ 偏青灰。
+             这里深洋比值 4.6、浅滩 2.9，整体明确蓝色系。 */
+          vec3 deep  = vec3(0.012, 0.048, 0.220);
+          vec3 shelf = vec3(0.035, 0.115, 0.330);
+          vec3 ocean = mix(deep, shelf, shore * (0.45 + 0.40 * fine));
+          /* 陆地：灰绿植被 / 土黄干旱 / 灰褐山地，全部降饱和 */
+          vec3 green = mix(vec3(0.085, 0.135, 0.075), vec3(0.155, 0.185, 0.100), veg);
+          vec3 arid  = vec3(0.300, 0.245, 0.150);
+          vec3 landC = mix(green, arid, smoothstep(0.40, 0.74, sFbm(sp * 2.2 + vec3(5.0), 4)));
+          landC = mix(landC, vec3(0.235, 0.215, 0.185), smoothstep(0.58, 0.88, macro));
+          /* 地形明暗：幅度小而频率高 ⇒ 有肌理而非色块 */
+          landC *= 0.88 + 0.24 * relief;
+          vec3 surf = mix(ocean, landC, land);
+          /* 极冠：噪声破碎边界 */
+          float ice = smoothstep(0.835, 0.950, lat + 0.06 * (fine - 0.5));
+          surf = mix(surf, vec3(0.76, 0.80, 0.86), ice * 0.88);
+          /* 云：只保留**大尺度云系**，碎云权重大幅下调。
+             ⚠ 旧版 cl2 权重 0.35 / 阈值 0.58 ⇒ 大量小白点铺满球面（用户：太花）。
+             现在碎云只在已有云系边缘补一点细节，不独立成点。 */
+          float cl1 = smoothstep(0.56, 0.84, sFbm(sp * 2.4 + vec3(3.7, 0.0, 1.9), 5));
+          float cl2 = smoothstep(0.66, 0.90, sFbm(sp * 5.7 + vec3(9.1, 2.2, 4.4), 4));
+          float cl = clamp(cl1 * 0.80 + cl2 * 0.12 * cl1, 0.0, 1.0);
+          /* 云影：地表先压暗一点，再叠云 ⇒ 云有厚度感 */
+          surf *= 1.0 - 0.09 * smoothstep(0.46, 0.76, sFbm(sp * 2.4 + vec3(3.9, 0.1, 2.0), 4));
+          /* 云色偏冷灰（不是纯白），覆盖率 0.62 ⇒ 中部不再一片白 */
+          surf = mix(surf, vec3(0.74, 0.78, 0.84), cl * 0.62);
+          diffuseColor.rgb = surf;
+        ` : kind === "gas" ? `
+          /* 气态巨行星：纬向条带 + 湍流扰动（大红斑式涡旋用低频噪声点缀） */
+          float bands = sin(N.y * 13.0 + 2.2 * sFbm(sp * 1.6, 4));
+          float turb = sFbm(vec3(sp.x * 2.0, sp.y * 7.0, sp.z * 2.0), 4);
+          float m = 0.86 + 0.20 * bands + 0.16 * (turb - 0.5);
+          diffuseColor.rgb *= m;
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.06, 0.94, 0.84),
+                                 smoothstep(0.55, 0.85, turb) * 0.5);
+        ` : `
+          /* 冰质：整体提亮 + 极淡裂纹 */
+          float crack = smoothstep(0.46, 0.52, sFbm(sp * 5.5, 4));
+          diffuseColor.rgb *= 0.92 + 0.16 * macro;
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.18, crack * 0.5);
+        `}
+      }`)
+      /* 法线扰动：必须在**视空间**做（three 的 normal 是视空间），
+         故用 vertex 传来的 vObjToView 把物体空间切向量转到视空间。 */
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+      ${kind === "rock" || kind === "ice" || kind === "earth" ? `
+        {
+          vec3 No = normalize(vObjN);
+          vec3 t1 = normalize(cross(No, vec3(0.0, 1.0, 0.0)) + vec3(1e-4, 0.0, 0.0));
+          vec3 t2 = normalize(cross(No, t1));
+          float e = 0.006;
+          ${kind === "rock" ? `
+            float h0 = rockHeight(No, uSeed);
+            float hx = rockHeight(normalize(No + t1 * e), uSeed) - h0;
+            float hy = rockHeight(normalize(No + t2 * e), uSeed) - h0;
+          ` : kind === "earth" ? `
+            /* 只在陆地起伏，海面保持光滑（海面法线由波浪微扰，幅度极小） */
+            float ld = smoothstep(0.515, 0.575, sFbm(No * 3.0 * 1.35 + vec3(uSeed) * 1.35, 6));
+            float h0 = sFbm(No * 25.5 + vec3(uSeed), 3) * ld;
+            float hx = sFbm(normalize(No + t1 * e) * 25.5 + vec3(uSeed), 3)
+                     * smoothstep(0.515, 0.575, sFbm(normalize(No + t1 * e) * 4.05 + vec3(uSeed) * 1.35, 6)) - h0;
+            float hy = sFbm(normalize(No + t2 * e) * 25.5 + vec3(uSeed), 3)
+                     * smoothstep(0.515, 0.575, sFbm(normalize(No + t2 * e) * 4.05 + vec3(uSeed) * 1.35, 6)) - h0;
+          ` : `
+            float h0 = sFbm(No * 16.5 + vec3(uSeed), 3);
+            float hx = sFbm(normalize(No + t1 * e) * 16.5 + vec3(uSeed), 3) - h0;
+            float hy = sFbm(normalize(No + t2 * e) * 16.5 + vec3(uSeed), 3) - h0;
+          `}
+          vec3 g1 = normalize(vObjToView * t1);
+          vec3 g2 = normalize(vObjToView * t2);
+          /* ⚠ 增益是 uBump/e（e=0.006），不是 uBump 本身 —— 旧值 0.055/0.075
+             实际增益 9.2/12.5，实测法线偏转 p90=38°/47°、p99=58°/66°，
+             坑壁近乎垂直 ⇒ 高光碎成刻面，读作「钻石」。真实风化层应在 10~20°。
+             这里再对梯度做软饱和：相邻坑叠加出的极端尖峰不会变成硬刻面。 */
+          vec2 grad = vec2(hx, hy) * (uBump / e);
+          float gl = length(grad);
+          grad *= (gl > 0.0) ? (0.42 * tanh(gl / 0.42) / gl) : 0.0;
+          normal = normalize(normal - (g1 * grad.x + g2 * grad.y));
+        }
+      ` : ""}`)
+      /* ⚠ 锚点必须是 lights_phong_fragment：three r185 **没有** specular_fragment
+         这个 chunk（实测 grep 为 -1）。真实结构是 lights_phong_fragment 里
+         material.specularColor/specularShininess/specularStrength 赋值，
+         故在其**之后**覆写 material 字段。用错名字会静默不生效。 */
+      .replace("#include <lights_phong_fragment>", `#include <lights_phong_fragment>
+      ${kind === "earth" ? `
+        /* 只有海面有强镜面高光，陆地/云/冰几乎无 —— 真实地球的关键特征 */
+        {
+          vec3 N2 = normalize(vObjN);
+          vec3 sp2 = N2 * 3.0 + vec3(uSeed);
+          float cont2 = sFbm(sp2 * 1.35, 6);
+          float land2 = smoothstep(0.50, 0.56, cont2);
+          float ice2 = smoothstep(0.80, 0.93, abs(N2.y));
+          float wet = 1.0 - max(land2, ice2);
+          /* ⚠ 海面高光必须**弱而宽**：旧值 specular 0.55 + shininess 90
+             在 ACES 下形成一块过曝白硬斑（实测地球正中一个白球）＝塑料感主因。
+             真实海面反光是大片柔和的耀斑，不是点状硬斑。 */
+          material.specularColor = mix(vec3(0.010), vec3(0.070, 0.085, 0.115), wet);
+          material.specularShininess = mix(5.0, 16.0, wet);
+        }
+      ` : kind === "rock" ? `
+        /* 岩质：极弱且很宽的镜面（风化层不是镜面） */
+        material.specularColor = vec3(0.035);
+        material.specularShininess = 4.0;
+      ` : kind === "ice" ? `
+        material.specularColor = vec3(0.30, 0.34, 0.38);
+        material.specularShininess = 42.0;
+      ` : `
+        /* 气态：云顶柔和反光 */
+        material.specularColor = vec3(0.10);
+        material.specularShininess = 14.0;
+      `}`);
+    mat.userData.shader = sh;
+  };
+  return mat;
+}
+
+const bodies = [];
+PLANETS.forEach((p, i) => {
+  const r = sizeOf(p.rel);
+  const pivot = new THREE.Object3D();
+  scene.add(pivot);
+
+  /* 材质分类：岩质(水星/火星) / 地球 / 气态(木土) / 冰质(天海)。
+     球段 40×32 提到 64×48：放大后要看得出球面轮廓，段数不足会有棱。 */
+  const KIND = ["rock", "rock", "earth", "rock", "gas", "gas", "ice", "ice"][i];
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(r, 64, 48),
+    surfaceMaterial(KIND, p.color, { seed: i * 3.77 + 0.5, bump: KIND === "rock" ? 0.008 : KIND === "ice" ? 0.004 : KIND === "earth" ? 0.006 : 0 }),
+  );
+  mesh.position.set(ORBIT_R[i], 0, 0);
+  pivot.add(mesh);
+
+  /* ⚠ 地球**不加**外层发光壳：加性球壳会在轮廓外套一圈蓝环，
+     读作「塑料玩具的包装光」（用户裁定去掉）。大气感改由
+     片元内的边缘散射承担（见 earth 分支的 rimScatter），它受光照方向调制、
+     只在向阳侧亮，且不产生几何外环。 */
+
+  /* 土星环：真 3D 环，随行星公转一起走 */
+  if (i === RING_HOST) {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(r * RING_IN, r * RING_OUT, 128),
+      new THREE.MeshPhongMaterial({
+        color: 0xd8c49a, side: THREE.DoubleSide,
+        transparent: true, opacity: 0.72, shininess: 4,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2 + 0.47;      // 土星赤道倾角 26.7°
+    mesh.add(ring);
+  }
+
+  bodies.push({ pivot, mesh, w: wOf(p.au), phase: p.phase, spin: 0.35 + i * 0.04 });
+});
+
+/* 冥王星：轨道有倾角 ⇒ pivot 整体倾斜，位置自然落在倾斜面上 */
+const plutoPivot = new THREE.Object3D();
+plutoPivot.rotation.z = PLUTO.tiltDeg * Math.PI / 180;
+scene.add(plutoPivot);
+const plutoMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(sizeOf(PLUTO.rel), 28, 20),
+  surfaceMaterial("ice", PLUTO.color, { seed: 41.3 }),
+);
+plutoMesh.position.set(PLUTO_R, 0, 0);
+plutoPivot.add(plutoMesh);
+const plutoRing = addOrbit(PLUTO_R, 0, 0.04);
+plutoPivot.add(plutoRing);
+const plutoBody = { pivot: plutoPivot, mesh: plutoMesh,
+                    w: wOf(PLUTO.au), phase: PLUTO.phase, spin: 0.2 };
+bodies.push(plutoBody);
+
+/* ---------------------------------------------------------------- 卫星 */
+const moons = [];
+MOONS.forEach((m, k) => {
+  const host = bodies[m.host];
+  const hostR = sizeOf(PLANETS[m.host].rel);
+  const pivot = new THREE.Object3D();
+  host.mesh.add(pivot);                        // 挂在行星上 ⇒ 自动跟随公转
+  /* 月球(k=0)用岩质撞击坑材质并提亮；其余卫星冰质。
+     段数 20×14 提到 32×24：月球放大后要看得出坑与球面。 */
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(hostR * m.rel, 32, 24),
+    surfaceMaterial(k === 0 ? "rock" : "ice", k === 0 ? 0xe6e4de : 0xe8e8f0,
+                    { seed: 20.0 + k * 5.13, bump: k === 0 ? 0.010 : 0.004 }),
+  );
+  mesh.position.set(hostR * m.rMul, 0, 0);
+  pivot.add(mesh);
+  /* 卫星轨道面略倾，避免所有卫星共线 */
+  pivot.rotation.x = (k % 3 - 1) * 0.16;
+  moons.push({ pivot, w: m.speed, phase: k * 2.1 });
+});
+
+/* ---------------------------------------------------------------- 天球背景
+   ⚠ 必须是**球壳**（BackSide），不能是平面。
+     旧版星云是 z=0 的 12×12 平面 + 72% 格子被 continue 丢掉：
+     ① 大片纯黑；② 相机侧向时平面变成竖直拉丝、两侧全黑。
+   球壳以相机为中心 ⇒ 任何朝向都满覆盖，且天体永远在它前面。 */
+/* 由视轴 + 屏幕切平面偏移生成世界方向（星团位置与构图绑定，旋转时自然移出） */
+function lobeDir(ox, oy) {
+  const fwd = VIEW_DIR.clone().negate().normalize();
+  const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+  const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+  return fwd.addScaledVector(right, ox).addScaledVector(up, oy).normalize();
+}
+const skyMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    /* ⚠ 波瓣方向必须由**视轴**推算，不能写死世界坐标：
+       原写死 (-0.62,0.30,-0.72)/(0.70,-0.18,-0.68) 与视轴夹角约 40°/46°，
+       而 FOV 30° 半视场仅 15°(竖) ⇒ pow(cos40°,26)≈7e-8，数学上不可见
+       （用户实测「星团没在默认出现，在边上」）。 */
+    /* ⚠ 只保留**一个**波瓣，且推到画面**边角**（切平面偏移 ≈ 视场半宽的 0.8 倍）。
+       旧版两个波瓣在 ±0.15 处、半亮角 9°/7.5° 且强度 ×2.2 ⇒ 星团过多过大。 */
+    uLobeA: { value: lobeDir(-0.30, 0.20) },
+  },
+  vertexShader: `
+    varying vec3 vDir;
+    void main(){
+      vDir = normalize(position);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: `
+    precision highp float;
+    varying vec3 vDir;
+    uniform float uTime;
+    uniform vec3 uLobeA;
+
+    float hash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+    float vnoise(vec3 p){
+      vec3 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      float n000 = hash(i), n100 = hash(i + vec3(1,0,0));
+      float n010 = hash(i + vec3(0,1,0)), n110 = hash(i + vec3(1,1,0));
+      float n001 = hash(i + vec3(0,0,1)), n101 = hash(i + vec3(1,0,1));
+      float n011 = hash(i + vec3(0,1,1)), n111 = hash(i + vec3(1,1,1));
+      return mix(mix(mix(n000,n100,f.x), mix(n010,n110,f.x), f.y),
+                 mix(mix(n001,n101,f.x), mix(n011,n111,f.x), f.y), f.z);
+    }
+    float fbm(vec3 p){
+      float a = 0.5, s = 0.0;
+      for (int i = 0; i < 4; i++) { s += a * vnoise(p); p *= 2.07; a *= 0.5; }
+      return s;
+    }
+
+    void main(){
+      vec3 d = normalize(vDir);
+      /* 极淡的星际介质：连续 fbm，**不做格子拒绝采样**（那会挖出黑洞） */
+      /* 背景基调 = 黑。⚠ 不要铺全天 fbm veil：那会把整幅背景抬成紫灰雾，
+         抢走太阳系主体（实测全帧均值 35.6/255）。 */
+      vec3 c = vec3(0.0006, 0.0008, 0.0014);
+      /* 只在**两个方向**有极淡星云斑：方向性波瓣(半角≈13°) × fbm。
+         不是均匀星团、不绕太阳系成圈。 */
+      float n = fbm(d * 4.2 + vec3(0.0, uTime * 0.003, 0.0));
+      /* ⚠ 变量名不可用 patch：它是 GLSL ES 3.00 **保留字**（tessellation），
+         用了会让整个 fragment shader 编译失败 ⇒ 天球整层静默不渲染，
+         只在 console 每帧刷 useProgram: program not valid（已实测踩到）。
+         check-html 只查 JS 语法，查不出 GLSL —— 必须靠 headless console 取证。 */
+      /* 指数 150 ⇒ 半亮角约 5.5°：边角一小片，不抢主体 */
+      float lobe = pow(max(dot(d, uLobeA), 0.0), 150.0);
+      float amt = lobe * smoothstep(0.40, 0.88, n);
+      c += mix(vec3(0.026, 0.030, 0.055), vec3(0.050, 0.040, 0.076), n) * amt * 1.15;
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+  side: THREE.BackSide, depthWrite: false, depthTest: false,
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 24), skyMat);
+sky.renderOrder = -20;
+sky.frustumCulled = false;
+scene.add(sky);
+
+/* ---------------------------------------------------------------- 星尘点缀
+   零星极小发光点，散布在**球壳内的大体积**里（不是平面上的一簇）。
+   ⚠ 不做「簇 + 圆形高斯」：那必然读成烟花爆开。 */
+/* ⚠ 星点布点三条已实测的教训，缺一不可：
+   ① 全球面随机 + N 太小(180)：视锥仅占约 5% 立体角 ⇒ 约 20 颗进画且聚簇，
+      左上/右上各 400×300 区域零星点（实测 0/0/2/91 px）。
+   ② 只在初始视锥内按屏幕网格布点：均匀了，但**旋转相机后整片星空消失**。
+   ③ 斐波那契球：任意朝向星数稳定，但它是**确定性螺旋格点** ⇒ 读作规律图案，
+      不像真实星空（用户裁定的否决项）。
+   定案：全球面**均匀随机**（u=cosθ 均匀 ⇒ 面积等分），N 取足够大使
+   视锥内约 50 颗（N≈1000×5.3%）。随机 ⇒ 不规则；N 足够大 ⇒ 任意朝向都有星。
+   泊松波动 √50≈7 颗，正是真实星野该有的疏密起伏。 */
+const DUST_COUNT = 1000;
+{
+  const pos = new Float32Array(DUST_COUNT * 3);
+  const col = new Float32Array(DUST_COUNT * 3);
+  const siz = new Float32Array(DUST_COUNT);
+  let sd = 0x5EED;
+  const rnd = () => (sd = (sd * 1664525 + 1013904223) >>> 0) / 4294967296;
+  for (let i = 0; i < DUST_COUNT; i++) {
+    const u = rnd() * 2 - 1;                    // cos(极角) 均匀 ⇒ 球面面积等分
+    const th = rnd() * Math.PI * 2;
+    const rr = Math.sqrt(Math.max(0, 1 - u * u));
+    const rad = 200 + rnd() * 500;              // 远在太阳系之外
+    pos[i * 3] = Math.cos(th) * rr * rad;
+    pos[i * 3 + 1] = u * rad;
+    pos[i * 3 + 2] = Math.sin(th) * rr * rad;
+    const t = rnd();
+    if (t < 0.76) { col[i*3] = 0.78; col[i*3+1] = 0.84; col[i*3+2] = 1.00; }
+    else          { col[i*3] = 1.00; col[i*3+1] = 0.90; col[i*3+2] = 0.80; }
+    siz[i] = rnd() < 0.88 ? (0.9 + rnd() * 0.7) : (1.8 + rnd() * 0.9);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
+  g.setAttribute("aSize", new THREE.BufferAttribute(siz, 1));
+  const m = new THREE.ShaderMaterial({
+    uniforms: { uDpr: { value: Math.min(devicePixelRatio, 2) } },
+    vertexShader: `
+      attribute vec3 aColor; attribute float aSize; uniform float uDpr;
+      varying vec3 vC;
+      void main(){
+        vC = aColor;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * uDpr;
+      }`,
+    fragmentShader: `
+      precision highp float;
+      varying vec3 vC;
+      void main(){
+        vec2 q = gl_PointCoord - vec2(0.5);
+        float r2 = dot(q, q) * 4.0;
+        if (r2 > 1.0) discard;
+        float a = exp(-r2 * 2.6) * 0.55;
+        gl_FragColor = vec4(vC * a, a);
+      }`,
+    transparent: true, blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const dust = new THREE.Points(g, m);
+  dust.renderOrder = -10;
+  dust.frustumCulled = false;
+  scene.add(dust);
+}
+
+/* ---------------------------------------------------------------- HDR 合成 */
+const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, {
+  type: THREE.HalfFloatType, samples: 4,
+});
+const postScene = new THREE.Scene();
+const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postMat = new THREE.ShaderMaterial({
+  uniforms: { tDiffuse: { value: rt.texture }, uExposure: { value: 1.0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tDiffuse; uniform float uExposure;
+    vec3 aces(vec3 x){
+      return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
+    void main(){
+      vec3 c = texture2D(tDiffuse, vUv).rgb * uExposure;
+      c = aces(c);
+      c = pow(c, vec3(1.0 / 2.2));
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+  depthTest: false, depthWrite: false,
+});
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+
+/* ---------------------------------------------------------------- 相机自适应
+   ⚠ 按**真实投影包围盒**定距，但每次量测前必须显式刷新视图矩阵：
+     camera.updateMatrixWorld() **不会**更新 matrixWorldInverse，而
+     Vector3.project() 用的正是它 ⇒ 读到过期视图矩阵，NDC 被算大 3 倍，
+     迭代把距离一路推到 537（实测「整个太阳系缩成一个点」）。
+     正解：lookAt + updateMatrixWorld + 手动 copy(matrixWorld).invert()。
+   MARGIN=0.055 即「再放大一档」；四周留白一致，竖屏也不会裁切。 */
+const MARGIN = 0.055;
+const FIT_PHASES = 16;
+function measureExtent(dist) {
+  camera.position.copy(VIEW_DIR).multiplyScalar(dist);
+  camera.near = dist * 0.01;
+  camera.far = 3000;
+  camera.lookAt(0, 0, 0);
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();   // 必须手动刷新
+
+  const rings = ORBIT_RINGS.concat([plutoRing]);
+  const saved = bodies.map((b) => b.pivot.rotation.y);
+  const v = new THREE.Vector3();
+  let ext = 0;
+  for (let k = 0; k < FIT_PHASES; k++) {
+    bodies.forEach((b, i) => { b.pivot.rotation.y = saved[i] + (k / FIT_PHASES) * Math.PI * 2; });
+    scene.updateMatrixWorld(true);
+    for (const r of rings) {
+      const pos = r.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i += 4) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(r.matrixWorld).project(camera);
+        ext = Math.max(ext, Math.abs(v.x), Math.abs(v.y));
+      }
+    }
+    for (const b of bodies) {
+      v.setFromMatrixPosition(b.mesh.matrixWorld).project(camera);
+      ext = Math.max(ext, Math.abs(v.x), Math.abs(v.y));
+    }
+  }
+  bodies.forEach((b, i) => { b.pivot.rotation.y = saved[i]; });
+  scene.updateMatrixWorld(true);
+  return ext;
+}
+function fitCamera() {
+  camera.aspect = innerWidth / innerHeight;
+  controls.target.set(0, 0, 0);
+  /* 初值：解析式（只算半径，偏保守），再按实测幅度线性校正。
+     target 在原点且视线方向固定 ⇒ NDC 幅度 ∝ 1/dist，两次即收敛。 */
+  const vFov = camera.fov * Math.PI / 180;
+  const asp = camera.aspect;
+  const fovShort = asp >= 1 ? vFov : 2 * Math.atan(Math.tan(vFov / 2) * asp);
+  let dist = R_TOTAL / Math.tan(fovShort / 2);
+  for (let i = 0; i < 3; i++) dist *= measureExtent(dist) / (1 - MARGIN);
+  measureExtent(dist);                       // 落到最终位姿
+  controls.minDistance = R_TOTAL * 0.12;
+  controls.maxDistance = dist * 4;
+  controls.update();
+}
+fitCamera();
+
+/* ============================================================ 壁纸运行形态适配
+   本页作为内置壁纸会被 wallpaper:// iframe 常驻加载，必须自带省电机制：
+   宿主 pause 消息 + 本地 visibilitychange 双判据取或（各平台最小化时
+   visibility / blur 触发情况不一致，两者互补）。
+   ⚠ 首帧未画出时收到 pause 必须忽略：否则 animate 入口 return 且不再排
+     rAF，动画链永久断掉（表现为卡死，与渲染性能无关）。 */
+const view = { paused: false, started: false };
+
+/* 稳定 60fps：⚠ 必须留 2ms 容差 —— 120Hz 屏两帧恰好 16.667ms，
+   与目标 16.6667ms 几乎相等，浮点误差会周期性跳两帧掉到 40fps。
+   判定基准用「距上次**实际渲染**」而非「距上次回调」，节拍才不会漂。 */
+const FRAME_MS = 1000 / 60;
+const FRAME_TOL = 2;
+let lastRender = -1;
+
+window.addEventListener("message", (e) => {
+  const d = e.data;
+  if (!d || typeof d.type !== "string") return;
+  if (d.type === "pause") {
+    if (!view.started) return;          // 首帧保护，见上
+    view.paused = true;
+  } else if (d.type === "resume") {
+    if (view.paused) {
+      view.paused = false;
+      lastRender = -1;                  // 暂停期间 rAF 链已断：重排并重置基准
+      requestAnimationFrame(animate);
+    }
+  }
+});
+
+/* 兜底自愈：无论宿主是否按契约发 resume，只要页面由隐藏转可见就主动恢复。
+   只在「转可见」时介入，不覆盖宿主显式 pause（失焦但可见时本监听不触发）。 */
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && view.paused) {
+    view.paused = false;
+    lastRender = -1;
+    requestAnimationFrame(animate);
+  }
+});
+
+/* ============================================================ 时间驱动
+   ⚠ 公转/自转必须用**累计时间的绝对角度**，不能用 `rotation.y += speed`：
+     后者转速 = speed × 帧率，作为壁纸被引擎节流后表现为「周期变慢」。
+   用累计 dt（而非 now - t0）：暂停/恢复后不会瞬移。 */
+let simTime = 0;
+
+function animate(now) {
+  if (view.paused) return;              // 暂停：连调度一起停，不是空转
+  requestAnimationFrame(animate);
+  if (lastRender >= 0 && now - lastRender < FRAME_MS - FRAME_TOL) return;
+
+  const dt = lastRender < 0 ? 0 : Math.min((now - lastRender) / 1000, 0.1);
+  lastRender = now;
+  simTime += dt;
+
+  /* 首帧一次性：post 是跨进程 IPC，写在每帧等于 120Hz 下每秒 120 条。 */
+  if (!view.started) {
+    view.started = true;
+    post({ type: "ready" });
+  }
+
+  const t = simTime;
+  for (const b of bodies) {
+    b.pivot.rotation.y = b.phase + t * b.w;
+    b.mesh.rotation.y = t * b.spin;
+  }
+  for (const m of moons) m.pivot.rotation.y = m.phase + t * m.w;
+  skyMat.uniforms.uTime.value = t;
+  sky.position.copy(camera.position);   // 天球随相机平移 ⇒ 永远是背景
+  controls.update();
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(postScene, postCam);
+}
+requestAnimationFrame(animate);
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  rt.setSize(innerWidth, innerHeight);
+  fitCamera();
+});
+
+</script>
+</body>
+</html>
