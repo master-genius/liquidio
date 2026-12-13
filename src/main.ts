@@ -975,6 +975,22 @@ async function bootstrap() {
   const resumeAttempts = new Map<string, { n: number; at: number }>();
 
   /**
+   * pane.id → 当前重开序列号（只增不改的互斥守卫）。
+   *
+   * 背景：重连刚成功的瞬间，`conn-state connected → reopenPane` 与旧 pane 的
+   * `onClose(resumable=true) → resumeChannel` 可能同时对同一 pane 发起重开，
+   * 两条退避重试链交错、重复 open。后端 pane_open 对同 id 先 Close 旧任务兜住了
+   * 泄漏，但前端仍会重复写屏/重试。
+   *
+   * 不变量：同一 pane 任意时刻至多一条重开序列在飞，**新触发取代旧触发**，
+   * 旧序列在下一个检查点静默退出。单触发场景下本守卫恒为「未过期」，行为与
+   * 改动前逐字节一致 —— 它只消除「双触发」这一缺陷，不改变任何正常路径。
+   * 全局递增计数器杜绝「条目淘汰后旧序列号复用」的 ABA。
+   */
+  let openEpochCounter = 0;
+  const openEpoch = new Map<string, number>();
+
+  /**
    * 连接仍活着、仅 channel 被关时的原地恢复：用同一 connId 重开 shell。
    * 与 reopenPane 的区别是**不重连**、只重建 channel，故不经过连接状态机。
    */
@@ -991,12 +1007,20 @@ async function bootstrap() {
       }
     }
     if (n > RESUME_MAX_ATTEMPTS) return; // 已在上一轮上限处提示过，不再重复写屏
+    // 互斥守卫：限流通过后才登记（被限流时不得取消一条健康的 reopen）。
+    // connId 快照：重试期间用户切换连接 / unpark 回本地（connId 变）→ 旧序列
+    // 退出，由新属主负责 open，避免把刚切好的连接再顶掉。
+    const epoch = ++openEpochCounter;
+    openEpoch.set(pane.id, epoch);
+    const connAtStart = pane.connId;
+    const stale = () =>
+      pane.disposed || openEpoch.get(pane.id) !== epoch || pane.connId !== connAtStart;
     pane.term.write("\r\n\x1b[33m[连接仍在，正在重开会话…]\x1b[0m\r\n");
     const delays = [0, 500, 1000];
     for (let i = 0; i < delays.length; i++) {
-      if (pane.disposed) return;
+      if (stale()) return;
       if (delays[i] > 0) await new Promise((r) => setTimeout(r, delays[i]));
-      if (pane.disposed) return;
+      if (stale()) return;
       try {
         if (pane.parked) {
           if (pane.activeBackendId) {
@@ -1017,6 +1041,7 @@ async function bootstrap() {
         } else {
           await pane.open();
         }
+        if (openEpoch.get(pane.id) === epoch) openEpoch.delete(pane.id);
         return;
       } catch (e) {
         if (i === delays.length - 1) {
@@ -1032,11 +1057,17 @@ async function bootstrap() {
 
   /** 重连成功后重开 pane：park 模式重开 SSH 子任务（保留本地 PTY），非 park 走 pane.open() + 退避重试 */
   const reopenPane = async (pane: Pane) => {
+    // 互斥守卫：入口即登记，与 resumeChannel 互相取代（同一 pane 只留最新一条序列）。
+    const epoch = ++openEpochCounter;
+    openEpoch.set(pane.id, epoch);
+    const connAtStart = pane.connId;
+    const stale = () =>
+      pane.disposed || openEpoch.get(pane.id) !== epoch || pane.connId !== connAtStart;
     const delays = [0, 500, 1000, 2000];
     for (let i = 0; i < delays.length; i++) {
-      if (pane.disposed) return;
+      if (stale()) return;
       if (delays[i] > 0) await new Promise(r => setTimeout(r, delays[i]));
-      if (pane.disposed) return;
+      if (stale()) return;
       try {
         if (pane.parked) {
           // parked 但没有子 pane = 状态已不一致（本地 PTY 仍阻塞在 liossh 脚本的 read 上）。
@@ -1057,6 +1088,7 @@ async function bootstrap() {
         } else {
           await pane.open();
         }
+        if (openEpoch.get(pane.id) === epoch) openEpoch.delete(pane.id);
         return;
       } catch (e) {
         if (i === delays.length - 1) {
