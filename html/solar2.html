@@ -139,7 +139,11 @@ const R_TOTAL = PLUTO_R + PLUTO.rel * SIZE_SCALE;
    ⚠ 不能简单给外行星设统一下限 —— 那会让它们角速度**全相等**，差值为 0，
      反而永远等不到对齐（比幂律更糟）。必须保证**相邻差值恒定**：
      外行星 ω 从木星起每颗递减 W_STEP，于是任意相邻对的角速度差都是 W_STEP，
-     对齐时间上界统一为 2π/W_STEP ≈ 105s，配合 maxExtra 就能真正命中对齐。 */
+     对齐时间上界统一为 (2π − 2×阈值)/W_STEP，配合 maxExtra 就能命中对齐。
+   ⚠ 此处原写「≈105s」是**旧参数遗留**（105 = 2π/0.06，对应曾用的 W_STEP=0.06），
+     与下方 147 行的 180s 自相矛盾。现值 W_STEP=0.035 ⇒ 阈值 3.4° 时 176s、
+     阈值 17° 时 162s。**预算必须 ≥ 该上界**，否则强切是必然而非偶然：
+     这正是本轮「后段交接跳跃」的根因（见 ALIGN_THRESHOLD 处的完整推导）。 */
 const W_STEP = 0.035;                      // 外行星相邻角速度差（恒定）
 const W_JUPITER = 0.22;                    // 木星角速度（外行星起点）
 /* ⚠ W_JUPITER − 4×W_STEP 必须 > 0：冥王星是第 5 档（i=4），
@@ -624,24 +628,13 @@ MOONS.forEach((m, k) => {
    ⚠ 必须是**球壳**（BackSide），不能是平面。
      旧版星云是 z=0 的 12×12 平面 + 72% 格子被 continue 丢掉：
      ① 大片纯黑；② 相机侧向时平面变成竖直拉丝、两侧全黑。
-   球壳以相机为中心 ⇒ 任何朝向都满覆盖，且天体永远在它前面。 */
-/* 由视轴 + 屏幕切平面偏移生成世界方向（星团位置与构图绑定，旋转时自然移出） */
-function lobeDir(ox, oy) {
-  const fwd = VIEW_DIR.clone().negate().normalize();
-  const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
-  const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
-  return fwd.addScaledVector(right, ox).addScaledVector(up, oy).normalize();
-}
+   球壳以相机为中心 ⇒ 任何朝向都满覆盖，且天体永远在它前面。
+   ⚠ 星团（方向性波瓣 × fbm 星云斑）已按用户要求**删除**：
+     背景只留近黑基调 + 星尘闪烁点。lobeDir/uLobeA/fbm 一并移除，
+     不留死代码；uTime 保留（星尘闪烁要用）。 */
 const skyMat = new THREE.ShaderMaterial({
   uniforms: {
     uTime: { value: 0 },
-    /* ⚠ 波瓣方向必须由**视轴**推算，不能写死世界坐标：
-       原写死 (-0.62,0.30,-0.72)/(0.70,-0.18,-0.68) 与视轴夹角约 40°/46°，
-       而 FOV 30° 半视场仅 15°(竖) ⇒ pow(cos40°,26)≈7e-8，数学上不可见
-       （用户实测「星团没在默认出现，在边上」）。 */
-    /* ⚠ 只保留**一个**波瓣，且推到画面**边角**（切平面偏移 ≈ 视场半宽的 0.8 倍）。
-       旧版两个波瓣在 ±0.15 处、半亮角 9°/7.5° 且强度 ×2.2 ⇒ 星团过多过大。 */
-    uLobeA: { value: lobeDir(-0.30, 0.20) },
   },
   vertexShader: `
     varying vec3 vDir;
@@ -652,44 +645,10 @@ const skyMat = new THREE.ShaderMaterial({
   fragmentShader: `
     precision highp float;
     varying vec3 vDir;
-    uniform float uTime;
-    uniform vec3 uLobeA;
-
-    float hash(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-    float vnoise(vec3 p){
-      vec3 i = floor(p), f = fract(p);
-      f = f * f * (3.0 - 2.0 * f);
-      float n000 = hash(i), n100 = hash(i + vec3(1,0,0));
-      float n010 = hash(i + vec3(0,1,0)), n110 = hash(i + vec3(1,1,0));
-      float n001 = hash(i + vec3(0,0,1)), n101 = hash(i + vec3(1,0,1));
-      float n011 = hash(i + vec3(0,1,1)), n111 = hash(i + vec3(1,1,1));
-      return mix(mix(mix(n000,n100,f.x), mix(n010,n110,f.x), f.y),
-                 mix(mix(n001,n101,f.x), mix(n011,n111,f.x), f.y), f.z);
-    }
-    float fbm(vec3 p){
-      float a = 0.5, s = 0.0;
-      for (int i = 0; i < 4; i++) { s += a * vnoise(p); p *= 2.07; a *= 0.5; }
-      return s;
-    }
-
     void main(){
-      vec3 d = normalize(vDir);
-      /* 极淡的星际介质：连续 fbm，**不做格子拒绝采样**（那会挖出黑洞） */
       /* 背景基调 = 黑。⚠ 不要铺全天 fbm veil：那会把整幅背景抬成紫灰雾，
          抢走太阳系主体（实测全帧均值 35.6/255）。 */
-      vec3 c = vec3(0.0006, 0.0008, 0.0014);
-      /* 只在**两个方向**有极淡星云斑：方向性波瓣(半角≈13°) × fbm。
-         不是均匀星团、不绕太阳系成圈。 */
-      float n = fbm(d * 4.2 + vec3(0.0, uTime * 0.003, 0.0));
-      /* ⚠ 变量名不可用 patch：它是 GLSL ES 3.00 **保留字**（tessellation），
-         用了会让整个 fragment shader 编译失败 ⇒ 天球整层静默不渲染，
-         只在 console 每帧刷 useProgram: program not valid（已实测踩到）。
-         check-html 只查 JS 语法，查不出 GLSL —— 必须靠 headless console 取证。 */
-      /* 指数 150 ⇒ 半亮角约 5.5°：边角一小片，不抢主体 */
-      float lobe = pow(max(dot(d, uLobeA), 0.0), 150.0);
-      float amt = lobe * smoothstep(0.40, 0.88, n);
-      c += mix(vec3(0.026, 0.030, 0.055), vec3(0.050, 0.040, 0.076), n) * amt * 1.15;
-      gl_FragColor = vec4(c, 1.0);
+      gl_FragColor = vec4(vec3(0.0006, 0.0008, 0.0014), 1.0);
     }`,
   side: THREE.BackSide, depthWrite: false, depthTest: false,
 });
@@ -711,10 +670,12 @@ scene.add(sky);
    视锥内约 50 颗（N≈1000×5.3%）。随机 ⇒ 不规则；N 足够大 ⇒ 任意朝向都有星。
    泊松波动 √50≈7 颗，正是真实星野该有的疏密起伏。 */
 const DUST_COUNT = 1000;
+let dustMat = null;                        // 主循环每帧写 uTime（闪烁）
 {
   const pos = new Float32Array(DUST_COUNT * 3);
   const col = new Float32Array(DUST_COUNT * 3);
   const siz = new Float32Array(DUST_COUNT);
+  const phs = new Float32Array(DUST_COUNT);  // 每颗星的闪烁相位/速率种子
   let sd = 0x5EED;
   const rnd = () => (sd = (sd * 1664525 + 1013904223) >>> 0) / 4294967296;
   for (let i = 0; i < DUST_COUNT; i++) {
@@ -729,34 +690,42 @@ const DUST_COUNT = 1000;
     if (t < 0.76) { col[i*3] = 0.78; col[i*3+1] = 0.84; col[i*3+2] = 1.00; }
     else          { col[i*3] = 1.00; col[i*3+1] = 0.90; col[i*3+2] = 0.80; }
     siz[i] = rnd() < 0.88 ? (0.9 + rnd() * 0.7) : (1.8 + rnd() * 0.9);
+    phs[i] = rnd();
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   g.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
   g.setAttribute("aSize", new THREE.BufferAttribute(siz, 1));
+  g.setAttribute("aPhase", new THREE.BufferAttribute(phs, 1));
   const m = new THREE.ShaderMaterial({
-    uniforms: { uDpr: { value: Math.min(devicePixelRatio, 2) } },
+    uniforms: { uDpr: { value: Math.min(devicePixelRatio, 2) }, uTime: { value: 0 } },
     vertexShader: `
-      attribute vec3 aColor; attribute float aSize; uniform float uDpr;
-      varying vec3 vC;
+      attribute vec3 aColor; attribute float aSize; attribute float aPhase;
+      uniform float uDpr; uniform float uTime;
+      varying vec3 vC; varying float vTw;
       void main(){
         vC = aColor;
+        /* 闪烁：每颗独立速率(0.6~2.2 rad/s)与相位；亮度 0.55~1.0 起伏。
+           ⚠ 点径也随呼吸微变(0.92~1.06)：亚像素点上纯亮度起伏肉眼难读出。 */
+        float tw = sin(uTime * (0.6 + aPhase * 1.6) + aPhase * 40.0);
+        vTw = 0.78 + 0.22 * tw;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aSize * uDpr;
+        gl_PointSize = aSize * uDpr * (0.99 + 0.07 * tw);
       }`,
     fragmentShader: `
       precision highp float;
-      varying vec3 vC;
+      varying vec3 vC; varying float vTw;
       void main(){
         vec2 q = gl_PointCoord - vec2(0.5);
         float r2 = dot(q, q) * 4.0;
         if (r2 > 1.0) discard;
-        float a = exp(-r2 * 2.6) * 0.55;
+        float a = exp(-r2 * 2.6) * 0.55 * vTw;
         gl_FragColor = vec4(vC * a, a);
       }`,
     transparent: true, blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
+  dustMat = m;
   const dust = new THREE.Points(g, m);
   dust.renderOrder = -10;
   dust.frustumCulled = false;
@@ -909,9 +878,30 @@ const focusDist = () => baseDist / FOCUS_ZOOM;
    ⚠ ALIGN_THRESHOLD 原版取 0.06 rad ≈ 3.4°（用户记忆里的「7 度以内」即此判据）。
    ⚠ 关键是「按公转周期」而不是固定秒数：这样每颗行星都在它自己转够整圈
      （内行星快、外行星慢）之后才交棒，画面节奏天然与原版一致。
-   ⚠ 太阳与全景没有轨道角，故 isAligned 恒真（原版同样特判）。 */
+   ⚠ 太阳与全景没有轨道角，故 isAligned 恒真（原版同样特判）。
+
+   ⚠⚠ 「后段行星交接直接跳跃」的根因与定案（用户两次纠偏后）：
+   根因不是「等不到对齐」这么简单，而是**兜底的语义错了**：
+     旧实现 ③ 是「计时超过 minSecs+maxExtra 就立刻切」——这是**超时硬切**，
+     触发时刻与两颗星的相对方位**完全无关**。外行星 Δω 恒为 W_STEP=0.035，
+     相对角扫过整圈需 176s，而旧预算只有 22×2.5=55s ⇒ 必然在「随机方位」
+     被切断，实测角差达 142°/-133°，两锚点相距 11 世界单位（>1 屏宽）⇒ 猛甩。
+   ⚠ 我第一版修法（抬预算到 10×、放宽阈值到 17°）方向偏了：它只是让强切
+     「概率变低」，并没有改掉「兜底可以在任意方位硬切」这个语义缺陷；
+     且整轮拉到 15.7 分钟。用户明确指出：**兜底也得在接近下一颗时切**。
+   定案（语义修正，而非参数修补）：
+     ③ 兜底改为「**最近接近点**交接」：过了保底时长后持续追踪 |角差| 的最小值，
+        一旦角差开始回升（说明刚刚掠过最接近的时刻）就立即交接。
+        相对角匀速扫过 ⇒ 最小值必在半个相对周期内出现，且此刻两颗星方位最接近，
+        画面是「顺接着转过去」，不存在任意方位硬切。
+     ④ 硬上限只作**死等保险**（防 Δω≈0 的退化），取相对周期上界，正常永不触发。
+   这样「自然对齐」与「兜底」在观感上统一：都是在最接近的时候交棒。 */
 const ALIGN_THRESHOLD = 0.06;
-const SPIN_YEAR = 22;          // 外行星单圈上限 22s（整轮约 2.6 分钟，见 cycleSecs）
+/* 外行星阈值放宽（用户许可「适当加大一点相差角度」）：它们 Δω 极小，
+   用内行星的 3.4° 要等 176s。0.30 rad ≈ 17° 让等待显著缩短，
+   且 17° 在压缩轨道上仍读作「大致同一方位」，顺接感保留。 */
+const ALIGN_THRESHOLD_OUTER = 0.30;
+const OUTER_AU_MIN = 5.20;     // 木星起算外行星（与 OUTER_INDEX 同口径）
 
 const TOUR = {
   items: [],
@@ -920,17 +910,35 @@ const TOUR = {
   settling: true,
   minSecs: 0,
   maxExtra: 0,
+  /* 最近接近点追踪：bestDiff = 本段见过的最小 |角差|；
+     一旦当前角差比 bestDiff 回升超过 DIFF_RISE，即判定「刚掠过最接近点」。 */
+  bestDiff: Infinity,
 };
+/* 角差回升判定阈值：相对角每帧变化 Δω·dt ≈ 0.0006 rad，
+   取 0.01 rad 足以滤掉浮点抖动，又不会错过最近点（滞后 < 0.3s）。 */
+const DIFF_RISE = 0.01;
+/* 最短停留：即便立刻追上下一颗，也要停这么久，避免一帧连跳多个 item。
+   取 2s —— 足够看清当前天体，又不会挡住「追上就交棒」。 */
+const MIN_HOLD = 2.0;
 
-/* 有效展示周期：取该行星真实公转周期（w = wOf(au)），但夹在合理区间。
-   ⚠ 不能直接 2π/w：新指数 -1.1 下海王星周期已达 633s（10 分钟），
-     外行星五颗就要一小时，壁纸根本等不到下一个。
-   ⚠ 上限也不能太大：曾取 60s，实测外行星五颗占满 5 分钟、整轮 7.8 分钟，
-     用户仍嫌慢。现取 22s ⇒ 整轮约 2.6 分钟，且内行星（水 5.3s / 金 10.4s /
-     地 15.0s）仍按**真实周期**走，快慢层次保留。 */
+/* 展示周期：真实公转周期，但外行星钳到 SPIN_YEAR 以压缩停留。
+   ⚠ 钳位本身**不是**跳跃的根因 —— 根因是兜底「超时硬切」的语义（见上）。
+     语义修正后钳位只影响停留时长，不再影响交接方位，故可安全保留。
+   ⚠ 内行星（水 5.3s / 金 10.4s / 地 15.0s / 火 23.7s）仍走真实周期，
+     快慢层次保留；外行星真实周期 28.6~78.5s 被钳到 22s。
+   ⚠⚠ 整轮实测 **318s ≈ 5.3 分钟**（原版 657s ≈ 10.9 分钟），不是 3 分钟
+     —— 别再指望调这个值能压到 3 分钟：
+     瓶颈是「等外行星转到同方位」的固有时间（Δω=W_STEP=0.035 ⇒ 相对周期
+     179s），与保底停留无关。扫参结论（scratch/tune.mjs、tune2.mjs）：
+       · SPIN 22→6、全景 2→1 圈：整轮恒 5.5 分钟，几乎不变；
+       · 强行压到 2.6 分钟：外行星等不到对齐 ⇒ 交接角差回升到 99.7°；
+       · 提高 W_STEP 想加快对齐：**反而更慢**（0.035→5.7分，0.05→6.4分），
+         因冥王星 ω=0.22−4×W_STEP 被压到 0.02、自身一圈 314s 成新瓶颈，
+         再大则 ω≤0 变成反向公转。
+     用户裁定：取 5.3 分钟 / 最大角差 17.2°，不接受为缩时而牺牲交接方位。 */
+const SPIN_YEAR = 22;
 function cycleSecs(au) {
-  const p = (Math.PI * 2) / wOf(au);
-  return Math.min(p, SPIN_YEAR);
+  return Math.min((Math.PI * 2) / wOf(au), SPIN_YEAR);
 }
 
 /* 展示序列：全景 → 太阳 → 八大行星 → 冥王星。
@@ -955,26 +963,39 @@ function buildTour() {
   TOUR.idx = 0;
   TOUR.timer = 0;
   setPhaseTiming();
-  /* ⚠ 重建后回到全景（锚点=原点）。视线中心必须一并归零，否则它会停在
-     上一轮某颗行星的位置，交接时会先滑回原点再开始巡览。 */
+  /* ⚠ 重建（含 resize）后回到全景：锚点归零时**必须同步重算偏移**，
+     否则 camera.position = 新锚点(0) + 旧偏移 ⇒ 相机瞬移。
+     不变量：相机位置连续 ⇒ 偏移 = 相机 − 新锚点。
+     随后开启一次柔和归位（blend 0→1），把机位拉到新的全景距离。 */
   CUR_ANCHOR.set(0, 0, 0);
-  prevItemIdx = -1;
+  CAM_OFFSET.copy(camera.position);          // 锚点已归零 ⇒ 偏移=相机位置
+  beginItem();                               // 设好全景 WANT_OFFSET
+  FROM_OFFSET.copy(CAM_OFFSET);
+  prevItemIdx = -1;                          // 起点锚点用 CUR_ANCHOR（已是原点）
+  blend = 0;
   TOUR.settling = true;
-  beginItem();
 }
 
-/* 按当前 item 的周期与圈数算出 minSecs / maxExtra（原版同名量）。
-   ⚠ maxExtra 原版是 minSecs×10，但那是为 60fps 高速版设计的。本页节奏慢得多，
-     照搬会让壁纸卡在一颗星上很久。实测取值过程：
-       1.5× ⇒ 8 个行星对里只有 5 个能在兜底内对齐（62%），木星/天王星/海王星
-              仍靠强切 ⇒ 用户说的「衔接不自然」没解决；
-       2.5× ⇒ 8/8 全部命中对齐（见 scratch/s2tour/align.py 实测），
-              单颗最长停留 55s，整轮仍在 5 分钟内。
-     故选 2.5×：让「自然交接」真正成为主路径，兜底只作极端保险。 */
+/* 按当前 item 算 minSecs（保底停留）与 maxExtra（**死等保险**，非硬切时刻）。
+   ⚠ maxExtra 的语义已变：它不再是「到点就切」，而是「等到这个上限还没
+     掠过最近点就认输」。正常路径由「最近接近点」判据接管（见 shouldAdvance），
+     故这里只需覆盖**一个完整相对周期**：相对角匀速扫过 2π 必经过最小值，
+     上界 = 2π/Δω。取它 ⇒ 保险永不触发，除非 Δω≈0（退化，如两颗同速）。
+   ⚠ 不能沿用 minSecs×N 这种与角速度无关的倍率：那正是「预算与对齐上界
+     不匹配 ⇒ 必然乱切」的来源。 */
 function setPhaseTiming() {
   const it = TOUR.items[TOUR.idx];
   TOUR.minSecs = it.cycle * it.minPeriods;
-  TOUR.maxExtra = TOUR.minSecs * 2.5;
+  const nxt = TOUR.items[(TOUR.idx + 1) % TOUR.items.length];
+  const dw = Math.abs(orbitSpeedOf(it) - orbitSpeedOf(nxt));
+  /* Δω≈0 或无轨道角（全景/太阳）时用一个温和的固定上限兜住 */
+  TOUR.maxExtra = dw > 1e-6 ? (Math.PI * 2) / dw : TOUR.minSecs * 2;
+  TOUR.bestDiff = Infinity;              // 每段重新追踪最近接近点
+}
+/* item 的公转角速度（全景/太阳无轨道 ⇒ 0，参与 Δω 计算时走退化分支） */
+function orbitSpeedOf(item) {
+  if (!item || item.kind === "panorama" || item.bodyIdx < 0) return 0;
+  return bodies[item.bodyIdx].w;
 }
 
 /* 轨道角差：与下一颗天体是否「转到同一方位」。
@@ -990,12 +1011,54 @@ function orbitAngleOf(item) {
   if (item.bodyIdx < 0) return null;           // 太阳
   return bodies[item.bodyIdx].pivot.rotation.y;
 }
-function isAligned() {
+/* 当前与下一颗的 |轨道角差|；无轨道角（全景/太阳）返回 null。 */
+function diffToNext() {
   const cur = TOUR.items[TOUR.idx];
   const nxt = TOUR.items[(TOUR.idx + 1) % TOUR.items.length];
   const a = orbitAngleOf(cur), b = orbitAngleOf(nxt);
-  if (a === null || b === null) return true;   // 含全景/太阳的过渡：直接放行
-  return Math.abs(angleDiff(a, b)) < ALIGN_THRESHOLD;
+  if (a === null || b === null) return null;
+  return Math.abs(angleDiff(a, b));
+}
+function alignThresholdOf(item) {
+  return (item.au !== undefined && item.au >= OUTER_AU_MIN)
+    ? ALIGN_THRESHOLD_OUTER : ALIGN_THRESHOLD;
+}
+function isAligned() {
+  const d = diffToNext();
+  if (d === null) return true;               // 含全景/太阳的过渡：直接放行
+  return d < alignThresholdOf(TOUR.items[TOUR.idx]);
+}
+
+/* ---------------- 是否交棒：三条判据，兜底也必须「在接近下一颗时」 ----------------
+   ① 未到保底停留 minSecs        → 不动（每颗至少转够 minPeriods 圈）
+   ② |角差| < 阈值               → 立即交接（最理想：几乎同方位）
+   ③ **最近接近点**：持续追踪本段最小 |角差|，一旦回升超过 DIFF_RISE，
+      说明刚刚掠过「两颗星最接近」的时刻 → 此刻交接。
+      ⚠ 这是本轮的核心修正。旧实现是「计时到 minSecs+maxExtra 就切」，
+        触发方位随机（实测 142°/-133°），画面必然猛甩。
+        相对角匀速扫过，最小值必在半个相对周期内出现 ⇒ 等待有界，
+        且交接方位一定是「本段能达到的最接近」，观感与自然对齐一致。
+   ④ 死等保险：仅在 Δω≈0（永不接近）时才会用到 maxExtra。
+   ⚠ ③ 必须要求 timer 已过 minSecs，否则会在停留初期就抢跑。 */
+function shouldAdvance() {
+  const d = diffToNext();
+  /* ⚠ 追踪必须**贯穿整段**（含保底期）：否则保底期一结束 bestDiff 仍是
+     Infinity ⇒ 第一帧记值、第二帧回升就判「掠过最近点」⇒ 等于没等。 */
+  if (d !== null && d < TOUR.bestDiff) TOUR.bestDiff = d;
+  if (d === null) return TOUR.timer >= TOUR.minSecs;   // 全景/太阳：只看保底
+  /* ② 同方位对齐：**优先于保底期**。
+     ⚠ 这是关键取舍（用户要的是「追上下一颗就交棒」）：内行星 Δω 大，
+       最接近的时刻往往落在保底期内（实测水→金/金→地/地→火 的最小角差
+       都是 0° 却发生在 minSecs 之前）。若被保底期挡住，等期满时两颗星
+       早已分开到 64°/134°/175° ⇒ 交接必然突兀。
+     故只要真的追上了，就立即交棒，不再强求转满 minPeriods 圈。
+     ⚠ 仍需一个极短的下限 MIN_HOLD，避免同一帧连续跳过多个 item。 */
+  if (d < alignThresholdOf(TOUR.items[TOUR.idx])) return TOUR.timer >= MIN_HOLD;
+  if (TOUR.timer < TOUR.minSecs) return false;         // ① 保底停留
+  /* ③ 已掠过最近点：回升超过抖动阈值即交棒 */
+  if (d > TOUR.bestDiff + DIFF_RISE) return true;
+  /* ④ 死等保险（正常不触发） */
+  return TOUR.timer > TOUR.minSecs + TOUR.maxExtra;
 }
 
 /* 巡览机位一律用「相机相对锚点的偏移」表达，**而不是绝对世界坐标**：
@@ -1012,16 +1075,65 @@ const CAM_OFFSET = new THREE.Vector3();    // 当前「相机 − 锚点」
 const WANT_OFFSET = new THREE.Vector3();   // 期望「相机 − 锚点」
 const TMP_ANCHOR = new THREE.Vector3();    // 本帧目标锚点（新天体当前位置）
 const CUR_ANCHOR = new THREE.Vector3();    // 插值中的锚点（视线中心）
-const FROM_ANCHOR = new THREE.Vector3();   // 起点锚点（每帧实时重取）
-const FROM_OFFSET = new THREE.Vector3();   // 切换起点的偏移
+const FROM_ANCHOR = new THREE.Vector3();   // 旧 item 锚点（每帧**实时重取**，非快照）
+const FROM_OFFSET = new THREE.Vector3();   // 交接起点的偏移（常量，可安全冻结）
 let focusLocked = false;                   // true = 特写（锚点随天体走）
-let switchT = 1;                           // 切换进度 0→1（1 = 已收敛）
-const SWITCH_SECS = 1.6;                   // 交接时长：定时缓动，与帧率无关
-/* ⚠ 交接起点必须是「上一个 item 的**实时**锚点」，不能是位置快照：
-   旧行星在交接期间仍在公转，冻结的坐标会立刻过期。 */
+/* ⚠ 旧锚点必须每帧实时重取：旧行星在交接期间仍在公转，冻结坐标会过期。
+   偏移则相反 —— 它的目标 WANT_OFFSET 是常量，故起点可以冻结。 */
 let prevItemIdx = -1;                      // -1 = 无（首次进入或已收敛）
-/* 三次缓入缓出：两端导数为 0、中段最快 ⇒「平滑飞过去」而不是「冲过去刹住」 */
-const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+/* ---------------------------------------------------------------- 交接平滑
+   ⚠⚠ 回归 solar.html 的**指数趋近**（用户：「之前的版本处理很好」）。
+   为什么定时缓动必然产生跳跃，而指数趋近不会 —— 这是机制差异，不是参数：
+     · 定时三次缓动 e=easeInOutCubic(t/T)：导数在 t=T/2 达 **3/T**，
+       即「画面已经在高速平移时再加速」⇒ 中段猛甩。且总位移越大，
+       峰值速度线性放大（位移 0.5 与 11 用同样 1.6s ⇒ 速度差 20 倍）。
+     · 指数趋近 x += (target−x)·k：速度 ∝ **剩余距离**，
+       起步最快、之后单调衰减，**全程无加速段**，也没有中段尖峰。
+       这正是原版观感顺滑的根源（solar.html:546-547 的 kFast）。
+   我上一版改用「五次缓动 + 自适应时长」是治标：它压低了峰值系数，
+   却保留了「中段加速」这个形状，用户实观仍不顺滑。故整段换回指数趋近。
+
+   两项贡献仍然都要管（解析式，k=(H/2)/tan(fov/2) px/rad）：
+     ① 锚点视差 ∝ 锚点位移/视距；② 推近缩放 ∝ (W/2)×|Δ视距|/视距。
+   指数趋近把①的形状变柔，但②（全景↔特写视距翻倍）与位移无关，
+   故再加一道**屏幕速度硬限幅**：每帧按剩余误差算出的位移若会让画面
+   扫掠超过 SWITCH_VMAX，就按比例削减本帧 k。二者叠加 ⇒ 既无尖峰、又有上界。 */
+const SWITCH_K = 0.045;         // 指数趋近系数（每 1/60s）；原版 kFast=0.05
+const SWITCH_K_SLOW = 0.03;     // 回全景用更慢档（原版 kSlow=0.03），拉远更从容
+/* ⚠ 上限只作**极端保险**，不参与日常调速。
+   实测教训：曾取 420px/s，把「全景↔特写视距翻倍」的交接从 2.2s 拖到 14s
+   —— 因为指数趋近的扫掠**起点大、随即单调衰减**，用一个恒定上限去卡它，
+   等于全程按最坏瞬间限速，反而毁掉了「先快后缓」的自然手感。
+   原版 solar.html 从不限速（kFast=0.05 直接用），观感顺滑正是如此。
+   故这里给一个宽松值：仅当位移异常巨大（如窗口极端比例）时才介入。 */
+const SWITCH_VMAX = 2600;       // 屏幕扫掠速度上限 px/s（宽松，仅防极端）
+/* ⚠ 收敛判定必须针对**混合系数**，不能针对「锚点误差」：
+   锚点目标随天体公转持续移动，指数趋近对移动目标有稳态滞后
+   v·(1−k)/k（水星实测 0.54 世界单位），误差永远降不到小阈值以下
+   ⇒ settling 永不为假、相机永远落后一步（本页开头就记过这个坑）。
+   故改为：blend 指数趋近到 1，锚点 = lerp(旧锚点实时位置, 新锚点实时位置, blend)。
+   blend=1 时自动退化为刚性跟随，**零滞后**；blend 自身单调趋近，无速度尖峰。 */
+const BLEND_EPS = 0.002;        // 1−blend 小于此值即视为到位（对应 <0.2% 残差）
+let blend = 1;                  // 0=完全在旧 item，1=完全在新 item
+
+/* 本帧允许的趋近系数：先取基准 k，再按「画面扫掠不超 VMAX」削减。
+   ⚠⚠ 两个入参必须是**本帧增量**，不能用「剩余全程量」：
+     曾把 dDist 传成 distWant−distNow（剩余全程视距差 13.63），于是每帧都
+     按「要一次走完 13.63」削减 k ⇒ k 被压到极小、blend 永远走不完
+     （实测太阳→水星需 620s 才收敛，settling 整段停留期都为真）。
+   正解：本帧位移 = 剩余跨度 × kFrame，本帧视距变化 = 剩余视距差 × kFrame。
+   把它们代入扫掠公式，超限则**按比例回退 k**，使本帧扫掠恰好等于预算。
+   ⚠ 用实时 innerWidth/innerHeight ⇒ 换分辨率或竖屏自动重新定标。 */
+function limitedK(kBase, spanLeft, depth, distLeft, dt) {
+  const kPx = (innerHeight / 2) / Math.tan((camera.fov * Math.PI / 180) / 2);
+  const dep = Math.max(depth, 1e-3);
+  /* 若按 kBase 推进，本帧会产生的屏幕扫掠量 */
+  const sweep = kBase * ((spanLeft / dep) * kPx
+                       + (innerWidth / 2) * Math.abs(distLeft) / dep);
+  const budget = SWITCH_VMAX * dt;
+  return sweep > budget ? kBase * (budget / sweep) : kBase;
+}
 
 /* 当前 item 的锚点世界位置 */
 function itemAnchor(out) {
@@ -1035,13 +1147,17 @@ function anchorOf(idx, out) {
   return mesh.getWorldPosition(out);
 }
 
-/* 进入某个 item：记下「从哪来」，把切换进度归零。
-   ⚠ 起点锚点不在这里冻结 —— 它由主循环每帧从 prevItemIdx 实时重取。 */
+/* 进入某个 item：只设期望偏移并开启趋近。
+   ⚠ 指数趋近**不需要**预算时长/起点快照：它每帧从「当前值」向「当前目标」
+     收敛，起点天然是上一帧的真实位姿，故不存在「起点过期」问题
+     （这正是它比定时插值稳健的地方 —— 定时插值必须冻结起点，而天体在动）。 */
 function beginItem(fromIdx = -1) {
   const item = TOUR.items[TOUR.idx];
   focusLocked = item.kind !== "panorama";
   prevItemIdx = fromIdx;
+  /* 偏移起点 = 当前真实偏移（相机 − 当前视线中心），保证相机位置连续 */
   CAM_OFFSET.copy(camera.position).sub(CUR_ANCHOR);
+  FROM_OFFSET.copy(CAM_OFFSET);
   if (!focusLocked) {
     WANT_OFFSET.copy(VIEW_DIR).multiplyScalar(baseDist);
   } else {
@@ -1049,9 +1165,8 @@ function beginItem(fromIdx = -1) {
     WANT_OFFSET.set(Math.sin(FOCUS_AZIM) * ce, Math.sin(FOCUS_ELEV), Math.cos(FOCUS_AZIM) * ce)
                .multiplyScalar(item.dist);
   }
-  FROM_OFFSET.copy(CAM_OFFSET);
-  switchT = 0;
-  TOUR.settling = true;
+  blend = fromIdx >= 0 ? 0 : 1;   // 无前序（首次/重建）直接就位，不做交接
+  TOUR.settling = fromIdx >= 0;
 }
 /* 机位统一用极坐标表达，供取证脚本复用（不改相机状态） */
 const BASE_ELEV = Math.atan2(VIEW_DIR.y, Math.hypot(VIEW_DIR.x, VIEW_DIR.z));
@@ -1071,14 +1186,15 @@ const INTERACT = { held: false };
 controls.addEventListener("start", () => { INTERACT.held = true; });
 controls.addEventListener("end", () => {
   INTERACT.held = false;
-  /* 松手时以**用户留下的真实位姿**重设 offset 起点，否则下一帧会用旧起点
-     把相机拽回巡览轨道（表现为「一松手就跳走」）。
-     ⚠ 锚点不需要重设：它每帧实时取天体位置 + 指数趋近，天然从当前位置出发。 */
-  FROM_ANCHOR.copy(controls.target);
-  FROM_OFFSET.copy(camera.position).sub(controls.target);
+  /* 松手：以**用户留下的真实位姿**为起点归位，否则下一帧会把相机拽回
+     巡览轨道（表现为「一松手就跳走」）。
+     ⚠ 锚点起点取 controls.target（用户可能已把它拖离天体），故 prevItemIdx
+       置 -1，让主循环用 CUR_ANCHOR 作起点；偏移起点取真实相对量。 */
   CUR_ANCHOR.copy(controls.target);
+  CAM_OFFSET.copy(camera.position).sub(controls.target);
+  FROM_OFFSET.copy(CAM_OFFSET);
   prevItemIdx = -1;
-  switchT = 0;
+  blend = 0;
   TOUR.settling = true;
 });
 
@@ -1155,6 +1271,7 @@ function animate(now) {
      ⚠ 不自转时贴图静止，特写里会像一张粘在圆盘上的静态图。 */
   sun.rotation.y = t * 0.052;
   skyMat.uniforms.uTime.value = t;
+  dustMat.uniforms.uTime.value = t;      // 背景星闪烁
 
   /* 视角巡览：全景 ↔ 逐个天体特写。只在**用户未干预**时推进。
      ⚠ 写位姿必须发生在 controls.update() **之前** —— update() 会按 spherical
@@ -1162,32 +1279,44 @@ function animate(now) {
      （此处无需判 view.paused：暂停时 rAF 链已断，本函数根本不会被调度。） */
   if (!INTERACT.held) {
     TOUR.timer += dt;
-    /* 推进条件严格照搬原版 tick()，三条依次判定：
-       ① 未到 minSecs            → 不动（保证每颗至少转够 minPeriods 圈）
-       ② 与下一颗轨道角差 < 阈值 → 立刻交接（这是「自然切换」的来源：
-          两颗星在黄道面上转到同一方位时才换镜头，视觉上像是顺接着转过去）
-       ③ 超过 minSecs+maxExtra   → 强制交接（兜底，防周期不可通约时死等） */
-    if (TOUR.timer >= TOUR.minSecs) {
-      if (isAligned() || TOUR.timer > TOUR.minSecs + TOUR.maxExtra) {
-        const from = TOUR.idx;           // 记住来源，交接期实时跟随它
-        TOUR.timer = 0;
-        TOUR.idx = (TOUR.idx + 1) % TOUR.items.length;
-        setPhaseTiming();                // 新 item 有自己的 minSecs/maxExtra
-        beginItem(from);
-      }
+    /* 交棒判据见 shouldAdvance：保底停留 → 同方位对齐 → **最近接近点**。
+       ⚠ 兜底不再是「超时硬切」，而是「刚掠过最接近的时刻」，故任何一次
+         交接都发生在两颗星尽可能接近的方位上（用户硬要求）。 */
+    if (shouldAdvance()) {
+      const from = TOUR.idx;             // 记住来源，交接期实时跟随它
+      TOUR.timer = 0;
+      TOUR.idx = (TOUR.idx + 1) % TOUR.items.length;
+      setPhaseTiming();                  // 新 item 有自己的 minSecs/maxExtra
+      beginItem(from);
     }
-    /* 交接：锚点与偏移**同步定时缓动**。
-       ⚠ 起点锚点每帧实时重取上一个 item 的当前位置，不用快照 ——
-         旧行星在交接期间仍在公转，冻结坐标会过期。
-       ⚠ 只缓动偏移而瞬切锚点会造成画面猛甩（太阳→水星那一跳的根因）。 */
+    /* 交接：锚点与偏移**指数趋近**（回归 solar.html 的机制）。
+       ⚠ 目标每帧实时重取（天体在公转），当前值从上一帧真实位姿出发 ⇒
+         速度 ∝ 剩余距离，起步最快、之后单调衰减，**全程无加速段**。
+       ⚠ 锚点与偏移必须用**同一个 k**：否则视线中心与相机不同步，
+         画面会出现「目标忽大忽小」的呼吸感。
+       ⚠ 再叠一道屏幕速度限幅（limitedK）：管住「全景↔特写视距翻倍」
+         带来的径向扫掠 —— 那一项与锚点位移无关，指数趋近本身管不住。 */
     itemAnchor(TMP_ANCHOR);
     if (TOUR.settling) {
-      switchT = Math.min(switchT + dt / SWITCH_SECS, 1);
-      const e = easeInOutCubic(switchT);
+      /* 旧锚点实时重取（旧行星仍在公转）；无前序时以当前视线中心为起点 */
       if (prevItemIdx >= 0) anchorOf(prevItemIdx, FROM_ANCHOR);
-      CUR_ANCHOR.lerpVectors(FROM_ANCHOR, TMP_ANCHOR, e);
-      CAM_OFFSET.lerpVectors(FROM_OFFSET, WANT_OFFSET, e);
-      if (switchT >= 1) {
+      else FROM_ANCHOR.copy(CUR_ANCHOR);
+      const distNow = CAM_OFFSET.length(), distWant = WANT_OFFSET.length();
+      const depth = Math.min(distNow, distWant);
+      /* 剩余跨度（世界单位）：锚点两端距离 + 偏移两端距离，各乘剩余比例 */
+      const left = 1 - blend;
+      const spanLeft = (FROM_ANCHOR.distanceTo(TMP_ANCHOR)
+                      + FROM_OFFSET.distanceTo(WANT_OFFSET)) * left;
+      const kBase = focusLocked ? SWITCH_K : SWITCH_K_SLOW;
+      /* 帧率无关：原版 0.05/帧 是 60fps 手感 ⇒ k = 1-(1-kBase)^(dt*60) */
+      const kFrame = 1 - Math.pow(1 - kBase, dt * 60);
+      /* 限幅：传入**剩余量**，函数内部按 kFrame 折算本帧增量 */
+      const k = limitedK(kFrame, spanLeft, depth, (distWant - distNow) * left, dt);
+      blend = Math.min(blend + (1 - blend) * k, 1);
+      /* 锚点：两个**实时**位置之间混合 ⇒ blend=1 时零滞后刚性跟随 */
+      CUR_ANCHOR.lerpVectors(FROM_ANCHOR, TMP_ANCHOR, blend);
+      CAM_OFFSET.lerpVectors(FROM_OFFSET, WANT_OFFSET, blend);
+      if (1 - blend < BLEND_EPS) {
         CUR_ANCHOR.copy(TMP_ANCHOR);
         CAM_OFFSET.copy(WANT_OFFSET);
         prevItemIdx = -1;
