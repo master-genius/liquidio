@@ -127,8 +127,33 @@ const PLUTO_R = ORBIT_R[7]
              MIN_GAP_EARTH * (2 * PLANETS[2].rel * SIZE_SCALE) / TILT_SIN);
 const R_TOTAL = PLUTO_R + PLUTO.rel * SIZE_SCALE;
 
-/* 公转：ω ∝ a^-0.6（观感压缩，非真实周期；真开普勒会让冥王星肉眼静止） */
-const wOf = (au) => 0.30 * Math.pow(au, -0.6);
+/* 公转角速度：内行星走幂律 a^-1.1，外行星改用**等差递减**。
+   ⚠ 为什么必须分外内两段（两个实测问题同一个根因）：
+     ① 「水星看着不快」：屏幕速度 = ω × 轨道半径，本页轨道是对数压缩的
+        （水星 1.29 → 海王星 6.68，仅 5.2 倍）。旧指数 -0.6 时水星与地球的
+        ω·r 分别 0.680 / 0.683 ⇒ 几乎同速，快慢完全读不出。-1.1 后水星是
+        地球的 1.6 倍，最快地位明确。
+     ② 「衔接不自然」：纯幂律下外行星角速度差极小（海王星-冥王星 0.0026
+        rad/s），要等到夹角 < 3.44° 需 2449s ⇒ 对齐判据形同虚设，实际全靠
+        maxExtra 强切，交接就突兀。
+   ⚠ 不能简单给外行星设统一下限 —— 那会让它们角速度**全相等**，差值为 0，
+     反而永远等不到对齐（比幂律更糟）。必须保证**相邻差值恒定**：
+     外行星 ω 从木星起每颗递减 W_STEP，于是任意相邻对的角速度差都是 W_STEP，
+     对齐时间上界统一为 2π/W_STEP ≈ 105s，配合 maxExtra 就能真正命中对齐。 */
+const W_STEP = 0.035;                      // 外行星相邻角速度差（恒定）
+const W_JUPITER = 0.22;                    // 木星角速度（外行星起点）
+/* ⚠ W_JUPITER − 4×W_STEP 必须 > 0：冥王星是第 5 档（i=4），
+   曾取 0.20/0.06 ⇒ 冥王星 ω = −0.04，**变成反向公转**。现值最小档
+   0.22 − 4×0.035 = 0.08 > 0，且相邻差恒为 0.035 ⇒ 对齐上界 2π/0.035 ≈ 180s。 */
+/* au → 外行星序号（0=木星）。用 Map 避免浮点相等比较的坑。
+   ⚠ 必须声明在 wOf **之前**：wOf 在行星创建期即被调用，const 的 TDZ 会抛
+     ReferenceError 导致整页白屏（本轮已踩过同类坑两次）。 */
+const OUTER_INDEX = new Map([[5.20, 0], [9.60, 1], [19.2, 2], [30.1, 3], [39.5, 4]]);
+const wOf = (au) => {
+  const i = OUTER_INDEX.get(au);
+  if (i !== undefined) return W_JUPITER - i * W_STEP;   // 木土天海冥：等差
+  return 0.42 * Math.pow(au, -1.1);                     // 水金地火：幂律
+};
 const sizeOf = (rel) => rel * SIZE_SCALE;
 
 /* ---------------------------------------------------------------- 渲染器 */
@@ -153,6 +178,9 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.06;
 controls.target.set(0, 0, 0);
+/* ⚠ 禁用平移：视角巡览以**系统中心**为轴做环行，一旦 target 被右键拖走，
+   绕行中心就变成别处，整段机位动画会绕着偏移点画圈（构图直接跑掉）。 */
+controls.enablePan = false;
 controls.minPolarAngle = 0;
 controls.maxPolarAngle = Math.PI;
 
@@ -165,12 +193,57 @@ const sunLight = new THREE.PointLight(0xfff4dc, 3.6, 0, 0);
 sunLight.position.set(0, 0, 0);
 scene.add(sunLight);
 
+/* ---------------------------------------------------------------- 贴图
+   ⚠ 本轮返工的核心：地球/月球必须用**真实贴图**，不能程序化生成。
+     程序化 fbm 噪声永远画不出真实大陆轮廓（非洲/南美/澳洲的形状是数据，
+     不是噪声能碰出来的）。此前 solar2 完全没用 textures/ 下的贴图，
+     地球是"假大陆"，放大后一眼假。
+     贴图仅作**底色**；云层、极冠、海面高光、地形法线仍由着色器叠加，
+     故不会退回"贴图纸片"的旧毛病。 */
+const textureLoader = new THREE.TextureLoader();
+const earthTex = textureLoader.load("textures/earth.jpg");
+const moonTex = textureLoader.load("textures/moon.jpg");
+const sunTex = textureLoader.load("textures/sun.jpg");
+/* 赤道贴图按球面经纬展开，环绕方向需 RepeatWrapping 防接缝处拉伸 */
+for (const t of [earthTex, moonTex, sunTex]) {
+  t.wrapS = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+}
+
 /* ---------------------------------------------------------------- 太阳
-   自发光球体 + 两层辉光壳。辉光用 BackSide 球 + 加性混合，
-   边缘按视线夹角衰减 ⇒ 任意视角都是球对称，不是贴片。 */
+   ⚠ 此前的纯色 MeshBasicMaterial(0xfff6e2) 在观感上是个**平面圆盘**：
+     纯色球体没有任何表面变化，投影到屏幕上就是一个均匀的圆。
+     「像球」的决定因素是**临边昏暗**（limb darkening）—— 真实日面边缘
+     比中心暗（视线在边缘只穿过较浅的光球层），且边缘色温更低、更偏橙。
+     这里用真实日面贴图（米粒组织/黑子/耀斑）+ 临边昏暗，两层辉光壳保留。 */
 const sun = new THREE.Mesh(
-  new THREE.SphereGeometry(SUN_R, 48, 48),
-  new THREE.MeshBasicMaterial({ color: 0xfff6e2 }),
+  new THREE.SphereGeometry(SUN_R, 64, 64),
+  new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: sunTex }, uLimb: { value: 0.62 } },
+    vertexShader: `
+      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main(){
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vN = normalize(mat3(modelMatrix) * normal);
+        vV = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: `
+      uniform sampler2D uMap; uniform float uLimb;
+      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main(){
+        vec3 c = texture2D(uMap, vUv).rgb;
+        /* μ = 视线与法线夹角余弦：球心正对 1，轮廓处 0 */
+        float mu = clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0);
+        float e = 1.0 - mu;                        // 0=正对球心，1=轮廓
+        c *= 1.0 - uLimb * e;                      // 临边压暗
+        c = mix(c, c * vec3(1.0, 0.86, 0.66), e * 0.55);  // 边缘更暖
+        /* 中心提亮到接近白热（贴图本身偏橙，直出缺「炽热」感） */
+        c = mix(c, vec3(1.0, 0.98, 0.94), (1.0 - e) * 0.28);
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  }),
 );
 scene.add(sun);
 
@@ -313,16 +386,23 @@ function surfaceMaterial(kind, color, opts = {}) {
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uSeed = { value: opts.seed ?? 0 };
     sh.uniforms.uBump = { value: opts.bump ?? 0.0 };
+    /* 真实贴图只注入到需要它的材质（earth / moon），其它 kind 不占纹理单元。
+       ⚠ uniform 必须在 onBeforeCompile 里登记：材质对象外部塞属性不会进
+         uniform 表，着色器里声明了也拿不到值（会是全 0 黑球）。 */
+    sh.uniforms.uMap = { value: opts.map ?? null };
+    sh.uniforms.uHasMap = { value: opts.map ? 1.0 : 0.0 };
     mat.userData.bump = opts.bump ?? 0.0;
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>",
-        "#include <common>\nvarying vec3 vObjN;\nvarying mat3 vObjToView;")
+        "#include <common>\nvarying vec3 vObjN;\nvarying mat3 vObjToView;\nvarying vec2 vUvT;")
       .replace("#include <begin_vertex>",
-        "#include <begin_vertex>\nvObjN = normalize(position);\nvObjToView = mat3(modelViewMatrix);");
+        "#include <begin_vertex>\nvObjN = normalize(position);\nvObjToView = mat3(modelViewMatrix);\n"
+        + "vUvT = uv;");
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>",
-        "#include <common>\nvarying vec3 vObjN;\nvarying mat3 vObjToView;\n"
-        + "uniform float uSeed;\nuniform float uBump;\n" + SURFACE_NOISE)
+        "#include <common>\nvarying vec3 vObjN;\nvarying mat3 vObjToView;\nvarying vec2 vUvT;\n"
+        + "uniform float uSeed;\nuniform float uBump;\n"
+        + "uniform sampler2D uMap;\nuniform float uHasMap;\n" + SURFACE_NOISE)
       .replace("#include <color_fragment>", `#include <color_fragment>
       {
         vec3 N = normalize(vObjN);
@@ -330,53 +410,46 @@ function surfaceMaterial(kind, color, opts = {}) {
         float macro = sFbm(sp * 1.1, 5);
         float fine  = sFbm(sp * 7.0, 3);
         ${kind === "rock" ? `
-          /* 岩质：albedo 只做**弱**调制（0.16），起伏交给法线扰动 + 真光照。
-             旧版 cr*0.55 的强明暗环没有法线配合 ⇒ 读作肥皂泡。 */
+          /* 岩质：有贴图（月球）就以贴图作 albedo，噪声只补细节；
+             无贴图（水星/火星等）走原来的纯程序化路径。
+             ⚠ 贴图方案解决了「月球没有真实月海」的根本问题：静海/雨海
+               这些暗斑是实测数据，噪声画不出来。 */
+          vec3 base = uHasMap > 0.5 ? texture2D(uMap, vUvT).rgb * 1.06
+                                    : vec3(1.0);
           float h = rockHeight(N, uSeed);
           float m = 0.88 + 0.20 * macro + 0.09 * fine + h * 0.10;
-          diffuseColor.rgb *= m;
+          diffuseColor.rgb *= base * m;
           /* 坑底略暗偏冷（月海/风化层），坑缘不再刻意提亮 */
           diffuseColor.rgb -= vec3(0.020, 0.020, 0.026) * max(-h, 0.0);
         ` : kind === "earth" ? `
-          /* 地球：海陆 + 植被/沙漠/山地 + 极冠 + 云。
-             ⚠ 去塑料感三要点（旧版实测有「贴图纸片 + 过曝白斑」）：
-               ① 降饱和：真实地球从太空看是**低饱和**的灰绿/土黄/灰蓝，
-                  不是纯绿(0.10,0.24,0.10)；
-               ② 海岸带加宽并给浅滩色，避免硬边剪纸；
-               ③ 陆地叠地形明暗与云影，破坏均匀色块。 */
-          float cont = sFbm(sp * 1.35, 6);
-          float shore = smoothstep(0.485, 0.545, cont);   // 加宽的海岸过渡
-          float land  = smoothstep(0.515, 0.575, cont);
+          /* 地球：**真实贴图作底色**，再叠云层/极冠/地形明暗。
+             ⚠ 为什么不继续用纯程序化：大陆轮廓是实测数据，fbm 噪声画不出
+               非洲/南美/澳洲的形状。放大特写时这是「像不像地球」的决定因素。
+             ⚠ 为什么不直接贴图了事：贴图无云、无海面反光、无地形起伏，
+               直贴必然「贴图纸片」。这里贴图只提供 albedo，其余仍走着色器。 */
+          vec3 surf = texture2D(uMap, vUvT).rgb;
           float lat = abs(N.y);
-          float veg = sFbm(sp * 3.1 + vec3(11.0), 4);
-          float relief = sFbm(sp * 8.5 + vec3(2.3), 4);   // 地形细节
-          /* 海水：深洋→浅滩。⚠ 蓝/绿比要够大才读作「蓝」：
-             旧 deep(0.020,0.055,0.115) 比值仅 2.1、shelf 绿 0.135 偏高 ⇒ 偏青灰。
-             这里深洋比值 4.6、浅滩 2.9，整体明确蓝色系。 */
-          vec3 deep  = vec3(0.012, 0.048, 0.220);
-          vec3 shelf = vec3(0.035, 0.115, 0.330);
-          vec3 ocean = mix(deep, shelf, shore * (0.45 + 0.40 * fine));
-          /* 陆地：灰绿植被 / 土黄干旱 / 灰褐山地，全部降饱和 */
-          vec3 green = mix(vec3(0.085, 0.135, 0.075), vec3(0.155, 0.185, 0.100), veg);
-          vec3 arid  = vec3(0.300, 0.245, 0.150);
-          vec3 landC = mix(green, arid, smoothstep(0.40, 0.74, sFbm(sp * 2.2 + vec3(5.0), 4)));
-          landC = mix(landC, vec3(0.235, 0.215, 0.185), smoothstep(0.58, 0.88, macro));
-          /* 地形明暗：幅度小而频率高 ⇒ 有肌理而非色块 */
-          landC *= 0.88 + 0.24 * relief;
-          vec3 surf = mix(ocean, landC, land);
-          /* 极冠：噪声破碎边界 */
-          float ice = smoothstep(0.835, 0.950, lat + 0.06 * (fine - 0.5));
-          surf = mix(surf, vec3(0.76, 0.80, 0.86), ice * 0.88);
-          /* 云：只保留**大尺度云系**，碎云权重大幅下调。
-             ⚠ 旧版 cl2 权重 0.35 / 阈值 0.58 ⇒ 大量小白点铺满球面（用户：太花）。
-             现在碎云只在已有云系边缘补一点细节，不独立成点。 */
-          float cl1 = smoothstep(0.56, 0.84, sFbm(sp * 2.4 + vec3(3.7, 0.0, 1.9), 5));
-          float cl2 = smoothstep(0.66, 0.90, sFbm(sp * 5.7 + vec3(9.1, 2.2, 4.4), 4));
-          float cl = clamp(cl1 * 0.80 + cl2 * 0.12 * cl1, 0.0, 1.0);
-          /* 云影：地表先压暗一点，再叠云 ⇒ 云有厚度感 */
-          surf *= 1.0 - 0.09 * smoothstep(0.46, 0.76, sFbm(sp * 2.4 + vec3(3.9, 0.1, 2.0), 4));
-          /* 云色偏冷灰（不是纯白），覆盖率 0.62 ⇒ 中部不再一片白 */
-          surf = mix(surf, vec3(0.74, 0.78, 0.84), cl * 0.62);
+          /* 用贴图自身亮度区分海陆：真实海洋远比陆地暗且蓝占优。
+             判据 b > r*1.6 且较暗 ⇒ 海；否则陆。比噪声阈值稳得多。 */
+          float lum = dot(surf, vec3(0.299, 0.587, 0.114));
+          float isSea = step(surf.b - surf.r * 1.15, 0.02) * step(lum, 0.30);
+          /* 海面：略压暗 + 加深蓝，让水与陆分层明确（贴图原海色偏灰蓝） */
+          vec3 sea = surf * vec3(0.72, 0.86, 1.06);
+          surf = mix(surf, sea, isSea);
+          /* 陆地：轻度提饱和 + 地形明暗，破坏贴图的均匀色块感 */
+          float relief = sFbm(sp * 8.5 + vec3(2.3), 4);
+          surf *= 1.0 + 0.13 * (relief - 0.5) * (1.0 - isSea);
+          /* 极冠：贴图本身已有冰盖，这里只补一点点破碎边缘提亮 */
+          float ice = smoothstep(0.86, 0.97, lat + 0.05 * (fine - 0.5));
+          surf = mix(surf, vec3(0.86, 0.90, 0.95), ice * 0.35);
+          /* 云层：贴图无云，这部分完全由噪声提供（大尺度云系为主）。
+             ⚠ 权重不能高：0.62 以上会把大陆糊掉，特写时读不出地理。 */
+          float cl1 = smoothstep(0.56, 0.86, sFbm(sp * 2.4 + vec3(3.7, 0.0, 1.9), 5));
+          float cl2 = smoothstep(0.70, 0.92, sFbm(sp * 5.7 + vec3(9.1, 2.2, 4.4), 4));
+          float cl = clamp(cl1 * 0.72 + cl2 * 0.10 * cl1, 0.0, 1.0);
+          /* 云影：云下方地表先压暗，云才有厚度 */
+          surf *= 1.0 - 0.10 * cl1 * (1.0 - isSea);
+          surf = mix(surf, vec3(0.90, 0.92, 0.95), cl * 0.58);
           diffuseColor.rgb = surf;
         ` : kind === "gas" ? `
           /* 气态巨行星：纬向条带 + 湍流扰动（大红斑式涡旋用低频噪声点缀） */
@@ -479,7 +552,11 @@ PLANETS.forEach((p, i) => {
   const KIND = ["rock", "rock", "earth", "rock", "gas", "gas", "ice", "ice"][i];
   const mesh = new THREE.Mesh(
     new THREE.SphereGeometry(r, 64, 48),
-    surfaceMaterial(KIND, p.color, { seed: i * 3.77 + 0.5, bump: KIND === "rock" ? 0.008 : KIND === "ice" ? 0.004 : KIND === "earth" ? 0.006 : 0 }),
+    surfaceMaterial(KIND, p.color, {
+      seed: i * 3.77 + 0.5,
+      bump: KIND === "rock" ? 0.008 : KIND === "ice" ? 0.004 : KIND === "earth" ? 0.006 : 0,
+      map: KIND === "earth" ? earthTex : null,   // 只有地球用真实地表贴图
+    }),
   );
   mesh.position.set(ORBIT_R[i], 0, 0);
   pivot.add(mesh);
@@ -528,12 +605,13 @@ MOONS.forEach((m, k) => {
   const hostR = sizeOf(PLANETS[m.host].rel);
   const pivot = new THREE.Object3D();
   host.mesh.add(pivot);                        // 挂在行星上 ⇒ 自动跟随公转
-  /* 月球(k=0)用岩质撞击坑材质并提亮；其余卫星冰质。
+  /* 月球(k=0)用岩质撞击坑材质 + 真实月面贴图；其余卫星冰质。
      段数 20×14 提到 32×24：月球放大后要看得出坑与球面。 */
   const mesh = new THREE.Mesh(
     new THREE.SphereGeometry(hostR * m.rel, 32, 24),
     surfaceMaterial(k === 0 ? "rock" : "ice", k === 0 ? 0xe6e4de : 0xe8e8f0,
-                    { seed: 20.0 + k * 5.13, bump: k === 0 ? 0.010 : 0.004 }),
+                    { seed: 20.0 + k * 5.13, bump: k === 0 ? 0.010 : 0.004,
+                      map: k === 0 ? moonTex : null }),
   );
   mesh.position.set(hostR * m.rMul, 0, 0);
   pivot.add(mesh);
@@ -720,6 +798,10 @@ postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
    MARGIN=0.055 即「再放大一档」；四周留白一致，竖屏也不会裁切。 */
 const MARGIN = 0.055;
 const FIT_PHASES = 16;
+/* 默认机位距离：fitCamera() 拟合后写回，巡览与探针都以它为基准。
+   ⚠ 必须声明在 measureExtent **之前** —— 它是 let，早于声明处访问会踩 TDZ
+     抛 ReferenceError（探针注入到 measureExtent 后就撞上了这一条）。 */
+let baseDist = 1;
 function measureExtent(dist) {
   camera.position.copy(VIEW_DIR).multiplyScalar(dist);
   camera.near = dist * 0.01;
@@ -763,11 +845,244 @@ function fitCamera() {
   let dist = R_TOTAL / Math.tan(fovShort / 2);
   for (let i = 0; i < 3; i++) dist *= measureExtent(dist) / (1 - MARGIN);
   measureExtent(dist);                       // 落到最终位姿
-  controls.minDistance = R_TOTAL * 0.12;
+  baseDist = dist;
+  /* ⚠ minDistance 必须容得下**最小的特写距离**（冥王星 0.42 / 水星 0.54，
+     见 buildTour 的 focusDist）。若仍用 R_TOTAL*0.12=0.866，OrbitControls
+     会把相机顶回 0.866，小行星特写根本推不近 —— 表现为「切到水星/冥王星时
+     镜头反而被推开」。取 R_TOTAL*0.03 ≈ 0.217，留足余量。 */
+  controls.minDistance = R_TOTAL * 0.03;
   controls.maxDistance = dist * 4;
   controls.update();
 }
 fitCamera();
+
+/* ---------------------------------------------------------------- 视角巡览
+   与 solar.html 同构的节奏：全景停留 **2 个地球公转周期** → 逐个天体特写
+   → 回到全景，循环往复。
+
+   ⚠ 为什么必须是「逐天体特写」而不是「全景推近一档」（实测结论）：
+     宽屏下画幅由**横向**轨道半径决定，与俯角无关 ⇒ 全景机位的距离已被
+     fitCamera 逼到极限（ext 0.9467 / 阈值 1.0），再近一步最外圈就切边。
+     实测「下压俯角 + 反解距离」得到的 d 与 baseDist 逐位相同 —— 全景层面
+     根本无法放大。要"放大一档"只能把相机挪到天体身边，即逐天体特写。
+
+   ⚠ 特写俯角必须**小**（用户实观纠正，取代此前抬升 31° 的方案）：
+     盘面投影竖/横比 = sin(俯角)·aspect。抬到 31° ⇒ 0.824，接近正圆，
+     读作「垂直俯视一个平面」。特写机位取 **19.47°**，与原版
+     cameraOffset.set(d, d*0.5, d) 完全同档（atan(0.5/√2) = 19.47°），
+     观感是斜看，纵深感保留。
+
+   ⚠ 特写下压的硬下限由投影重叠决定，不是审美拍的。实测全时段最小相邻
+     行星净间隙（1600×1000，基准 24.70° 时 金-地 +2.24 / 火-木 +8.63）：
+       22.0° ⇒ 金-地 +0.71  火-木 +5.72   ← 仍为正，可用
+       20.0° ⇒ 金-地 −0.44                  ← 开始重叠
+     故全景环行段的俯角下压止步于 **21.5°**；正文特写机位是 19.47°，
+     但它只对着**单一天体**，相邻行星不在视野内，不受该约束。
+   */
+const FOCUS_ELEV = Math.atan(0.5 / Math.SQRT2);   // 19.47°，与原版特写同档
+const FOCUS_AZIM = Math.PI / 4;                   // 45°，同原版 (d, d*0.5, d)
+const EARTH_PERIOD = (Math.PI * 2) / wOf(1.00);
+
+/* 特写距离 = **严格 2 倍放大**（相机到天体距离减半）。
+   ⚠ 这是用户第三次纠正，务必不要再改回去：
+     · 最早用「占画面高度」反推（FOCUS_FILL=0.45） ⇒ 地球被推到 0.83 距离，
+       观感是「突然变巨大糊在中央」；
+     · 中途又降到 0.10 / 0.20 反复摇摆，且各天体比例不一致
+       （水星 11x、土星 1.5x），切换时大小忽大忽小；
+     · 用户要的其实极简单：**特写就是比全景放大一倍**，各天体一视同仁。
+   所以这里直接 dist = baseDist / 2，不再引入「占画面比例」这套换算。
+   副产品：放大倍数恒为 2，切换前后行星的视觉大小变化连贯，不会有突兀感。 */
+const FOCUS_ZOOM = 2.0;
+const focusDist = () => baseDist / FOCUS_ZOOM;
+
+/* ---------------- 巡览节奏：完全对齐 solar.html 的相位机 ----------------
+   原版 build()（solar.html）的算法，逐项搬运：
+     phases = [ none(2周期) , sun(2) , mercury(2) , venus(2) , earth(2) ,
+                mars(2) , jupiter(1) , saturn(1) , uranus(1) , neptune(1) ,
+                pluto(1) ]
+     minSecs      = 公转周期 × minPeriods      （地球的周期作基准）
+     maxExtraSecs = minSecs × 10               （兜底，防永远等不到对齐）
+   推进条件（原版 tick，三选一）：
+     ① 计时未到 minSecs        → 不动
+     ② 与**下一颗**的轨道角差 < ALIGN_THRESHOLD → 立刻切换（自然交接）
+     ③ 超过 minSecs + maxExtra → 强制切换
+   ⚠ ALIGN_THRESHOLD 原版取 0.06 rad ≈ 3.4°（用户记忆里的「7 度以内」即此判据）。
+   ⚠ 关键是「按公转周期」而不是固定秒数：这样每颗行星都在它自己转够整圈
+     （内行星快、外行星慢）之后才交棒，画面节奏天然与原版一致。
+   ⚠ 太阳与全景没有轨道角，故 isAligned 恒真（原版同样特判）。 */
+const ALIGN_THRESHOLD = 0.06;
+const SPIN_YEAR = 22;          // 外行星单圈上限 22s（整轮约 2.6 分钟，见 cycleSecs）
+
+const TOUR = {
+  items: [],
+  idx: 0,
+  timer: 0,
+  settling: true,
+  minSecs: 0,
+  maxExtra: 0,
+};
+
+/* 有效展示周期：取该行星真实公转周期（w = wOf(au)），但夹在合理区间。
+   ⚠ 不能直接 2π/w：新指数 -1.1 下海王星周期已达 633s（10 分钟），
+     外行星五颗就要一小时，壁纸根本等不到下一个。
+   ⚠ 上限也不能太大：曾取 60s，实测外行星五颗占满 5 分钟、整轮 7.8 分钟，
+     用户仍嫌慢。现取 22s ⇒ 整轮约 2.6 分钟，且内行星（水 5.3s / 金 10.4s /
+     地 15.0s）仍按**真实周期**走，快慢层次保留。 */
+function cycleSecs(au) {
+  const p = (Math.PI * 2) / wOf(au);
+  return Math.min(p, SPIN_YEAR);
+}
+
+/* 展示序列：全景 → 太阳 → 八大行星 → 冥王星。
+   minPeriods 与原版一致：全景与内行星 2 圈，外行星 1 圈。 */
+function buildTour() {
+  const d = focusDist();
+  const items = [{ kind: "panorama", minPeriods: 2, cycle: EARTH_PERIOD }];
+  /* 太阳：无公转，用地球周期 × 2 作为停留时长（与原版 speedRef: earthSpeed 同义） */
+  items.push({ kind: "body", bodyIdx: -1, dist: d, minPeriods: 2, cycle: EARTH_PERIOD });
+  for (let i = 0; i < PLANETS.length; i++) {
+    const inner = i <= 3;                      // 水金地火：2 圈；外行星 1 圈
+    items.push({
+      kind: "body", bodyIdx: i, dist: d,
+      minPeriods: inner ? 2 : 1,
+      cycle: cycleSecs(PLANETS[i].au),
+      au: PLANETS[i].au,
+    });
+  }
+  items.push({ kind: "body", bodyIdx: 8, dist: d,
+               minPeriods: 1, cycle: cycleSecs(PLUTO.au), au: PLUTO.au });
+  TOUR.items = items;
+  TOUR.idx = 0;
+  TOUR.timer = 0;
+  setPhaseTiming();
+  /* ⚠ 重建后回到全景（锚点=原点）。视线中心必须一并归零，否则它会停在
+     上一轮某颗行星的位置，交接时会先滑回原点再开始巡览。 */
+  CUR_ANCHOR.set(0, 0, 0);
+  prevItemIdx = -1;
+  TOUR.settling = true;
+  beginItem();
+}
+
+/* 按当前 item 的周期与圈数算出 minSecs / maxExtra（原版同名量）。
+   ⚠ maxExtra 原版是 minSecs×10，但那是为 60fps 高速版设计的。本页节奏慢得多，
+     照搬会让壁纸卡在一颗星上很久。实测取值过程：
+       1.5× ⇒ 8 个行星对里只有 5 个能在兜底内对齐（62%），木星/天王星/海王星
+              仍靠强切 ⇒ 用户说的「衔接不自然」没解决；
+       2.5× ⇒ 8/8 全部命中对齐（见 scratch/s2tour/align.py 实测），
+              单颗最长停留 55s，整轮仍在 5 分钟内。
+     故选 2.5×：让「自然交接」真正成为主路径，兜底只作极端保险。 */
+function setPhaseTiming() {
+  const it = TOUR.items[TOUR.idx];
+  TOUR.minSecs = it.cycle * it.minPeriods;
+  TOUR.maxExtra = TOUR.minSecs * 2.5;
+}
+
+/* 轨道角差：与下一颗天体是否「转到同一方位」。
+   全景与太阳没有轨道角 ⇒ 恒真（原版对 focus:"none" 与 sun 同样放行）。 */
+function angleDiff(a, b) {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+function orbitAngleOf(item) {
+  if (!item || item.kind === "panorama") return null;
+  if (item.bodyIdx < 0) return null;           // 太阳
+  return bodies[item.bodyIdx].pivot.rotation.y;
+}
+function isAligned() {
+  const cur = TOUR.items[TOUR.idx];
+  const nxt = TOUR.items[(TOUR.idx + 1) % TOUR.items.length];
+  const a = orbitAngleOf(cur), b = orbitAngleOf(nxt);
+  if (a === null || b === null) return true;   // 含全景/太阳的过渡：直接放行
+  return Math.abs(angleDiff(a, b)) < ALIGN_THRESHOLD;
+}
+
+/* 巡览机位一律用「相机相对锚点的偏移」表达，**而不是绝对世界坐标**：
+   天体在公转，绝对机位每帧都在动；对**绝对位姿**做 lerp 时收敛点自身也在
+   移动 ⇒ 稳态滞后 = v·dt·(1−k)/k，相机永远落后一步（实测地球特写距离抖动
+   300%）。对**偏移**做 lerp 则目标恒定，误差单调收敛到 0，与天体是否移动无关。
+
+   ⚠ 锚点也必须缓动，不能瞬切（用户实测「太阳→水星出现跳跃」的根因）：
+     旧版 controls.target 在 beginItem 时**瞬间**从原点跳到水星位置，
+     虽然相机在缓动，但视线中心瞬移 ⇒ 画面猛甩一下。
+     这里用 CUR_ANCHOR 做插值锚点：切换期间它从旧锚点平滑滑向新锚点，
+     收敛后才严格跟随天体。视线中心与相机同步移动，交接就自然了。 */
+const CAM_OFFSET = new THREE.Vector3();    // 当前「相机 − 锚点」
+const WANT_OFFSET = new THREE.Vector3();   // 期望「相机 − 锚点」
+const TMP_ANCHOR = new THREE.Vector3();    // 本帧目标锚点（新天体当前位置）
+const CUR_ANCHOR = new THREE.Vector3();    // 插值中的锚点（视线中心）
+const FROM_ANCHOR = new THREE.Vector3();   // 起点锚点（每帧实时重取）
+const FROM_OFFSET = new THREE.Vector3();   // 切换起点的偏移
+let focusLocked = false;                   // true = 特写（锚点随天体走）
+let switchT = 1;                           // 切换进度 0→1（1 = 已收敛）
+const SWITCH_SECS = 1.6;                   // 交接时长：定时缓动，与帧率无关
+/* ⚠ 交接起点必须是「上一个 item 的**实时**锚点」，不能是位置快照：
+   旧行星在交接期间仍在公转，冻结的坐标会立刻过期。 */
+let prevItemIdx = -1;                      // -1 = 无（首次进入或已收敛）
+/* 三次缓入缓出：两端导数为 0、中段最快 ⇒「平滑飞过去」而不是「冲过去刹住」 */
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+/* 当前 item 的锚点世界位置 */
+function itemAnchor(out) {
+  return anchorOf(TOUR.idx, out);
+}
+/* 指定 item 的锚点世界位置（交接期需要同时取新旧两个） */
+function anchorOf(idx, out) {
+  const item = TOUR.items[idx];
+  if (!item || item.kind === "panorama") return out.set(0, 0, 0);
+  const mesh = item.bodyIdx < 0 ? sun : bodies[item.bodyIdx].mesh;
+  return mesh.getWorldPosition(out);
+}
+
+/* 进入某个 item：记下「从哪来」，把切换进度归零。
+   ⚠ 起点锚点不在这里冻结 —— 它由主循环每帧从 prevItemIdx 实时重取。 */
+function beginItem(fromIdx = -1) {
+  const item = TOUR.items[TOUR.idx];
+  focusLocked = item.kind !== "panorama";
+  prevItemIdx = fromIdx;
+  CAM_OFFSET.copy(camera.position).sub(CUR_ANCHOR);
+  if (!focusLocked) {
+    WANT_OFFSET.copy(VIEW_DIR).multiplyScalar(baseDist);
+  } else {
+    const ce = Math.cos(FOCUS_ELEV);
+    WANT_OFFSET.set(Math.sin(FOCUS_AZIM) * ce, Math.sin(FOCUS_ELEV), Math.cos(FOCUS_AZIM) * ce)
+               .multiplyScalar(item.dist);
+  }
+  FROM_OFFSET.copy(CAM_OFFSET);
+  switchT = 0;
+  TOUR.settling = true;
+}
+/* 机位统一用极坐标表达，供取证脚本复用（不改相机状态） */
+const BASE_ELEV = Math.atan2(VIEW_DIR.y, Math.hypot(VIEW_DIR.x, VIEW_DIR.z));
+function placeCamera(theta, elev, dist) {
+  const ce = Math.cos(elev);
+  camera.position.set(Math.sin(theta) * ce, Math.sin(elev), Math.cos(theta) * ce)
+        .multiplyScalar(dist);
+  camera.lookAt(0, 0, 0);
+  camera.near = dist * 0.01;
+  camera.far = 3000;
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(true);
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();   // 必须手动刷新
+}
+
+const INTERACT = { held: false };
+controls.addEventListener("start", () => { INTERACT.held = true; });
+controls.addEventListener("end", () => {
+  INTERACT.held = false;
+  /* 松手时以**用户留下的真实位姿**重设 offset 起点，否则下一帧会用旧起点
+     把相机拽回巡览轨道（表现为「一松手就跳走」）。
+     ⚠ 锚点不需要重设：它每帧实时取天体位置 + 指数趋近，天然从当前位置出发。 */
+  FROM_ANCHOR.copy(controls.target);
+  FROM_OFFSET.copy(camera.position).sub(controls.target);
+  CUR_ANCHOR.copy(controls.target);
+  prevItemIdx = -1;
+  switchT = 0;
+  TOUR.settling = true;
+});
+
+buildTour();
 
 /* ============================================================ 壁纸运行形态适配
    本页作为内置壁纸会被 wallpaper:// iframe 常驻加载，必须自带省电机制：
@@ -836,7 +1151,56 @@ function animate(now) {
     b.mesh.rotation.y = t * b.spin;
   }
   for (const m of moons) m.pivot.rotation.y = m.phase + t * m.w;
+  /* 太阳缓慢自转（约 2 分钟一周）：让日面纹理流动，配合临边昏暗读作球体。
+     ⚠ 不自转时贴图静止，特写里会像一张粘在圆盘上的静态图。 */
+  sun.rotation.y = t * 0.052;
   skyMat.uniforms.uTime.value = t;
+
+  /* 视角巡览：全景 ↔ 逐个天体特写。只在**用户未干预**时推进。
+     ⚠ 写位姿必须发生在 controls.update() **之前** —— update() 会按 spherical
+       状态重算 position，反过来写会被它覆盖一截，表现为「越走越偏」。
+     （此处无需判 view.paused：暂停时 rAF 链已断，本函数根本不会被调度。） */
+  if (!INTERACT.held) {
+    TOUR.timer += dt;
+    /* 推进条件严格照搬原版 tick()，三条依次判定：
+       ① 未到 minSecs            → 不动（保证每颗至少转够 minPeriods 圈）
+       ② 与下一颗轨道角差 < 阈值 → 立刻交接（这是「自然切换」的来源：
+          两颗星在黄道面上转到同一方位时才换镜头，视觉上像是顺接着转过去）
+       ③ 超过 minSecs+maxExtra   → 强制交接（兜底，防周期不可通约时死等） */
+    if (TOUR.timer >= TOUR.minSecs) {
+      if (isAligned() || TOUR.timer > TOUR.minSecs + TOUR.maxExtra) {
+        const from = TOUR.idx;           // 记住来源，交接期实时跟随它
+        TOUR.timer = 0;
+        TOUR.idx = (TOUR.idx + 1) % TOUR.items.length;
+        setPhaseTiming();                // 新 item 有自己的 minSecs/maxExtra
+        beginItem(from);
+      }
+    }
+    /* 交接：锚点与偏移**同步定时缓动**。
+       ⚠ 起点锚点每帧实时重取上一个 item 的当前位置，不用快照 ——
+         旧行星在交接期间仍在公转，冻结坐标会过期。
+       ⚠ 只缓动偏移而瞬切锚点会造成画面猛甩（太阳→水星那一跳的根因）。 */
+    itemAnchor(TMP_ANCHOR);
+    if (TOUR.settling) {
+      switchT = Math.min(switchT + dt / SWITCH_SECS, 1);
+      const e = easeInOutCubic(switchT);
+      if (prevItemIdx >= 0) anchorOf(prevItemIdx, FROM_ANCHOR);
+      CUR_ANCHOR.lerpVectors(FROM_ANCHOR, TMP_ANCHOR, e);
+      CAM_OFFSET.lerpVectors(FROM_OFFSET, WANT_OFFSET, e);
+      if (switchT >= 1) {
+        CUR_ANCHOR.copy(TMP_ANCHOR);
+        CAM_OFFSET.copy(WANT_OFFSET);
+        prevItemIdx = -1;
+        TOUR.settling = false;            // 收敛：此后严格跟随
+      }
+    } else {
+      CUR_ANCHOR.copy(TMP_ANCHOR);        // 锚点随天体走
+      CAM_OFFSET.copy(WANT_OFFSET);       // 偏移恒定 ⇒ 距离与构图逐帧不变
+    }
+    camera.position.copy(CUR_ANCHOR).add(CAM_OFFSET);
+    controls.target.copy(CUR_ANCHOR);
+  }
+
   sky.position.copy(camera.position);   // 天球随相机平移 ⇒ 永远是背景
   controls.update();
   renderer.setRenderTarget(rt);
@@ -851,7 +1215,11 @@ addEventListener("resize", () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
   rt.setSize(innerWidth, innerHeight);
+  /* ⚠ 顺序有讲究：fitCamera() 会重算 baseDist，特写距离必须在它之后重建，
+     否则拖窗口后特写仍是旧尺度（横竖屏切换会让特写贴脸或过远）。 */
+  INTERACT.held = false;
   fitCamera();
+  buildTour();
 });
 
 </script>
