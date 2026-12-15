@@ -73,6 +73,18 @@
            而界面上不再有那条固定的标签栏。 -->
       <nav id="tab-bar" hidden></nav>
       <main id="content-wrap">
+        <aside id="side-panel" hidden>
+          <div id="side-body"></div>
+          <div id="side-foot">
+            <button id="side-lock" type="button" title="点击解锁侧栏（可替换组件）" aria-pressed="false">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4">
+                <rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/>
+                <path d="M5.5 7V5.2a2.5 2.5 0 015 0V7"/>
+              </svg>
+            </button>
+          </div>
+        </aside>
+        <div id="side-divider" class="split-divider" hidden></div>
         <aside id="remote-panel"></aside>
         <div id="content"></div>
         <aside id="explorer-panel"></aside>

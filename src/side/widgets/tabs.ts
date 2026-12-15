@@ -1,0 +1,140 @@
+/**
+ * 侧栏默认组件：标签页列表块。
+ *
+ * 每行两行信息（标题 + 辅助信息，同 dock 卡片语义）：
+ *   第一行：tab.fullTitle（本地为 `目录:进程`，远程为连接名），单行省略
+ *   第二行：左侧 = 本地/主机 + 分屏数；右侧 = 序号数字
+ * 关闭按钮 hover 才出现，位于第一行右侧（不与第二行右侧的数字重叠）。
+ * 最多展示 5 行，超出自动滚动。
+ * 关闭统一走 ctx.requestCloseTab（内含 busy / SSH 连接确认）。
+ */
+
+import type { Tab } from "../../tabs";
+import type { SideWidgetCtx, SideWidgetDef, SideWidgetHandle } from "../registry";
+
+const MAX_ROWS = 5;
+
+export function mountTabsList(host: HTMLElement, ctx: SideWidgetCtx): SideWidgetHandle {
+  const root = document.createElement("div");
+  root.className = "sp-tabs";
+  const list = document.createElement("div");
+  list.className = "sp-tabs-list";
+  root.appendChild(list);
+  host.appendChild(root);
+
+  const rows = new Map<string, HTMLElement>();
+
+  const metaOf = (tab: Tab): string => {
+    const panes = tab.layout.panes();
+    const isLocal = panes.length > 0 && panes[0].isLocal;
+    const kind = isLocal ? "本地" : tab.connParams.host;
+    return panes.length > 1 ? `${kind} · ${panes.length} 格` : kind;
+  };
+
+  const buildRow = (tab: Tab): HTMLElement => {
+    const row = document.createElement("div");
+    row.className = "sp-tab-row";
+    row.dataset.tabId = tab.id;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "sp-tab-close";
+    closeBtn.title = "关闭此标签页";
+    closeBtn.innerHTML =
+      '<svg viewBox="0 0 12 12" width="10" height="10">' +
+      '<path stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M3 3l6 6M9 3l-6 6"/>' +
+      "</svg>";
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      ctx.requestCloseTab(tab);
+    });
+
+    const title = document.createElement("div");
+    title.className = "sp-tab-title";
+    title.textContent = tab.fullTitle || tab.title;
+
+    const metaLine = document.createElement("div");
+    metaLine.className = "sp-tab-meta-line";
+    const meta = document.createElement("span");
+    meta.className = "sp-tab-meta";
+    meta.textContent = metaOf(tab);
+    const num = document.createElement("span");
+    num.className = "sp-tab-num";
+    metaLine.append(meta, num);
+
+    row.append(closeBtn, title, metaLine);
+
+    row.addEventListener("click", () => {
+      if (ctx.editing) return;
+      ctx.tabs.activate(tab.id);
+    });
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      ctx.tabs.onTabContextMenu?.(e, tab);
+    });
+    return row;
+  };
+
+  const rebuild = () => {
+    const all = ctx.tabs.tabs;
+    const activeId = ctx.tabs.activeTabId;
+    const seen = new Set<string>();
+    for (const tab of all) {
+      seen.add(tab.id);
+      let row = rows.get(tab.id);
+      if (!row) {
+        row = buildRow(tab);
+        rows.set(tab.id, row);
+        list.appendChild(row);
+      }
+      row.classList.toggle("active", tab.id === activeId);
+      const titleEl = row.querySelector(".sp-tab-title") as HTMLElement;
+      const text = tab.fullTitle || tab.title;
+      if (titleEl.textContent !== text) titleEl.textContent = text;
+      const metaEl = row.querySelector(".sp-tab-meta") as HTMLElement;
+      const metaText = metaOf(tab);
+      if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
+      const numEl = row.querySelector(".sp-tab-num") as HTMLElement;
+      numEl.textContent = String(all.indexOf(tab) + 1);
+    }
+    for (const [id, row] of rows) {
+      if (!seen.has(id)) {
+        row.remove();
+        rows.delete(id);
+      }
+    }
+    // 保持 DOM 顺序与 tabs 数组一致（拖拽重排后也跟随）
+    for (const tab of all) {
+      const row = rows.get(tab.id);
+      if (row && row !== list.children[all.length - 1]) list.appendChild(row);
+    }
+    // 行数超过上限时出现滚动条：由 CSS max-height 控制，不需要 JS
+    list.style.maxHeight = "";
+  };
+
+  const updateRow = (tab: Tab) => {
+    const row = rows.get(tab.id);
+    if (!row) return;
+    const titleEl = row.querySelector(".sp-tab-title") as HTMLElement;
+    const text = tab.fullTitle || tab.title;
+    if (titleEl.textContent !== text) titleEl.textContent = text;
+  };
+
+  rebuild();
+
+  return {
+    dispose() {
+      root.remove();
+      rows.clear();
+    },
+    onTabs: rebuild,
+    onTabLabel: updateRow,
+  };
+}
+
+export const tabsWidget: SideWidgetDef = {
+  id: "tabs",
+  title: "标签页列表",
+  mount: mountTabsList,
+};
+export { MAX_ROWS as SIDE_TABS_MAX_ROWS };

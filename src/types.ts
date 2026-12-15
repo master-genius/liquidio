@@ -138,7 +138,63 @@ export interface Settings {
   glassAlpha: number;
   /** 终端玻璃模糊半径 px（0–120，默认 25）。只影响终端，不动面板 */
   glassBlur: number;
+  /** 侧面板：是否显示（默认开启） */
+  sidePanelEnabled: boolean;
+  /** 侧面板位置：左侧还是右侧（默认 "left"） */
+  sidePanelPosition: "left" | "right";
+  /** 侧面板宽度占内容区比例（0.10–0.35，默认 0.20） */
+  sidePanelWidth: number;
+  /** 侧面板不透明度 0–1（默认 0.5，与终端观感同档） */
+  sidePanelOpacity: number;
+  /** 侧面板组件布局（后端不解释结构，前端 sanitizeLayout 校验） */
+  sidePanelBlocks: SideBlock[];
 }
+
+/** 微记录提醒状态。有效时间 = snoozeUntil ?? dueAt；
+ *  触发条件：state==="pending" && now>=有效时间 && (lastFiredAt===null || lastFiredAt < 有效时间) */
+export interface NoteReminder {
+  /** 设定的提醒时间（毫秒时间戳） */
+  dueAt: number;
+  /** "pending" 继续提醒 | "done" 已完成 */
+  state: "pending" | "done";
+  /** 「稍后」的下次时间；null = 用 dueAt */
+  snoozeUntil: number | null;
+  /** 本轮是否已提醒过 */
+  lastFiredAt: number | null;
+}
+
+/** 一条微记录（对应 Rust notes::Note，camelCase） */
+export interface NoteItem {
+  id: string;
+  title: string;
+  content: string;
+  category: string;
+  /** notes/images/ 下的文件绝对路径 */
+  images: string[];
+  createdAt: number;
+  updatedAt: number;
+  reminder: NoteReminder | null;
+}
+
+/** 叶子组件 id（与 src/side/registry.ts 注册表一致） */
+export type SideLeafKind = "tabs" | "symbols" | "calc" | "notes";
+
+/** 抽屉容器子项：叶子组件 + 折叠态（仅 side/funcpage 槽位） */
+export interface SideDrawerChild {
+  kind: SideLeafKind;
+  collapsed?: boolean;
+}
+
+/** 功能容器的一个小页签（与终端标签页完全无关）：叶子或抽屉，不能是功能容器自身 */
+export type SideFuncPage =
+  | { kind: SideLeafKind }
+  | { kind: "drawer"; children: SideDrawerChild[] };
+
+/** 侧栏布局块（见 src/side/registry.ts allowedWidgets） */
+export type SideBlock =
+  | { kind: SideLeafKind }
+  | { kind: "drawer"; children: SideDrawerChild[] }
+  | { kind: "funccontainer"; pages: SideFuncPage[]; active?: number };
 
 /** 分屏布局快照：结构 + 比例 + 每个 leaf 的连接来源，随会话持久化。
  *  local/profileId/name 为可选字段：旧版 session.json 的 leaf 不携带这些字段，

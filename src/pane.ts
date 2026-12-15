@@ -1238,6 +1238,17 @@ export class Pane {
     if (text) this.term.paste(text);
   }
 
+  /**
+   * 直接把文本注入终端输入（不回车）—— 侧栏符号选择器等组件用。
+   * 与 onData 同一条 paneInput 路径（走 backendId，park 时路由到 SSH 子任务）。
+   * 注入后把焦点交回终端，方便用户接着敲命令。
+   */
+  sendInput(text: string): void {
+    if (!text || this.disposed) return;
+    void api.paneInput(this.backendId, b64encode(text)).catch((err) => this.markInputDead(err));
+    this.focus();
+  }
+
   /** 相对词 → 远端绝对路径（基于 OSC7 cwd 或 home 兜底） */
   resolvePath(word: string): string | null {
     if (!word || word.includes("\n")) return null;

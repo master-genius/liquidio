@@ -222,6 +222,22 @@ pub struct Settings {
     /// 0 = 不模糊（纯半透明），120 = 极模糊。
     #[serde(default = "default_glass_blur")]
     pub glass_blur: u16,
+    /// 侧面板：是否显示（默认开启）
+    #[serde(default = "default_true")]
+    pub side_panel_enabled: bool,
+    /// 侧面板位置："left" | "right"（默认 "left"）
+    #[serde(default = "default_side_panel_position")]
+    pub side_panel_position: String,
+    /// 侧面板宽度（占内容区宽度比例 0.10–0.35，默认 0.20）
+    #[serde(default = "default_side_panel_width")]
+    pub side_panel_width: f64,
+    /// 侧面板不透明度 0–1（默认 0.5，与终端玻璃同观感；只作用于侧栏底色）
+    #[serde(default = "default_side_panel_opacity")]
+    pub side_panel_opacity: f64,
+    /// 侧面板组件布局：blocks 数组，后端不解释结构、原样透传；
+    /// 前端 `sanitizeLayout` 负责校验（唯一判据），缺省回默认 [{kind:"tabs"}]。
+    #[serde(default = "default_side_panel_blocks")]
+    pub side_panel_blocks: serde_json::Value,
 }
 
 fn default_mcr_enabled() -> bool {
@@ -479,8 +495,30 @@ impl Default for Settings {
             titlebar_alpha: default_titlebar_alpha(),
             glass_alpha: default_glass_alpha(),
             glass_blur: default_glass_blur(),
+            side_panel_enabled: true,
+            side_panel_position: default_side_panel_position(),
+            side_panel_width: default_side_panel_width(),
+            side_panel_opacity: default_side_panel_opacity(),
+            side_panel_blocks: default_side_panel_blocks(),
         }
     }
+}
+
+fn default_side_panel_position() -> String {
+    "left".into()
+}
+
+fn default_side_panel_width() -> f64 {
+    0.20
+}
+
+fn default_side_panel_opacity() -> f64 {
+    0.5
+}
+
+/// 默认侧栏布局：只有一个「标签页列表块」。
+fn default_side_panel_blocks() -> serde_json::Value {
+    serde_json::json!([{ "kind": "tabs" }])
 }
 
 fn default_wallpaper_interval() -> u16 {
@@ -951,6 +989,9 @@ pub fn load() -> Settings {
     s.overlay_blur = clamp_overlay_blur(s.overlay_blur);
     s.overlay_alpha = clamp_overlay_alpha(s.overlay_alpha);
     s.divider_style = normalize_divider_style(&s.divider_style);
+    s.side_panel_position = normalize_side_panel_position(&s.side_panel_position);
+    s.side_panel_width = clamp_side_panel_width(s.side_panel_width);
+    s.side_panel_opacity = clamp_side_panel_opacity(s.side_panel_opacity);
     s
 }
 
@@ -1088,6 +1129,30 @@ pub(crate) fn normalize_divider_style(v: &str) -> String {
         "transparent" => "transparent".into(),
         _ => default_divider_style(),
     }
+}
+
+/// 侧面板位置非法值收敛为 "left"（与前端 union 一致）。
+pub(crate) fn normalize_side_panel_position(v: &str) -> String {
+    match v {
+        "right" => "right".into(),
+        _ => "left".into(),
+    }
+}
+
+/// 侧面板宽度合法范围 [0.10, 0.35]；非有限值回默认 0.20。
+pub(crate) fn clamp_side_panel_width(v: f64) -> f64 {
+    if !v.is_finite() {
+        return default_side_panel_width();
+    }
+    v.clamp(0.10, 0.35)
+}
+
+/// 侧面板不透明度合法范围 [0, 1]；非有限值回默认 0.5。
+pub(crate) fn clamp_side_panel_opacity(v: f64) -> f64 {
+    if !v.is_finite() {
+        return default_side_panel_opacity();
+    }
+    v.clamp(0.0, 1.0)
 }
 
 /// 覆盖层模糊半径合法范围 [0, 60]，非法回退默认 24
@@ -2061,5 +2126,58 @@ pub(crate) mod tests {
         // ④ 上界方向同样不应被默认值干扰（对照组，确认默认值没覆盖合法值）
         let s: Settings = serde_json::from_str(r#"{"glassBlur":120}"#).expect("应能解析");
         assert_eq!(s.glass_blur, 120, "非默认的合法值同样必须保留");
+    }
+
+    /// 侧面板设置：默认值、camelCase 往返、缺字段回退、非法值归一。
+    #[test]
+    fn side_panel_settings_default_and_roundtrip() {
+        let d = Settings::default();
+        assert!(d.side_panel_enabled, "默认应开启侧面板");
+        assert_eq!(d.side_panel_position, "left");
+        assert_eq!(d.side_panel_width, 0.20);
+        assert_eq!(d.side_panel_opacity, 0.5);
+        assert_eq!(d.side_panel_blocks, serde_json::json!([{ "kind": "tabs" }]));
+
+        // 显式改动 → camelCase 序列化 → 往返
+        let mut s = Settings::default();
+        s.side_panel_enabled = false;
+        s.side_panel_position = "right".into();
+        s.side_panel_width = 0.33;
+        s.side_panel_opacity = 0.8;
+        let json = serde_json::to_string(&s).expect("序列化失败");
+        assert!(json.contains("\"sidePanelEnabled\":false"), "实际 JSON: {json}");
+        assert!(json.contains("\"sidePanelPosition\":\"right\""));
+        let back: Settings = serde_json::from_str(&json).expect("反序列化失败");
+        assert!(!back.side_panel_enabled);
+        assert_eq!(back.side_panel_position, "right");
+        assert_eq!(back.side_panel_width, 0.33);
+        assert_eq!(back.side_panel_opacity, 0.8);
+
+        // 旧配置无此字段 → serde default
+        let old: Settings = serde_json::from_str(r#"{"showScrollbar":true}"#).expect("旧配置应能解析");
+        assert!(old.side_panel_enabled, "缺字段回退为开启");
+        assert_eq!(old.side_panel_position, "left");
+        assert_eq!(old.side_panel_width, 0.20);
+    }
+
+    /// 侧面板归一化：位置非法→left；宽度夹到 [0.10, 0.35]；非有限值回默认。
+    #[test]
+    fn side_panel_normalization_bounds() {
+        assert_eq!(normalize_side_panel_position("right"), "right");
+        assert_eq!(normalize_side_panel_position("left"), "left");
+        assert_eq!(normalize_side_panel_position("top"), "left");
+        assert_eq!(normalize_side_panel_position(""), "left");
+
+        assert_eq!(clamp_side_panel_width(0.05), 0.10, "低于下限夹到 10%");
+        assert_eq!(clamp_side_panel_width(0.20), 0.20);
+        assert_eq!(clamp_side_panel_width(0.35), 0.35);
+        assert_eq!(clamp_side_panel_width(0.9), 0.35, "高于上限夹到 35%");
+        assert_eq!(clamp_side_panel_width(f64::NAN), 0.20);
+        assert_eq!(clamp_side_panel_width(f64::INFINITY), 0.20);
+
+        assert_eq!(clamp_side_panel_opacity(-0.2), 0.0);
+        assert_eq!(clamp_side_panel_opacity(0.5), 0.5);
+        assert_eq!(clamp_side_panel_opacity(1.4), 1.0);
+        assert_eq!(clamp_side_panel_opacity(f64::NAN), 0.5);
     }
 }
