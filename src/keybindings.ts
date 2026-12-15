@@ -1,7 +1,10 @@
 /**
  * 快捷键系统：动作 ↔ 组合键映射，可在设置中自定义。
  * 组合键字符串格式：修饰键(Ctrl/Alt/Shift/Meta) + e.code，如 "Ctrl+Alt+KeyR"、"Shift+Tab"、"Ctrl+ArrowLeft"。
+ * 另含「标签页快速定位」：主修饰键 + 数字键（1–9，0 表示第 10 个），键位族见文件末尾。
  */
+
+import type { QuickSwitchModifier } from "./types";
 
 export type Action =
   | "newTab"
@@ -112,4 +115,36 @@ export function matchAction(e: KeyboardEvent, bindings: Record<Action, string>):
     if (bindings[a] === combo) return a;
   }
   return null;
+}
+
+// ---------- 标签页快速定位（主修饰键 + 数字键）----------
+
+/** 设置界面展示的几个主修饰键选项（不提供单独 Alt：Alt+数字被桌面/终端大量占用） */
+export const QUICK_SWITCH_MODIFIERS: Array<{ value: QuickSwitchModifier; label: string }> = [
+  { value: "ctrl", label: "Ctrl" },
+  { value: "ctrlShift", label: "Ctrl+Shift" },
+  { value: "ctrlAlt", label: "Ctrl+Alt" },
+];
+
+/** 非法/缺失值收敛为默认 ctrl（与后端反序列化同一判据，防两处漂移） */
+export function normalizeQuickSwitchModifier(v: unknown): QuickSwitchModifier {
+  return v === "ctrlShift" || v === "ctrlAlt" ? v : "ctrl";
+}
+
+/**
+ * 事件是否命中「主修饰键 + 数字键」，命中返回 0 起始的标签页序号（1–9 → 0..8，0 → 9），
+ * 否则 null。修饰键是**精确匹配**：不允许多余的 Shift/Alt/Meta（否则 Ctrl+Shift+1
+ * 与 Ctrl+1 会混作一谈）。主键盘 Digit 与小键盘 Numpad 同义。
+ */
+export function quickSwitchTarget(e: KeyboardEvent, modifier: QuickSwitchModifier): number | null {
+  if (!e.ctrlKey || e.metaKey) return null;
+  const wantShift = modifier === "ctrlShift";
+  const wantAlt = modifier === "ctrlAlt";
+  if (e.shiftKey !== wantShift || e.altKey !== wantAlt) return null;
+  let digit: string | null = null;
+  if (/^Digit[0-9]$/.test(e.code) || /^Numpad[0-9]$/.test(e.code)) {
+    digit = e.code.slice(-1);
+  }
+  if (digit === null) return null;
+  return digit === "0" ? 9 : Number(digit) - 1;
 }

@@ -21,7 +21,9 @@ import {
   remoteBackendFor,
   type ExplorerBackend,
 } from "./explorer";
-import { type Action, matchAction, resolveBindings } from "./keybindings";
+import {
+  type Action, matchAction, normalizeQuickSwitchModifier, quickSwitchTarget, resolveBindings,
+} from "./keybindings";
 import { feedPane } from "./feed";
 import { initPanelResize } from "./panelResize";
 import { followRect, type RectFollower } from "./overlayFollower";
@@ -2482,6 +2484,28 @@ async function bootstrap() {
     // 去重：同一 KeyboardEvent 可能既经 pane.onAppKey（终端聚焦）又冒泡到 window 兜底，
     // 两条路径共享同一事件对象，打标记确保一次按键只执行一次动作（修复分屏被创建两次）。
     if ((e as { __lioHandled?: boolean }).__lioHandled) return false;
+    // 标签页快速定位（主修饰键 + 数字键，1–9，0 表示第 10 个）。
+    // ⚠ 排在 repeat / 弹窗守卫之前：命中即必须吞掉事件（preventDefault + 返回 true），
+    //   即使长按重复、弹窗打开、没有目标标签也绝不能放行 —— Ctrl+3 会被 xterm 译成
+    //   ESC 透传 shell，readline 把 ESC 当 Meta 前缀，后续按键被解释成 M-r（清行）/
+    //   M-DEL（删词），这正是「按 Ctrl+3 清空输入」的根因。
+    const qsIdx = quickSwitchTarget(e, normalizeQuickSwitchModifier(getSettings().quickSwitchModifier));
+    if (qsIdx !== null) {
+      (e as { __lioHandled?: boolean }).__lioHandled = true;
+      e.preventDefault();
+      // 只吞不切：长按的自动重复（一次长按只切一次）、或弹窗打开时
+      if (!e.repeat && !document.querySelector(".modal-overlay")) {
+        const target = tabs.tabs[qsIdx];
+        if (target) {
+          // 在 dock 里按数字直达：与在卡片上点选同一语义 —— 先收起浮层再切换
+          if (dock.isOpen) dock.hide();
+          // 目标已是当前 tab：不重复 activate（否则每次都会触发 blur + 会话快照）
+          if (target.id !== tabs.activeTabId) tabs.activate(target.id);
+        }
+        // 超出标签数：静默不切换（也不提示）
+      }
+      return true;
+    }
     // 忽略操作系统按键自动重复：一次长按不应连开多个标签页/多次切分/多次切换
     // （修复「快捷键容易连续出现 2 个标签页」——按住 Ctrl+Shift+T 稍久即触发多次 keydown）
     if (e.repeat) return false;

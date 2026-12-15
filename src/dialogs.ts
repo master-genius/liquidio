@@ -5,7 +5,8 @@ import { getSettings, loadSettings, updateSettings, sanitizeScrollback } from ".
 import { allThemes, BUILTIN_THEMES, normalizeOverlayMaterial, resolveTheme } from "./themes";
 import { confirmDialog, customSelect, showMenu, toast, baseName, type CSOption } from "./ui";
 import {
-  ACTIONS, comboToLabel, DEFAULT_KEYBINDINGS, eventToCombo, resolveBindings, type Action,
+  ACTIONS, comboToLabel, DEFAULT_KEYBINDINGS, eventToCombo, normalizeQuickSwitchModifier,
+  QUICK_SWITCH_MODIFIERS, quickSwitchTarget, resolveBindings, type Action,
 } from "./keybindings";
 import type { ConnParams, Profile, Settings, ThemeDef, WallpaperSource } from "./types";
 
@@ -685,6 +686,11 @@ export function showSettingsDialog() {
         <section data-pane="keys">
           <h4>快捷键</h4>
           <p class="section-desc">点击右侧组合键即可修改；按下新组合键生效，Esc 取消。终端聚焦时快捷键优先于 shell。</p>
+          <div class="settings-field">
+            <span>标签页快速定位（数字键 1–9，0 表示第 10 个）</span>
+            <div class="quick-switch-picker"></div>
+            <p class="section-desc">按住所选修饰键再按数字键，直接切到第 N 个标签页；超出当前标签数不切换也不提示。仅在 LiquidIO 窗口聚焦时生效，不注册系统全局热键。不提供单独 Alt（Alt+数字在桌面与终端中占用较多）。</p>
+          </div>
           <div class="keybind-list"></div>
           <div class="modal-actions" style="margin-top:8px">
             <button type="button" class="btn kb-reset">恢复默认快捷键</button>
@@ -1289,6 +1295,27 @@ export function showSettingsDialog() {
   );
   q<HTMLElement>('.cs-mount[data-cs="newTabMode"]').appendChild(newTabModeSel.el);
 
+  // ---------- 标签页快速定位：主修饰键三选一 ----------
+  let quickSwitchModifier = normalizeQuickSwitchModifier(s.quickSwitchModifier);
+  // 主修饰键选择器：分段按钮组（复用 .mat-opt 观感）
+  const qsPicker = q<HTMLElement>(".quick-switch-picker");
+  const renderQuickSwitch = () => {
+    qsPicker.textContent = "";
+    for (const opt of QUICK_SWITCH_MODIFIERS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mat-opt" + (opt.value === quickSwitchModifier ? " selected" : "");
+      b.textContent = opt.label;
+      b.addEventListener("click", () => {
+        quickSwitchModifier = opt.value;
+        renderQuickSwitch();
+        commit();
+      });
+      qsPicker.appendChild(b);
+    }
+  };
+  renderQuickSwitch();
+
   // ---------- 快捷键编辑 ----------
   let kbOverrides: Record<string, string> = { ...s.keybindings };
   const kbList = q<HTMLElement>(".keybind-list");
@@ -1340,6 +1367,18 @@ export function showSettingsDialog() {
         renderKeybinds();
         return;
       }
+      // 数字键 + 主修饰键是「标签页快速定位」的保留键位；绑定到其它动作会被分发层抢先拦截，
+      // 表现为「设了却永不触发」—— 在捕获阶段直接拒绝，避免静默失效。
+      if (
+        quickSwitchTarget(ev, "ctrl") !== null ||
+        quickSwitchTarget(ev, "ctrlShift") !== null ||
+        quickSwitchTarget(ev, "ctrlAlt") !== null
+      ) {
+        toast("数字键 1–9 / 0 已用于标签页快速定位，请换一个组合键", true);
+        cleanup();
+        renderKeybinds();
+        return;
+      }
       const combo = eventToCombo(ev);
       // 该组合若已被其它动作占用，先解绑对方（避免两动作同组合导致其一永久失效）
       const eff = resolveBindings(kbOverrides);
@@ -1365,8 +1404,11 @@ export function showSettingsDialog() {
   requestAnimationFrame(renderKeybinds);
   q<HTMLButtonElement>(".kb-reset").addEventListener("click", () => {
     kbOverrides = {};
-    void updateSettings({ keybindings: {} });
+    // 恢复默认快捷键同时把快速定位的修饰键归位（用户明确的选择：一并重置为 Ctrl）
+    quickSwitchModifier = "ctrl";
+    void updateSettings({ keybindings: {}, quickSwitchModifier });
     renderKeybinds();
+    renderQuickSwitch();
   });
 
   // 当前选中主题 id（由色板卡片维护，切换主题仅 patch theme，不动透明度/模糊）
@@ -1497,6 +1539,7 @@ export function showSettingsDialog() {
       glassBlur: Math.max(0, Math.min(120, Math.round(parseFloat(input("glassBlur").value) || 0))),
       cursorStyle,
       cursorColor,
+      quickSwitchModifier,
       newTabMode: newTabModeSel.getValue() as "local" | "dialog",
       autoReconnect: input("autoReconnect").checked,
       showScrollbar: input("showScrollbar").checked,
