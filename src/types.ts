@@ -10,6 +10,10 @@
  *    · 清除 #app[data-wallpaper]，让「背景不透明度 + 磨砂」重新接管终端底色 */
 export type WallpaperSource = "off" | "builtinImage" | "builtinHtml" | "directory" | "combo";
 
+/** 标签页快速定位（数字键 1–9，0 表示第 10 个）的主修饰键。
+ *  与后端 settings::QuickSwitchModifier 的序列化字符串一一对应（camelCase）。 */
+export type QuickSwitchModifier = "ctrl" | "ctrlShift" | "ctrlAlt";
+
 export interface Profile {
   id: string;
   name: string;
@@ -104,6 +108,8 @@ export interface Settings {
   cursorColor: string | null;
   /** 自定义快捷键：动作 → 组合键（仅存覆盖项） */
   keybindings: Record<string, string>;
+  /** 标签页快速定位（数字键）的主修饰键，默认 "ctrl" */
+  quickSwitchModifier: QuickSwitchModifier;
   /** 是否启用最小对比度提亮（MCR） */
   mcrEnabled: boolean;
   /** MCR 最大值（1.1–2.0，默认 1.6） */

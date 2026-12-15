@@ -2505,6 +2505,14 @@ input[type="checkbox"] {
   margin-top: 6px;
 }
 
+/* 标签页快速定位修饰键三选一：与分割线选择器同一套分段按钮观感 */
+.quick-switch-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
 .mat-opt {
   border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
   background: color-mix(in srgb, var(--term-fg) 5%, transparent);

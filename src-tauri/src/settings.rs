@@ -162,6 +162,10 @@ pub struct Settings {
     /// 自定义快捷键：动作 → 组合键（仅存与默认不同的覆盖项）
     #[serde(default)]
     pub keybindings: std::collections::HashMap<String, String>,
+    /// 标签页快速定位（数字键 1–9，0 表示第 10 个）的主修饰键。
+    /// 不用单键 Alt：Alt+数字在桌面环境/终端里占用多。
+    #[serde(default)]
+    pub quick_switch_modifier: QuickSwitchModifier,
     /// 是否启用最小对比度提亮（MCR）
     #[serde(default = "default_mcr_enabled")]
     pub mcr_enabled: bool,
@@ -304,6 +308,52 @@ impl TryFrom<String> for WallpaperSource {
 fn default_mcr_max() -> f64 {
     1.6
 }
+/// 标签页快速定位（数字键）的主修饰键。
+///
+/// 与 `OverlayMaterial` 同一套收敛策略：非法值在**反序列化阶段**收敛为 Ctrl，
+/// 不让手改坏的 settings.json 拖垮整份配置。序列化为 camelCase 字符串，
+/// 与前端 union 一一对应（"ctrl" | "ctrlShift" | "ctrlAlt"）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", try_from = "String", into = "String")]
+pub enum QuickSwitchModifier {
+    Ctrl,
+    CtrlShift,
+    CtrlAlt,
+}
+
+impl Default for QuickSwitchModifier {
+    fn default() -> Self {
+        Self::Ctrl
+    }
+}
+
+impl std::fmt::Display for QuickSwitchModifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ctrl => "ctrl",
+            Self::CtrlShift => "ctrlShift",
+            Self::CtrlAlt => "ctrlAlt",
+        })
+    }
+}
+
+impl From<QuickSwitchModifier> for String {
+    fn from(m: QuickSwitchModifier) -> Self {
+        m.to_string()
+    }
+}
+
+impl TryFrom<String> for QuickSwitchModifier {
+    type Error = std::convert::Infallible;
+    /// 非法值不报错，降级为默认档 Ctrl（最常用、且不依赖 Shift/Alt 组合）。
+    fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
+        Ok(match s.as_str() {
+            "ctrlShift" => Self::CtrlShift,
+            "ctrlAlt" => Self::CtrlAlt,
+            _ => Self::Ctrl,
+        })
+    }
+}
 /// 覆盖层材质。用枚举而非 String：非法值在**反序列化阶段**就收敛为 None，
 /// 而不是散落在读路径/写路径/前端三处各归一一次（那正是漂移的来源）。
 /// 序列化仍是 "none"/"blur"/"liquid" 三个字符串，与前端 union 一一对应。
@@ -408,6 +458,7 @@ impl Default for Settings {
             cursor_style: "block".into(),
             cursor_color: None,
             keybindings: std::collections::HashMap::new(),
+            quick_switch_modifier: QuickSwitchModifier::default(),
             mcr_enabled: true,
             mcr_max: 1.6,
             shell: String::new(),
@@ -1322,6 +1373,33 @@ pub(crate) mod tests {
         // 旧配置无此字段 → serde default 补默认，不得反序列化失败
         let s: Settings = serde_json::from_str(r#"{"opacity":0.8}"#).unwrap();
         assert_eq!(s.divider_style, "default");
+    }
+
+    /// 快速定位修饰键：三个合法值原样往返；非法值降级 Ctrl；
+    /// 旧配置缺字段走默认；序列化为前端 union 一字不差的 camelCase 字符串。
+    #[test]
+    fn quick_switch_modifier_round_trips() {
+        for (raw, want, ser) in [
+            (r#""ctrl""#, QuickSwitchModifier::Ctrl, r#""ctrl""#),
+            (r#""ctrlShift""#, QuickSwitchModifier::CtrlShift, r#""ctrlShift""#),
+            (r#""ctrlAlt""#, QuickSwitchModifier::CtrlAlt, r#""ctrlAlt""#),
+        ] {
+            let m: QuickSwitchModifier = serde_json::from_str(raw).expect("合法值应能反序列化");
+            assert_eq!(m, want, "输入={raw}");
+            assert_eq!(serde_json::to_string(&m).unwrap(), ser, "序列化必须与前端 union 一致");
+        }
+        for bad in [r#""alt""#, r#""Ctrl""#, r#""ctrl shift""#, r#""""#, r#""bogus""#] {
+            let m: QuickSwitchModifier = serde_json::from_str(bad).expect("非法值不应导致反序列化失败");
+            assert_eq!(m, QuickSwitchModifier::Ctrl, "非法输入必须降级 Ctrl: {bad}");
+        }
+        // 旧配置缺字段 → serde default 补默认
+        let s: Settings = serde_json::from_str(r#"{"opacity":0.8}"#).unwrap();
+        assert_eq!(s.quick_switch_modifier, QuickSwitchModifier::Ctrl);
+        assert_eq!(Settings::default().quick_switch_modifier, QuickSwitchModifier::Ctrl);
+        // 非法值不得拖垮整份配置
+        let s: Settings = serde_json::from_str(r#"{"opacity":0.71,"quickSwitchModifier":"glass"}"#).unwrap();
+        assert_eq!(s.opacity, 0.71);
+        assert_eq!(s.quick_switch_modifier, QuickSwitchModifier::Ctrl);
     }
 
     /// 会话快照必须兼容旧裸数组格式：升级后首次启动不能丢会话。
