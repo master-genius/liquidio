@@ -171,7 +171,7 @@ export const api = {
   webprocessRss: () => invoke<{ rss: number; threshold: number }>("webprocess_rss"),
   sysStats: () => invoke<SysStats>("sys_stats"),
 
-  /** 以 base64 读取文件内容（供 Agent 图片上传使用） */
+  /** 以 base64 读取文件内容（壁纸图片加载使用） */
   readFileBase64: (path: string, maxBytes: number) => invoke<string>("read_file_base64", { path, maxBytes }),
 
   paneSetCwd: (paneId: string, cwd: string) =>
