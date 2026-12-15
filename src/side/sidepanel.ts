@@ -16,7 +16,7 @@
  *   · 各块 contain: layout style paint。
  */
 
-import type { Settings, SideBlock } from "../types";
+import type { SideBlock, SidePanelConfig, SidePanelPatch } from "../types";
 import type { Tab, TabManager } from "../tabs";
 import { showMenu } from "../ui";
 import {
@@ -29,12 +29,13 @@ import { tabsWidget } from "./widgets/tabs";
 import { mountSymbols } from "./widgets/symbols";
 import { mountCalc } from "./widgets/calc";
 import { mountNotesList } from "./widgets/notes";
+import { getInstanceSlot } from "./config-store";
 
 export interface SidePanelHost {
   tabs: TabManager;
   requestCloseTab: (tab: Tab) => void;
-  /** 写回 settings（由 main 的 updateSettings 合并） */
-  commit: (patch: Partial<Settings>) => void;
+  /** 增量写回本实例的侧面板配置（sidepanel-<slot>.json，只发变化的字段） */
+  commit: (patch: SidePanelPatch) => void;
 }
 
 export class SidePanel {
@@ -61,6 +62,16 @@ export class SidePanel {
     this.divider = document.getElementById("side-divider")!;
     this.lockBtn = document.getElementById("side-lock") as HTMLButtonElement;
 
+    // 底部实例号（侧栏配置按 slot 分片 → 让用户看见「这是第几个实例」）
+    const inst = document.getElementById("side-instance");
+    if (inst) {
+      const slot = getInstanceSlot();
+      inst.textContent = slot === null ? "" : `#${slot}`;
+      inst.title = slot === null
+        ? "侧栏配置按实例独立保存"
+        : `侧栏配置属于实例 #${slot}（sidepanel-${slot}.json）`;
+    }
+
     this.wireDrag();
     this.lockBtn.addEventListener("click", () => this.setEditing(!this.editing));
 
@@ -85,13 +96,13 @@ export class SidePanel {
     registerWidget({ id: "notes", title: "微记录", mount: mountNotesList });
   }
 
-  /** 设置热应用：由 main 的 onSettingsChange 每次调用 */
-  apply(s: Settings): void {
-    this.enabled = s.sidePanelEnabled ?? true;
-    this.position = s.sidePanelPosition === "right" ? "right" : "left";
-    this.width = Math.min(0.35, Math.max(0.10, Number.isFinite(s.sidePanelWidth) ? s.sidePanelWidth : 0.20));
-    this.opacity = Math.min(1, Math.max(0, Number.isFinite(s.sidePanelOpacity) ? s.sidePanelOpacity : 0.5));
-    const nextBlocks = sanitizeLayout(s.sidePanelBlocks);
+  /** 配置应用的唯一入口：由 main 订阅 side config store 后调用 */
+  apply(s: SidePanelConfig): void {
+    this.enabled = s.enabled ?? true;
+    this.position = s.position === "right" ? "right" : "left";
+    this.width = Math.min(0.35, Math.max(0.10, Number.isFinite(s.width) ? s.width : 0.20));
+    this.opacity = Math.min(1, Math.max(0, Number.isFinite(s.opacity) ? s.opacity : 0));
+    const nextBlocks = sanitizeLayout(s.blocks);
     const blocksChanged = JSON.stringify(nextBlocks) !== JSON.stringify(this.blocks);
 
     this.wrap.dataset.side = this.position;
@@ -125,7 +136,7 @@ export class SidePanel {
   }
 
   private persistBlocks(): void {
-    this.host.commit({ sidePanelBlocks: this.blocks });
+    this.host.commit({ blocks: this.blocks });
   }
 
   /* ---------------- 拖拽调宽 ---------------- */
@@ -158,7 +169,7 @@ export class SidePanel {
         document.body.style.userSelect = "";
         window.removeEventListener("pointermove", move);
         window.removeEventListener("pointerup", up);
-        this.host.commit({ sidePanelWidth: this.width });
+        this.host.commit({ width: this.width });
       };
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", up);
@@ -210,7 +221,7 @@ export class SidePanel {
         tools.className = "side-edit-tools";
         const rep = document.createElement("button");
         rep.type = "button";
-        rep.className = "side-edit-btn";
+        rep.className = "side-edit-btn replace";
         rep.textContent = "替换";
         rep.title = "替换此块组件";
         rep.addEventListener("click", (e) => {
@@ -224,7 +235,7 @@ export class SidePanel {
         });
         const del = document.createElement("button");
         del.type = "button";
-        del.className = "side-edit-btn";
+        del.className = "side-edit-btn danger";
         del.textContent = "×";
         del.title = "移除此块";
         del.addEventListener("click", (e) => {

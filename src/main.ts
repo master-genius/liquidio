@@ -7,7 +7,7 @@ import "./styles.css";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { availableMonitors, getCurrentWindow } from "@tauri-apps/api/window";
 import { api, events, b64encode } from "./ipc";
-import { activeTheme, computeMcr, fontStack, getSettings, loadSettings, onSettingsChange, sanitizeScrollback, updateSettings } from "./settings";
+import { activeTheme, computeMcr, fontStack, getSettings, loadSettings, onSettingsChange, sanitizeScrollback } from "./settings";
 import { TabManager, type Tab } from "./tabs";
 import { TabDock } from "./dock";
 import { Pane, type LiosshSpec, type HfileSpec, type HctlSpec } from "./pane";
@@ -27,6 +27,7 @@ import {
 import { feedPane } from "./feed";
 import { initPanelResize } from "./panelResize";
 import { SidePanel } from "./side/sidepanel";
+import { loadSidePanelConfig, onSidePanelChange, patchSidePanelConfig, setInstanceSlot } from "./side/config-store";
 import {
   dueNotes, loadNotes, markReminderFired, startNotesScheduler, upsertNote,
 } from "./side/notes-store";
@@ -51,7 +52,8 @@ async function bootstrap() {
   await loadSettings();
   // 多实例 slot 分配：每个 liquidio 进程拿独立 slot，session 按 slot 分片持久化。
   // 失败不阻塞启动（退化为本进程不持久化，不影响其它实例）。
-  await api.sessionAcquire().catch(() => {});
+  const slot = await api.sessionAcquire().catch(() => null);
+  setInstanceSlot(slot);
 
   // 等内置字体就绪再创建终端，避免 xterm 用回退字体测量出错误的单元格宽度。
   // 覆盖默认字体名（含「字重并入名字」别名），确保首帧用正确字体测量单元格。
@@ -103,16 +105,16 @@ async function bootstrap() {
   tabs.onTabsChanged = syncTabCounter;
   syncTabCounter();
 
-  // ---------- 侧面板（唯一侧栏槽位）+ 微记录提醒调度 ----------
+  // ---------- 侧面板（唯一侧栏槽位；配置按实例 slot 分片）+ 微记录提醒调度 ----------
   // ⚠ 提醒调度器放应用级（不是侧栏组件里）：侧栏关闭/切走时提醒仍要生效。
   SidePanel.registerBuiltins();
   const sidePanel = new SidePanel({
     tabs,
     requestCloseTab: (tab) => void requestCloseTab(tab),
-    commit: (patch) => void updateSettings(patch),
+    commit: (patch) => void patchSidePanelConfig(patch),
   });
-  sidePanel.apply(getSettings());
-  onSettingsChange((s) => sidePanel.apply(s));
+  void loadSidePanelConfig().then((cfg) => sidePanel.apply(cfg));
+  onSidePanelChange((cfg) => sidePanel.apply(cfg));
   void loadNotes().then(() => {
     // 启动后 2s 补查一次（覆盖关机期间错过的提醒），随后进入 20s 轮询
     window.setTimeout(() => {

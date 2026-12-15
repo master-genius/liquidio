@@ -126,7 +126,7 @@ export function mountFuncContainer(
     if (ctx.editing) {
       const rep = document.createElement("button");
       rep.type = "button";
-      rep.className = "side-edit-btn";
+      rep.className = "side-edit-btn replace";
       rep.textContent = "替换";
       rep.title = "替换此页签的组件";
       rep.addEventListener("click", (e) => {
@@ -141,7 +141,7 @@ export function mountFuncContainer(
       });
       const del = document.createElement("button");
       del.type = "button";
-      del.className = "side-edit-btn";
+      del.className = "side-edit-btn danger";
       del.textContent = "×";
       del.title = "移除此页签";
       del.addEventListener("click", (e) => {

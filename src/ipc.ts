@@ -15,6 +15,8 @@ import type {
   SessionTab,
   SessionSnapshot,
   Settings,
+  SidePanelConfig,
+  SidePanelPatch,
   TransferProgressEvent,
   WallpaperSource,
 } from "./types";
@@ -65,6 +67,12 @@ export const api = {
   sessionGet: () => invoke<SessionSnapshot>("session_get"),
   sessionSet: (tabs: SessionTab[], active: number | null) =>
     invoke<void>("session_set", { tabs, active }),
+
+  /** 侧面板配置（按实例 slot 分片，与 session 同语义） */
+  sidePanelGet: () => invoke<SidePanelConfig>("sidepanel_get"),
+  /** 增量更新：只发要改的字段，返回合并后的最新配置（后端 flock+归一） */
+  sidePanelPatch: (patch: SidePanelPatch) =>
+    invoke<SidePanelConfig>("sidepanel_patch", { patch }),
 
   sshConnect: (params: ConnParams) => invoke<string>("ssh_connect", { params }),
   /** 请求放弃连接。返回 true=已拆除；false=已记账，等传输结束/引用归零后自动拆除 */

@@ -138,16 +138,32 @@ export interface Settings {
   glassAlpha: number;
   /** 终端玻璃模糊半径 px（0–120，默认 25）。只影响终端，不动面板 */
   glassBlur: number;
-  /** 侧面板：是否显示（默认开启） */
-  sidePanelEnabled: boolean;
-  /** 侧面板位置：左侧还是右侧（默认 "left"） */
-  sidePanelPosition: "left" | "right";
-  /** 侧面板宽度占内容区比例（0.10–0.35，默认 0.20） */
-  sidePanelWidth: number;
-  /** 侧面板不透明度 0–1（默认 0.5，与终端观感同档） */
-  sidePanelOpacity: number;
-  /** 侧面板组件布局（后端不解释结构，前端 sanitizeLayout 校验） */
-  sidePanelBlocks: SideBlock[];
+}
+
+/**
+ * 侧面板配置：**按实例（slot）分片**（sidepanel-<slot>.json），与 session 同一套语义。
+ * 后端 `SidePanelConfig` 序列化为 camelCase；各实例互不覆盖。
+ */
+export interface SidePanelConfig {
+  /** 是否显示（默认开启） */
+  enabled: boolean;
+  /** 位置：左侧还是右侧（默认 "left"） */
+  position: "left" | "right";
+  /** 宽度占内容区比例（0.10–0.35，默认 0.20） */
+  width: number;
+  /** 不透明度 0–1（默认 0 = 不铺底色、与终端完全一致；>0 额外叠一层主题底色） */
+  opacity: number;
+  /** 组件布局（后端不解释结构，前端 sanitizeLayout 校验） */
+  blocks: SideBlock[];
+}
+
+/** 侧面板配置增量补丁：只发要改的字段（undefined = 不改） */
+export interface SidePanelPatch {
+  enabled?: boolean;
+  position?: "left" | "right";
+  width?: number;
+  opacity?: number;
+  blocks?: SideBlock[];
 }
 
 /** 微记录提醒状态。有效时间 = snoozeUntil ?? dueAt；
