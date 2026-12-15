@@ -7,7 +7,7 @@ import "./styles.css";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { availableMonitors, getCurrentWindow } from "@tauri-apps/api/window";
 import { api, events, b64encode } from "./ipc";
-import { loadSettings, getSettings, onSettingsChange, activeTheme, fontStack, computeMcr, sanitizeScrollback } from "./settings";
+import { activeTheme, computeMcr, fontStack, getSettings, loadSettings, onSettingsChange, sanitizeScrollback, updateSettings } from "./settings";
 import { TabManager, type Tab } from "./tabs";
 import { TabDock } from "./dock";
 import { Pane, type LiosshSpec, type HfileSpec, type HctlSpec } from "./pane";
@@ -26,6 +26,11 @@ import {
 } from "./keybindings";
 import { feedPane } from "./feed";
 import { initPanelResize } from "./panelResize";
+import { SidePanel } from "./side/sidepanel";
+import {
+  dueNotes, loadNotes, markReminderFired, startNotesScheduler, upsertNote,
+} from "./side/notes-store";
+import { showNoteReminder } from "./side/widgets/notes";
 import { followRect, type RectFollower } from "./overlayFollower";
 import {
   baseName,
@@ -97,6 +102,28 @@ async function bootstrap() {
   };
   tabs.onTabsChanged = syncTabCounter;
   syncTabCounter();
+
+  // ---------- 侧面板（唯一侧栏槽位）+ 微记录提醒调度 ----------
+  // ⚠ 提醒调度器放应用级（不是侧栏组件里）：侧栏关闭/切走时提醒仍要生效。
+  SidePanel.registerBuiltins();
+  const sidePanel = new SidePanel({
+    tabs,
+    requestCloseTab: (tab) => void requestCloseTab(tab),
+    commit: (patch) => void updateSettings(patch),
+  });
+  sidePanel.apply(getSettings());
+  onSettingsChange((s) => sidePanel.apply(s));
+  void loadNotes().then(() => {
+    // 启动后 2s 补查一次（覆盖关机期间错过的提醒），随后进入 20s 轮询
+    window.setTimeout(() => {
+      const now = Date.now();
+      for (const n of dueNotes(now)) {
+        upsertNote(markReminderFired(n, now));
+        showNoteReminder(n);
+      }
+    }, 2000);
+  });
+  startNotesScheduler((n) => showNoteReminder(n));
 
   // ---------- 连接与标签页 ----------
 
@@ -675,10 +702,16 @@ async function bootstrap() {
   };
 
   const requestCloseTab = async (tab: Tab) => {
-    if (tabs.hasBusyPane(tab)) {
+    if (tabs.needsCloseConfirm(tab)) {
+      const panes = tab.layout.panes();
+      const hasSsh = panes.some((p) => !p.isLocal);
+      const busy = panes.some((p) => p.busy);
+      const why = hasSsh && busy ? "包含 SSH 连接且可能有程序正在运行"
+        : hasSsh ? "包含 SSH 连接"
+        : "中可能有程序正在运行";
       const ok = await confirmDialog(
         "关闭标签页",
-        `“${tab.title}”中可能有程序正在运行，确定要关闭吗？`,
+        `“${tab.title}”${why}，确定要关闭吗？`,
       );
       if (!ok) return;
     }

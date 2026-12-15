@@ -88,6 +88,8 @@ export class TabManager {
    * 语义比「当前是第几个 tab」更重。混用会让计数器在拖分割线时也被刷新。
    */
   onTabsChanged: (() => void) | null = null;
+  /** 某个 tab 的标题字符串变了（`setLabel` 里触发；供侧栏标签页列表块增量刷新） */
+  onTabLabelChanged: ((tab: Tab) => void) | null = null;
 
   constructor(tabBar: HTMLElement, content: HTMLElement) {
     this.tabBar = tabBar;
@@ -120,6 +122,7 @@ export class TabManager {
   setLabel(tab: Tab, full: string): void {
     tab.fullTitle = full;
     this.applyLabel(tab);
+    this.onTabLabelChanged?.(tab);
   }
 
   /** 重新截断所有标签（宽度可能因窗口缩放/标签数量/平分模式改变） */
@@ -567,6 +570,16 @@ export class TabManager {
   /** tab 内是否有疑似运行中的程序（busy 启发式） */
   hasBusyPane(tab: Tab): boolean {
     return tab.layout.panes().some((p) => p.busy);
+  }
+
+  /**
+   * 关闭该 tab 前是否需要弹出确认。
+   * 判据（与用户裁定一致）：任一 pane 是 SSH 连接（含 liossh park 期间的远程 connect）
+   * 或正在运行命令（pane.busy 启发式）→ 需要确认。
+   * 纯本地且空闲的 tab 可直接关闭。
+   */
+  needsCloseConfirm(tab: Tab): boolean {
+    return tab.layout.panes().some((p) => p.busy || !p.isLocal);
   }
 
   /** 关闭标签页。忙碌确认由调用方（main.ts requestCloseTab / requestClosePane）负责。 */

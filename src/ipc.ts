@@ -7,6 +7,7 @@ import type {
   ConnStateEvent,
   FileMeta,
   LocalEntry,
+  NoteItem,
   RemoteEntry,
   PaneEvent,
   Preview,
@@ -176,6 +177,14 @@ export const api = {
 
   paneSetCwd: (paneId: string, cwd: string) =>
     invoke<void>("pane_set_cwd", { paneId, cwd }),
+
+  /** 微记录（独立目录 ~/.config/liquidio/notes/，不进 settings.json） */
+  notesLoad: () => invoke<NoteItem[]>("notes_load"),
+  notesSave: (notes: NoteItem[]) => invoke<void>("notes_save", { notes }),
+  /** 把外部图片复制进 notes/images/，返回落点绝对路径 */
+  notesImportImage: (src: string) => invoke<string>("notes_import_image", { src }),
+  /** 删除 notes/images/ 内的图片（后端做路径校验） */
+  notesRemoveImage: (path: string) => invoke<void>("notes_remove_image", { path }),
 };
 
 export const events = {

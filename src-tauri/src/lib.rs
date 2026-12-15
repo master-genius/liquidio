@@ -3,6 +3,7 @@
 pub mod diag;
 pub mod error;
 pub mod fs;
+pub mod notes;
 pub mod settings;
 pub mod ssh;
 mod cache;
@@ -95,6 +96,9 @@ async fn settings_set(state: State<'_>, mut settings: Settings) -> Result<()> {
     // 覆盖层参数落盘前归一：材质是枚举，非法值在反序列化阶段已收敛；
     // 这里只剩半径需要钳制（不是枚举，无法在类型层表达区间）。
     settings.overlay_blur = settings::clamp_overlay_blur(settings.overlay_blur);
+    settings.side_panel_position = settings::normalize_side_panel_position(&settings.side_panel_position);
+    settings.side_panel_width = settings::clamp_side_panel_width(settings.side_panel_width);
+    settings.side_panel_opacity = settings::clamp_side_panel_opacity(settings.side_panel_opacity);
     let auto = settings.auto_reconnect;
     // 跨进程文件锁保护写入，防多进程同时改设置互相覆盖
     let s = settings.clone();
@@ -3160,6 +3164,10 @@ pub fn run() {
             restore_window_size,
             webprocess_rss,
             sys_stats,
+            notes::notes_load,
+            notes::notes_save,
+            notes::notes_import_image,
+            notes::notes_remove_image,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

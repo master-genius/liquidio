@@ -559,6 +559,20 @@ export function showSettingsDialog() {
           </div>
           <div class="theme-editor" style="display:none"></div>
         </section>
+        <section data-pane="basic">
+          <h4>侧面板</h4>
+          <p class="section-desc">侧栏只有一个槽位：可显示在终端左侧或右侧，宽度 10%–35%（也可拖拽分割条调整）。</p>
+          <label class="check"><input name="sidePanelEnabled" type="checkbox"> 显示侧面板</label>
+          <div class="settings-field">
+            <span>显示位置</span>
+            <div class="side-pos-picker"></div>
+          </div>
+          <label>宽度 <span class="side-width-val"></span>
+            <input name="sidePanelWidth" type="range" min="0.10" max="0.35" step="0.01"></label>
+          <label>不透明度 <span class="side-opacity-val"></span>
+            <input name="sidePanelOpacity" type="range" min="0" max="1" step="0.01"></label>
+          <p class="section-desc">背景与配色跟随终端主题（统一设置，不再单独区分）；这里只决定侧栏底色的不透明度。组件组合在侧栏底部的锁按钮解锁后编辑，随设置一起保存。</p>
+        </section>
         <section data-pane="terminal">
           <h4>窗口</h4>
           <p class="section-desc">终端背景只有底色不透明度与磨砂颗粒（其背后是窗口外桌面，无法被采样）；面板、菜单、弹窗等覆盖层的材质在下方单独选择。</p>
@@ -1081,6 +1095,48 @@ export function showSettingsDialog() {
   input("tabFontSize").value = s.tabFontSize ? String(s.tabFontSize) : "";
   input("tabBarFill").checked = s.tabBarFill;
   input("trackRemoteCwd").checked = s.trackRemoteCwd;
+
+  // ---------- 侧面板（基本设置末尾） ----------
+  let sidePanelPosition: "left" | "right" = s.sidePanelPosition === "right" ? "right" : "left";
+  const sidePosPicker = q<HTMLElement>(".side-pos-picker");
+  const renderSidePos = () => {
+    sidePosPicker.textContent = "";
+    const opts: Array<{ v: "left" | "right"; label: string }> = [
+      { v: "left", label: "左侧" },
+      { v: "right", label: "右侧" },
+    ];
+    for (const { v, label } of opts) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mat-opt" + (v === sidePanelPosition ? " selected" : "");
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        sidePanelPosition = v;
+        renderSidePos();
+        commit();
+      });
+      sidePosPicker.appendChild(b);
+    }
+  };
+  renderSidePos();
+  input("sidePanelEnabled").checked = s.sidePanelEnabled ?? true;
+  input("sidePanelWidth").value = String(s.sidePanelWidth ?? 0.20);
+  q<HTMLElement>(".side-width-val").textContent =
+    `${Math.round((s.sidePanelWidth ?? 0.20) * 100)}%`;
+  input("sidePanelOpacity").value = String(s.sidePanelOpacity ?? 0.5);
+  q<HTMLElement>(".side-opacity-val").textContent =
+    `${Math.round((s.sidePanelOpacity ?? 0.5) * 100)}%`;
+  input("sidePanelWidth").addEventListener("input", () => {
+    q<HTMLElement>(".side-width-val").textContent =
+      `${Math.round(parseFloat(input("sidePanelWidth").value) * 100)}%`;
+    debouncedCommit();
+  });
+  input("sidePanelOpacity").addEventListener("input", () => {
+    q<HTMLElement>(".side-opacity-val").textContent =
+      `${Math.round(parseFloat(input("sidePanelOpacity").value) * 100)}%`;
+    debouncedCommit();
+  });
+
   input("shell").value = s.shell ?? "";
   input("downloadDir").value = s.downloadDir;
   input("askDownloadLocation").checked = s.askDownloadLocation;
@@ -1556,6 +1612,10 @@ export function showSettingsDialog() {
       tabFontFamily: input("tabFontFamily").value,
       tabFontSize: parseInt(input("tabFontSize").value, 10) || 0,
       trackRemoteCwd: input("trackRemoteCwd").checked,
+      sidePanelEnabled: input("sidePanelEnabled").checked,
+      sidePanelPosition,
+      sidePanelWidth: Math.max(0.10, Math.min(0.35, parseFloat(input("sidePanelWidth").value) || 0.20)),
+      sidePanelOpacity: Math.max(0, Math.min(1, parseFloat(input("sidePanelOpacity").value) || 0)),
       shell: input("shell").value.trim(),
       downloadDir: input("downloadDir").value.trim(),
       askDownloadLocation: input("askDownloadLocation").checked,
