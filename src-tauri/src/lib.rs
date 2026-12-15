@@ -52,7 +52,7 @@ pub struct AppState {
 type State<'a> = tauri::State<'a, AppState>;
 
 impl AppState {
-    /// 获取连接（Agent 模块通过 app.state() 访问）
+    /// 按 conn_id 取已建立的连接句柄
     pub async fn get_conn(&self, conn_id: &str) -> Result<Arc<Connection>> {
         self.conns
             .lock()
@@ -2444,7 +2444,7 @@ fn read_feed_file(path: String) -> Result<String> {
     Ok(result?)
 }
 
-/// 以 base64 读取任意文件内容（供 Agent 图片上传等场景使用）。
+/// 以 base64 读取任意文件内容（壁纸图片加载等场景使用）。
 /// 限制 max_bytes（默认建议 10MB），返回 data: URL 格式的字符串。
 #[tauri::command]
 fn read_file_base64(path: String, max_bytes: u64) -> Result<String> {

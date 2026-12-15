@@ -738,12 +738,12 @@ interface TodoImage {
 #### 4.7.2 富文本：不要引入编辑器框架，走 Markdown 双栏
 
 `package.json` 里 **`marked@18` 与 `highlight.js@11` 已是 dependencies**，但当前**无人 import**
-（只有 `src/ai/renderer.ts` 读 `window.__marked_parse`，而 ai/ 目录已随 agent 下线不参与编译 —— 记忆已确认）。
+（历史遗留的 AI agent 模块已删除，本仓没有其它消费点）。
 本次正好把它们**重新接上，改为正规 ESM import**，零新增依赖：
 
 - 编辑区：`<textarea>` 写 Markdown + 工具条（粗体/列表/代码/插入图片）
 - 渲染区：`marked.parse()` → **必须过 sanitizer**，见 §4.7.4
-- 代码高亮：`hljs.highlightElement`（`ai/renderer.ts:96-98` 的写法可参考其块级分割思路）
+- 代码高亮：`hljs.highlightElement`（流式渲染的块级分割思路可参考原冻结块方案，已随旧 AI 模块删除）
 - 所见即所得（WYSIWYG）？**本次不做**。理由：contenteditable 在 WebKitGTK 上有 CJK 输入法的老问题——
   项目专门为它写了 `imeGuard.ts`（122 行）来治「重复上屏/带出历史」，那是终端的隐藏 textarea；
   换成真 contenteditable 等于把同一类坑再引一遍且更难治。**先双栏，验证需求后再考虑**。
