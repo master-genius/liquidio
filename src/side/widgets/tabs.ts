@@ -108,8 +108,22 @@ export function mountTabsList(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       const row = rows.get(tab.id);
       if (row && row !== list.children[all.length - 1]) list.appendChild(row);
     }
-    // 行数超过上限时出现滚动条：由 CSS max-height 控制，不需要 JS
-    list.style.maxHeight = "";
+    remeasureCap();
+  };
+
+  /** 按实测行高设置「最多 5 行」的 max-height（行高随 tab 字号变化，不能写死） */
+  const remeasureCap = () => {
+    const first = list.firstElementChild as HTMLElement | null;
+    if (!first) {
+      list.style.maxHeight = "";
+      return;
+    }
+    const rowH = first.offsetHeight;
+    if (rowH <= 0) return;   // 侧栏隐藏（display:none）时测不到，保留上次值
+    const cs = getComputedStyle(list);
+    const gap = parseFloat(cs.rowGap) || 0;
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    list.style.maxHeight = `${rowH * MAX_ROWS + gap * (MAX_ROWS - 1) + padY}px`;
   };
 
   const updateRow = (tab: Tab) => {
@@ -122,8 +136,14 @@ export function mountTabsList(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
 
   rebuild();
 
+  // 侧栏显示/隐藏或窗口缩放会改变实测行高（侧栏隐藏时 offsetHeight=0 测不到），
+  // 用 ResizeObserver 在尺寸真正变化时重新量一次上限。
+  const ro = new ResizeObserver(() => remeasureCap());
+  ro.observe(list);
+
   return {
     dispose() {
+      ro.disconnect();
       root.remove();
       rows.clear();
     },

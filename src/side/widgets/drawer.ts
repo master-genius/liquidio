@@ -78,7 +78,7 @@ export function mountDrawer(
       tools.className = "side-edit-tools";
       const del = document.createElement("button");
       del.type = "button";
-      del.className = "side-edit-btn";
+      del.className = "side-edit-btn danger";
       del.textContent = "×";
       del.title = "移除此组件";
       del.addEventListener("click", (e) => {

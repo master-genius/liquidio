@@ -96,9 +96,6 @@ async fn settings_set(state: State<'_>, mut settings: Settings) -> Result<()> {
     // 覆盖层参数落盘前归一：材质是枚举，非法值在反序列化阶段已收敛；
     // 这里只剩半径需要钳制（不是枚举，无法在类型层表达区间）。
     settings.overlay_blur = settings::clamp_overlay_blur(settings.overlay_blur);
-    settings.side_panel_position = settings::normalize_side_panel_position(&settings.side_panel_position);
-    settings.side_panel_width = settings::clamp_side_panel_width(settings.side_panel_width);
-    settings.side_panel_opacity = settings::clamp_side_panel_opacity(settings.side_panel_opacity);
     let auto = settings.auto_reconnect;
     // 跨进程文件锁保护写入，防多进程同时改设置互相覆盖
     let s = settings.clone();
@@ -256,6 +253,28 @@ async fn session_set(tabs: Vec<SessionTab>, active: Option<usize>, state: State<
         .ok_or_else(|| Error::msg("slot 未分配"))?
         .0;
     settings::save_session(slot, &tabs, active)
+}
+
+// ---------- 侧面板配置（按 slot 分片：sidepanel-<slot>.json）----------
+
+#[tauri::command]
+async fn sidepanel_get(state: State<'_>) -> Result<settings::SidePanelConfig> {
+    let guard = state.slot.lock().await;
+    let slot = guard
+        .as_ref()
+        .ok_or_else(|| Error::msg("slot 未分配"))?
+        .0;
+    Ok(settings::load_side_panel(slot))
+}
+
+#[tauri::command]
+async fn sidepanel_patch(patch: settings::SidePanelPatch, state: State<'_>) -> Result<settings::SidePanelConfig> {
+    let guard = state.slot.lock().await;
+    let slot = guard
+        .as_ref()
+        .ok_or_else(|| Error::msg("slot 未分配"))?
+        .0;
+    settings::patch_side_panel(slot, &patch)
 }
 
 // ---------- 连接生命周期 ----------
@@ -3115,6 +3134,8 @@ pub fn run() {
             session_release,
             session_get,
             session_set,
+            sidepanel_get,
+            sidepanel_patch,
             ssh_connect,
             ssh_disconnect,
             conn_has_transfers,

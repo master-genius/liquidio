@@ -222,22 +222,6 @@ pub struct Settings {
     /// 0 = 不模糊（纯半透明），120 = 极模糊。
     #[serde(default = "default_glass_blur")]
     pub glass_blur: u16,
-    /// 侧面板：是否显示（默认开启）
-    #[serde(default = "default_true")]
-    pub side_panel_enabled: bool,
-    /// 侧面板位置："left" | "right"（默认 "left"）
-    #[serde(default = "default_side_panel_position")]
-    pub side_panel_position: String,
-    /// 侧面板宽度（占内容区宽度比例 0.10–0.35，默认 0.20）
-    #[serde(default = "default_side_panel_width")]
-    pub side_panel_width: f64,
-    /// 侧面板不透明度 0–1（默认 0.5，与终端玻璃同观感；只作用于侧栏底色）
-    #[serde(default = "default_side_panel_opacity")]
-    pub side_panel_opacity: f64,
-    /// 侧面板组件布局：blocks 数组，后端不解释结构、原样透传；
-    /// 前端 `sanitizeLayout` 负责校验（唯一判据），缺省回默认 [{kind:"tabs"}]。
-    #[serde(default = "default_side_panel_blocks")]
-    pub side_panel_blocks: serde_json::Value,
 }
 
 fn default_mcr_enabled() -> bool {
@@ -495,12 +479,87 @@ impl Default for Settings {
             titlebar_alpha: default_titlebar_alpha(),
             glass_alpha: default_glass_alpha(),
             glass_blur: default_glass_blur(),
-            side_panel_enabled: true,
-            side_panel_position: default_side_panel_position(),
-            side_panel_width: default_side_panel_width(),
-            side_panel_opacity: default_side_panel_opacity(),
-            side_panel_blocks: default_side_panel_blocks(),
         }
+    }
+}
+
+/// 侧面板配置，**按 slot 分片**（sidepanel-<slot>.json）—— 与 session 同一套多实例语义：
+/// 每个实例各持一份，互不覆盖（不同实例可有不同的侧栏布局/宽度/位置）。
+///
+/// 1.3.8/1.3.9 曾把这些字段放在统一的 settings.json 里（多实例共享，改一处全实例变），
+/// 现改为实例级：`load_side_panel` 在 slot 0 首次读取时从旧 settings.json 迁移一次。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidePanelConfig {
+    /// 是否显示（默认开启）
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 位置："left" | "right"（默认 "left"）
+    #[serde(default = "default_side_panel_position")]
+    pub position: String,
+    /// 宽度占内容区比例（0.10–0.35，默认 0.20）
+    #[serde(default = "default_side_panel_width")]
+    pub width: f64,
+    /// 不透明度 0–1（默认 0 = 不铺底色、与终端一致；>0 额外叠一层主题底色）
+    #[serde(default = "default_side_panel_opacity")]
+    pub opacity: f64,
+    /// 组件布局：blocks 数组，后端不解释结构、原样透传；
+    /// 前端 `sanitizeLayout` 负责校验（唯一判据），缺省回默认 [{kind:"tabs"}]。
+    #[serde(default = "default_side_panel_blocks")]
+    pub blocks: serde_json::Value,
+}
+
+impl Default for SidePanelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: default_side_panel_position(),
+            width: default_side_panel_width(),
+            opacity: default_side_panel_opacity(),
+            blocks: default_side_panel_blocks(),
+        }
+    }
+}
+
+impl SidePanelConfig {
+    /// 归一：位置非法→left；宽度夹到 [0.10, 0.35]；不透明度夹到 [0, 1]（非有限值回默认）。
+    pub fn normalize(&mut self) {
+        self.position = normalize_side_panel_position(&self.position);
+        self.width = clamp_side_panel_width(self.width);
+        self.opacity = clamp_side_panel_opacity(self.opacity);
+    }
+}
+
+/// 侧面板的**增量补丁**：只覆盖出现的字段（None = 不改）。
+/// 拖宽度只发 width、设置弹窗只发四个基础项，互不覆盖对方刚改的字段。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidePanelPatch {
+    pub enabled: Option<bool>,
+    pub position: Option<String>,
+    pub width: Option<f64>,
+    pub opacity: Option<f64>,
+    pub blocks: Option<serde_json::Value>,
+}
+
+impl SidePanelConfig {
+    pub fn apply_patch(&mut self, p: &SidePanelPatch) {
+        if let Some(v) = p.enabled {
+            self.enabled = v;
+        }
+        if let Some(v) = &p.position {
+            self.position = v.clone();
+        }
+        if let Some(v) = p.width {
+            self.width = v;
+        }
+        if let Some(v) = p.opacity {
+            self.opacity = v;
+        }
+        if let Some(v) = &p.blocks {
+            self.blocks = v.clone();
+        }
+        self.normalize();
     }
 }
 
@@ -513,7 +572,7 @@ fn default_side_panel_width() -> f64 {
 }
 
 fn default_side_panel_opacity() -> f64 {
-    0.5
+    0.0
 }
 
 /// 默认侧栏布局：只有一个「标签页列表块」。
@@ -961,6 +1020,87 @@ pub fn save_session(slot: usize, tabs: &[SessionTab], active: Option<usize>) -> 
     write_json(&session_path(slot)?, &snap)
 }
 
+// ---------- 侧面板配置（按 slot 分片：sidepanel-<slot>.json）----------
+
+/// 侧面板配置路径：每个实例 slot 各一份，语义与 session-<slot>.json 一致。
+pub(crate) fn sidepanel_path(slot: usize) -> Result<PathBuf> {
+    Ok(config_dir()?.join(format!("sidepanel-{}.json", slot)))
+}
+
+/// 从旧版 settings.json 迁移侧面板字段（1.3.8/1.3.9 曾把它们放在统一 settings.json 里）。
+/// 返回 None 表示旧文件里没有这些字段（新装 / 未用过侧栏）→ 用默认值。
+fn legacy_side_panel_from_settings() -> Option<SidePanelConfig> {
+    let p = settings_path().ok()?;
+    let raw = read_json_value(&p)?;
+    let has_any = [
+        "sidePanelEnabled",
+        "sidePanelPosition",
+        "sidePanelWidth",
+        "sidePanelOpacity",
+        "sidePanelBlocks",
+    ]
+    .iter()
+    .any(|k| raw.get(*k).is_some());
+    if !has_any {
+        return None;
+    }
+    let mut cfg = SidePanelConfig::default();
+    if let Some(v) = raw.get("sidePanelEnabled").and_then(|v| v.as_bool()) {
+        cfg.enabled = v;
+    }
+    if let Some(v) = raw.get("sidePanelPosition").and_then(|v| v.as_str()) {
+        cfg.position = v.to_string();
+    }
+    if let Some(v) = raw.get("sidePanelWidth").and_then(|v| v.as_f64()) {
+        cfg.width = v;
+    }
+    if let Some(v) = raw.get("sidePanelOpacity").and_then(|v| v.as_f64()) {
+        cfg.opacity = v;
+    }
+    if let Some(v) = raw.get("sidePanelBlocks") {
+        if !v.is_null() {
+            cfg.blocks = v.clone();
+        }
+    }
+    // 旧 default 0.5 的语义迁移（与 migrate_side_panel_opacity 同一判据）
+    if (cfg.opacity - 0.5).abs() < f64::EPSILON {
+        cfg.opacity = 0.0;
+    }
+    cfg.normalize();
+    Some(cfg)
+}
+
+/// 读取该 slot 的侧面板配置。
+/// 文件不存在时：slot 0 尝试从旧 settings.json 迁移（仅一次，迁完写盘）；
+/// 其它 slot 用默认值（首次写盘后即独立）。损坏文件同 session 策略：.bak 保留 + 回默认。
+pub fn load_side_panel(slot: usize) -> SidePanelConfig {
+    let Ok(p) = sidepanel_path(slot) else {
+        return SidePanelConfig::default();
+    };
+    if !p.exists() {
+        if slot == 0 {
+            if let Some(legacy) = legacy_side_panel_from_settings() {
+                let _ = write_json(&p, &legacy);
+                return legacy;
+            }
+        }
+        return SidePanelConfig::default();
+    }
+    let mut cfg: SidePanelConfig = read_json_or_default(&p);
+    cfg.normalize();
+    cfg
+}
+
+/// 增量更新该 slot 的侧面板配置（flock 串行化 + 原子写），返回合并后的最新值。
+pub fn patch_side_panel(slot: usize, patch: &SidePanelPatch) -> Result<SidePanelConfig> {
+    let p = sidepanel_path(slot)?;
+    let out = update_locked_return::<SidePanelConfig, _>(&p, |v| {
+        v.apply_patch(patch);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 pub fn load() -> Settings {
     let Ok(p) = settings_path() else {
         return Settings::default();
@@ -989,9 +1129,6 @@ pub fn load() -> Settings {
     s.overlay_blur = clamp_overlay_blur(s.overlay_blur);
     s.overlay_alpha = clamp_overlay_alpha(s.overlay_alpha);
     s.divider_style = normalize_divider_style(&s.divider_style);
-    s.side_panel_position = normalize_side_panel_position(&s.side_panel_position);
-    s.side_panel_width = clamp_side_panel_width(s.side_panel_width);
-    s.side_panel_opacity = clamp_side_panel_opacity(s.side_panel_opacity);
     s
 }
 
@@ -1147,7 +1284,7 @@ pub(crate) fn clamp_side_panel_width(v: f64) -> f64 {
     v.clamp(0.10, 0.35)
 }
 
-/// 侧面板不透明度合法范围 [0, 1]；非有限值回默认 0.5。
+/// 侧面板不透明度合法范围 [0, 1]；非有限值回默认 0（= 与终端一致，不叠底色）。
 pub(crate) fn clamp_side_panel_opacity(v: f64) -> f64 {
     if !v.is_finite() {
         return default_side_panel_opacity();
@@ -2128,36 +2265,36 @@ pub(crate) mod tests {
         assert_eq!(s.glass_blur, 120, "非默认的合法值同样必须保留");
     }
 
-    /// 侧面板设置：默认值、camelCase 往返、缺字段回退、非法值归一。
+    /// 侧面板配置（实例级）：默认值、camelCase 往返、缺字段回退。
     #[test]
-    fn side_panel_settings_default_and_roundtrip() {
-        let d = Settings::default();
-        assert!(d.side_panel_enabled, "默认应开启侧面板");
-        assert_eq!(d.side_panel_position, "left");
-        assert_eq!(d.side_panel_width, 0.20);
-        assert_eq!(d.side_panel_opacity, 0.5);
-        assert_eq!(d.side_panel_blocks, serde_json::json!([{ "kind": "tabs" }]));
+    fn side_panel_config_default_and_roundtrip() {
+        let d = SidePanelConfig::default();
+        assert!(d.enabled, "默认应开启侧面板");
+        assert_eq!(d.position, "left");
+        assert_eq!(d.width, 0.20);
+        assert_eq!(d.opacity, 0.0, "默认 0 = 不叠底色、与终端完全一致");
+        assert_eq!(d.blocks, serde_json::json!([{ "kind": "tabs" }]));
 
-        // 显式改动 → camelCase 序列化 → 往返
-        let mut s = Settings::default();
-        s.side_panel_enabled = false;
-        s.side_panel_position = "right".into();
-        s.side_panel_width = 0.33;
-        s.side_panel_opacity = 0.8;
-        let json = serde_json::to_string(&s).expect("序列化失败");
-        assert!(json.contains("\"sidePanelEnabled\":false"), "实际 JSON: {json}");
-        assert!(json.contains("\"sidePanelPosition\":\"right\""));
-        let back: Settings = serde_json::from_str(&json).expect("反序列化失败");
-        assert!(!back.side_panel_enabled);
-        assert_eq!(back.side_panel_position, "right");
-        assert_eq!(back.side_panel_width, 0.33);
-        assert_eq!(back.side_panel_opacity, 0.8);
+        let mut c = SidePanelConfig::default();
+        c.enabled = false;
+        c.position = "right".into();
+        c.width = 0.33;
+        c.opacity = 0.8;
+        let json = serde_json::to_string(&c).expect("序列化失败");
+        assert!(json.contains("\"enabled\":false"), "实际 JSON: {json}");
+        assert!(json.contains("\"position\":\"right\""));
+        let back: SidePanelConfig = serde_json::from_str(&json).expect("反序列化失败");
+        assert!(!back.enabled);
+        assert_eq!(back.position, "right");
+        assert_eq!(back.width, 0.33);
+        assert_eq!(back.opacity, 0.8);
 
-        // 旧配置无此字段 → serde default
-        let old: Settings = serde_json::from_str(r#"{"showScrollbar":true}"#).expect("旧配置应能解析");
-        assert!(old.side_panel_enabled, "缺字段回退为开启");
-        assert_eq!(old.side_panel_position, "left");
-        assert_eq!(old.side_panel_width, 0.20);
+        // 缺字段 → serde default
+        let old: SidePanelConfig = serde_json::from_str(r#"{}"#).expect("空配置应能解析");
+        assert!(old.enabled, "缺字段回退为开启");
+        assert_eq!(old.position, "left");
+        assert_eq!(old.width, 0.20);
+        assert_eq!(old.opacity, 0.0);
     }
 
     /// 侧面板归一化：位置非法→left；宽度夹到 [0.10, 0.35]；非有限值回默认。
@@ -2178,6 +2315,91 @@ pub(crate) mod tests {
         assert_eq!(clamp_side_panel_opacity(-0.2), 0.0);
         assert_eq!(clamp_side_panel_opacity(0.5), 0.5);
         assert_eq!(clamp_side_panel_opacity(1.4), 1.0);
-        assert_eq!(clamp_side_panel_opacity(f64::NAN), 0.5);
+        assert_eq!(clamp_side_panel_opacity(f64::NAN), 0.0);
+    }
+
+    /// 补丁合并：只覆盖出现的字段、其余保持；归一在合并后生效。
+    #[test]
+    fn side_panel_patch_merges_and_normalizes() {
+        let mut c = SidePanelConfig::default();
+        c.position = "right".into();
+        c.width = 0.30;
+        c.opacity = 0.4;
+        c.blocks = serde_json::json!([{ "kind": "calc" }]);
+
+        // 只发宽度 → 其它字段不动
+        let p: SidePanelPatch = serde_json::from_str(r#"{"width":0.25}"#).expect("补丁应能解析");
+        c.apply_patch(&p);
+        assert_eq!(c.width, 0.25);
+        assert_eq!(c.position, "right");
+        assert_eq!(c.opacity, 0.4);
+        assert_eq!(c.blocks, serde_json::json!([{ "kind": "calc" }]));
+
+        // 超界宽度 + 非法位置 → 归一
+        let p: SidePanelPatch =
+            serde_json::from_str(r#"{"width":9.0,"position":"bottom"}"#).expect("补丁应能解析");
+        c.apply_patch(&p);
+        assert_eq!(c.width, 0.35);
+        assert_eq!(c.position, "left");
+
+        // 空补丁（null 字段）不动任何东西
+        let p: SidePanelPatch =
+            serde_json::from_str(r#"{"enabled":null,"blocks":null}"#).expect("补丁应能解析");
+        c.apply_patch(&p);
+        assert!(c.enabled);
+        assert_eq!(c.blocks, serde_json::json!([{ "kind": "calc" }]));
+
+        // blocks 显式传入 → 覆盖
+        let p: SidePanelPatch = serde_json::from_str(r#"{"blocks":[{"kind":"notes"}]}"#).expect("补丁应能解析");
+        c.apply_patch(&p);
+        assert_eq!(c.blocks, serde_json::json!([{ "kind": "notes" }]));
+    }
+
+    /// 侧面板配置按 slot 分片：两 slot 互不覆盖；slot 0 首次读时从旧 settings.json 迁一次。
+    #[test]
+    fn side_panel_per_slot_isolation_and_legacy_migration() {
+        with_isolated_config("sidepanel", |tmp| {
+            let cfg_dir = tmp.join("liquidio");
+            // 旧版把侧栏字段放在统一 settings.json 里
+            std::fs::write(
+                cfg_dir.join("settings.json"),
+                r#"{"sidePanelEnabled":false,"sidePanelPosition":"right","sidePanelWidth":0.30,"sidePanelOpacity":0.8,"sidePanelBlocks":[{"kind":"calc"}]}"#,
+            )
+            .unwrap();
+
+            // slot 0 首次读 → 从旧 settings 迁移（opacity 0.8 不是旧默认 0.5，应原样保留）
+            let c0 = load_side_panel(0);
+            assert!(!c0.enabled);
+            assert_eq!(c0.position, "right");
+            assert_eq!(c0.width, 0.30);
+            assert_eq!(c0.opacity, 0.8);
+            assert_eq!(c0.blocks, serde_json::json!([{ "kind": "calc" }]));
+            assert!(cfg_dir.join("sidepanel-0.json").exists(), "迁移结果应落盘为 sidepanel-0.json");
+
+            // slot 1 首次读 → 不继承旧 settings，用默认
+            let c1 = load_side_panel(1);
+            assert!(c1.enabled);
+            assert_eq!(c1.position, "left");
+            assert_eq!(c1.width, 0.20);
+            assert_eq!(c1.blocks, serde_json::json!([{ "kind": "tabs" }]));
+
+            // 改 slot 1 宽度 → 只写 sidepanel-1.json，slot 0 不受影响
+            let p: SidePanelPatch = serde_json::from_str(r#"{"width":0.25}"#).unwrap();
+            let after1 = patch_side_panel(1, &p).unwrap();
+            assert_eq!(after1.width, 0.25);
+            assert_eq!(load_side_panel(0).width, 0.30, "slot 0 的宽度不得被 slot 1 的写入影响");
+            assert_eq!(load_side_panel(1).width, 0.25);
+            assert!(cfg_dir.join("sidepanel-1.json").metadata().unwrap().len() > 0);
+
+            // 改 slot 0 的 blocks → 不影响 slot 1
+            let p: SidePanelPatch =
+                serde_json::from_str(r#"{"blocks":[{"kind":"notes"}]}"#).unwrap();
+            patch_side_panel(0, &p).unwrap();
+            assert_eq!(load_side_panel(0).blocks, serde_json::json!([{ "kind": "notes" }]));
+            assert_eq!(load_side_panel(1).blocks, serde_json::json!([{ "kind": "tabs" }]));
+
+            // 二次 load 幂等（不再走迁移）
+            assert_eq!(load_side_panel(0).blocks, serde_json::json!([{ "kind": "notes" }]));
+        });
     }
 }

@@ -2,6 +2,7 @@
 
 import { api } from "./ipc";
 import { getSettings, loadSettings, updateSettings, sanitizeScrollback } from "./settings";
+import { getInstanceSlot, getSidePanelConfig, patchSidePanelConfig } from "./side/config-store";
 import { allThemes, BUILTIN_THEMES, normalizeOverlayMaterial, resolveTheme } from "./themes";
 import { confirmDialog, customSelect, showMenu, toast, baseName, type CSOption } from "./ui";
 import {
@@ -518,9 +519,11 @@ export function showSettingsDialog() {
 
   const fillContent = () => {
     const s = getSettings();
+    const slot = getInstanceSlot();
+    const slotText = slot === null ? "?" : String(slot);
     const modal = overlay.querySelector(".modal")!;
     modal.innerHTML = `
-      <h3>设置</h3>
+      <h3>设置 <span class="settings-instance-tag" title="当前实例槽位号；侧面板配置按它分片（sidepanel-${slotText}.json），各实例独立">实例 #${slotText}</span></h3>
       <div class="settings-layout">
         <nav class="settings-nav" role="tablist" aria-label="设置分组">
           <button type="button" class="settings-nav-item active" data-pane="basic" role="tab">基本设置</button>
@@ -560,8 +563,8 @@ export function showSettingsDialog() {
           <div class="theme-editor" style="display:none"></div>
         </section>
         <section data-pane="basic">
-          <h4>侧面板</h4>
-          <p class="section-desc">侧栏只有一个槽位：可显示在终端左侧或右侧，宽度 10%–35%（也可拖拽分割条调整）。</p>
+          <h4>侧面板（本实例）</h4>
+          <p class="section-desc">以下设置只属于当前实例（每个实例各存一份 sidepanel-&lt;slot&gt;.json，与标签页会话同语义，互不影响）。侧栏只有一个槽位：可显示在终端左侧或右侧，宽度 10%–35%（也可拖拽分割条调整）。</p>
           <label class="check"><input name="sidePanelEnabled" type="checkbox"> 显示侧面板</label>
           <div class="settings-field">
             <span>显示位置</span>
@@ -571,7 +574,7 @@ export function showSettingsDialog() {
             <input name="sidePanelWidth" type="range" min="0.10" max="0.35" step="0.01"></label>
           <label>不透明度 <span class="side-opacity-val"></span>
             <input name="sidePanelOpacity" type="range" min="0" max="1" step="0.01"></label>
-          <p class="section-desc">背景与配色跟随终端主题（统一设置，不再单独区分）；这里只决定侧栏底色的不透明度。组件组合在侧栏底部的锁按钮解锁后编辑，随设置一起保存。</p>
+          <p class="section-desc">背景与配色跟随终端主题（统一设置，不再单独区分）。不透明度 0 = 侧栏不铺自己的底色、与终端完全一致；调高会在侧栏上再叠一层主题底色，使侧栏比终端更实。组件组合在侧栏底部的锁按钮解锁后编辑，随本实例配置一起保存。</p>
         </section>
         <section data-pane="terminal">
           <h4>窗口</h4>
@@ -1096,9 +1099,24 @@ export function showSettingsDialog() {
   input("tabBarFill").checked = s.tabBarFill;
   input("trackRemoteCwd").checked = s.trackRemoteCwd;
 
-  // ---------- 侧面板（基本设置末尾） ----------
-  let sidePanelPosition: "left" | "right" = s.sidePanelPosition === "right" ? "right" : "left";
+  // ---------- 侧面板（基本设置末尾；按实例 slot 分片：sidepanel-<slot>.json） ----------
+  // 这一组不进 settings.json —— 每个实例各自一份，改这里只影响当前窗口。
+  const sp = getSidePanelConfig();
+  let sidePanelPosition: "left" | "right" = sp.position === "right" ? "right" : "left";
   const sidePosPicker = q<HTMLElement>(".side-pos-picker");
+  const commitSidePanel = () => {
+    void patchSidePanelConfig({
+      enabled: input("sidePanelEnabled").checked,
+      position: sidePanelPosition,
+      width: Math.max(0.10, Math.min(0.35, parseFloat(input("sidePanelWidth").value) || 0.20)),
+      opacity: Math.max(0, Math.min(1, parseFloat(input("sidePanelOpacity").value) || 0)),
+    });
+  };
+  let sideCommitTimer: number | undefined;
+  const debouncedSideCommit = () => {
+    window.clearTimeout(sideCommitTimer);
+    sideCommitTimer = window.setTimeout(commitSidePanel, 90);
+  };
   const renderSidePos = () => {
     sidePosPicker.textContent = "";
     const opts: Array<{ v: "left" | "right"; label: string }> = [
@@ -1113,29 +1131,33 @@ export function showSettingsDialog() {
       b.addEventListener("click", () => {
         sidePanelPosition = v;
         renderSidePos();
-        commit();
+        commitSidePanel();
       });
       sidePosPicker.appendChild(b);
     }
   };
   renderSidePos();
-  input("sidePanelEnabled").checked = s.sidePanelEnabled ?? true;
-  input("sidePanelWidth").value = String(s.sidePanelWidth ?? 0.20);
+  input("sidePanelEnabled").checked = sp.enabled ?? true;
+  input("sidePanelWidth").value = String(sp.width ?? 0.20);
   q<HTMLElement>(".side-width-val").textContent =
-    `${Math.round((s.sidePanelWidth ?? 0.20) * 100)}%`;
-  input("sidePanelOpacity").value = String(s.sidePanelOpacity ?? 0.5);
+    `${Math.round((sp.width ?? 0.20) * 100)}%`;
+  input("sidePanelOpacity").value = String(sp.opacity ?? 0);
   q<HTMLElement>(".side-opacity-val").textContent =
-    `${Math.round((s.sidePanelOpacity ?? 0.5) * 100)}%`;
+    `${Math.round((sp.opacity ?? 0) * 100)}%`;
   input("sidePanelWidth").addEventListener("input", () => {
     q<HTMLElement>(".side-width-val").textContent =
       `${Math.round(parseFloat(input("sidePanelWidth").value) * 100)}%`;
-    debouncedCommit();
+    debouncedSideCommit();
   });
   input("sidePanelOpacity").addEventListener("input", () => {
     q<HTMLElement>(".side-opacity-val").textContent =
       `${Math.round(parseFloat(input("sidePanelOpacity").value) * 100)}%`;
-    debouncedCommit();
+    debouncedSideCommit();
   });
+  // 这两个控件的 change 事件不广播到 settings 的 commit（它们不在 settings 里）
+  input("sidePanelEnabled").addEventListener("change", commitSidePanel);
+  input("sidePanelWidth").addEventListener("change", commitSidePanel);
+  input("sidePanelOpacity").addEventListener("change", commitSidePanel);
 
   input("shell").value = s.shell ?? "";
   input("downloadDir").value = s.downloadDir;
@@ -1612,10 +1634,6 @@ export function showSettingsDialog() {
       tabFontFamily: input("tabFontFamily").value,
       tabFontSize: parseInt(input("tabFontSize").value, 10) || 0,
       trackRemoteCwd: input("trackRemoteCwd").checked,
-      sidePanelEnabled: input("sidePanelEnabled").checked,
-      sidePanelPosition,
-      sidePanelWidth: Math.max(0.10, Math.min(0.35, parseFloat(input("sidePanelWidth").value) || 0.20)),
-      sidePanelOpacity: Math.max(0, Math.min(1, parseFloat(input("sidePanelOpacity").value) || 0)),
       shell: input("shell").value.trim(),
       downloadDir: input("downloadDir").value.trim(),
       askDownloadLocation: input("askDownloadLocation").checked,
@@ -1623,6 +1641,8 @@ export function showSettingsDialog() {
   };
 
   overlay.querySelectorAll("input, select").forEach((el) => {
+    // 侧面板控件走实例级 sidepanel_patch（不进 settings.json），不参与整份 settings 提交
+    if ((el as HTMLInputElement).name?.startsWith("sidePanel")) return;
     el.addEventListener("change", commit);
   });
   // 滑条拖动时 input 事件高频触发：每次 commit 都会 IPC 写盘 + 遍历所有终端
