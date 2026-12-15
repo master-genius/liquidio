@@ -76,11 +76,24 @@ const PLANETS = [
   { au: 1.00, phase: 4.2, rel: 0.0198, color: 0x6ba8ff },  // 地球
   { au: 1.52, phase: 1.1, rel: 0.0155, color: 0xff8552 },  // 火星
   { au: 5.20, phase: 3.3, rel: 0.0470, color: 0xf5c78f },  // 木星
-  { au: 9.60, phase: 5.4, rel: 0.0408, color: 0xfae6ad },  // 土星
-  { au: 19.2, phase: 0.9, rel: 0.0285, color: 0x9ee6f0 },  // 天王星
-  { au: 30.1, phase: 3.9, rel: 0.0272, color: 0x668fff },  // 海王星
+  /* ⚠ 外行星（土/天/海/冥）的 phase 是**反解**出来的，不是随手取的：
+     外行星相邻 Δω 恒为 W_STEP=0.045 ⇒ 相对周期 T_rel=2π/0.045≈139.6s。
+     四对外行星的「对齐时刻」t_align=(phase[i+1]−phase[i])/Δω 因此都落在
+     同一段 139.6s 上；若相位仍是旧值，四对对齐会挤在 90~130s 里
+     （JUP→SAT 与 SAT→URA 只差 5°），表现为土星停 2 秒就被切走。
+     这里保持木星 3.3 不动，按「四对对齐时刻在 T_rel 内均匀错开（间隔 T_rel/4，
+     起点 t0=0.70·T_rel）」反解其余四颗：
+       SAT = 3.3 + 0.045·(0.70·T_rel + 0·T_rel/4)  = 1.4150
+       URA = SAT + 0.045·(0.70·T_rel + 1·T_rel/4)  = 1.1009
+       NEP = URA + 0.045·(0.70·T_rel + 2·T_rel/4)  = 2.3575
+       PLU = NEP + 0.045·(0.70·T_rel + 3·T_rel/4)  = 5.1850
+     结果：外行星任一颗停留 35s（JUP≈43 / SAT=35 / URA=35 / NEP=35 / PLU=22），
+     整轮 279s（无全景循环；全景只在开场出现一次，见 buildTour）。 */
+  { au: 9.60, phase: 1.4150, rel: 0.0408, color: 0xfae6ad },  // 土星
+  { au: 19.2, phase: 1.1009, rel: 0.0285, color: 0x9ee6f0 },  // 天王星
+  { au: 30.1, phase: 2.3575, rel: 0.0272, color: 0x668fff },  // 海王星
 ];
-const PLUTO = { au: 39.5, phase: 2.0, rel: 0.0100, color: 0xd6b89a, tiltDeg: 17.16 };
+const PLUTO = { au: 39.5, phase: 5.1850, rel: 0.0100, color: 0xd6b89a, tiltDeg: 17.16 };
 
 /* 卫星：轨道半径 = 宿主半径 × rMul。
    ⚠ rMul 最小 2.30 —— 旧版木星最内 1.90 使卫星贴着行星表面，糊成一团。 */
@@ -139,16 +152,21 @@ const R_TOTAL = PLUTO_R + PLUTO.rel * SIZE_SCALE;
    ⚠ 不能简单给外行星设统一下限 —— 那会让它们角速度**全相等**，差值为 0，
      反而永远等不到对齐（比幂律更糟）。必须保证**相邻差值恒定**：
      外行星 ω 从木星起每颗递减 W_STEP，于是任意相邻对的角速度差都是 W_STEP，
-     对齐时间上界统一为 (2π − 2×阈值)/W_STEP，配合 maxExtra 就能命中对齐。
-   ⚠ 此处原写「≈105s」是**旧参数遗留**（105 = 2π/0.06，对应曾用的 W_STEP=0.06），
-     与下方 147 行的 180s 自相矛盾。现值 W_STEP=0.035 ⇒ 阈值 3.4° 时 176s、
-     阈值 17° 时 162s。**预算必须 ≥ 该上界**，否则强切是必然而非偶然：
-     这正是本轮「后段交接跳跃」的根因（见 ALIGN_THRESHOLD 处的完整推导）。 */
-const W_STEP = 0.035;                      // 外行星相邻角速度差（恒定）
+     相对周期 T_rel = 2π/W_STEP 对四对完全相同，对齐时间上界即 T_rel。
+   ⚠ W_STEP 取 0.045：0.035 时木星-土星角速度只差 19%（28.6s vs 34.0s，比
+     solar.html 原版 33% 还小），T_rel=179.5s ⇒ 木星段平均要停 103s / 最长 163s，
+     且四对外行星对齐时刻挤在同一段上，土星停 2s 就被切走。0.045 后：
+       ω 木/土/天/海/冥 = 0.220 / 0.175 / 0.130 / 0.085 / 0.040
+       T                  = 28.6 / 35.9 / 48.3 / 73.9 / 157.1s
+       T_rel = 139.6s；配合外行星相位错开（见 PLANETS 的 phase 注释），
+       每颗外行星都停满 35s，整轮 279s（无全景循环）。
+   ⚠ 上界 = (2π − 2×阈值)/W_STEP：阈值 17.2° ⇒ 126.3s；阈值 3.4° ⇒ 137.0s。
+     必须 ≤ maxExtra(=2π/W_STEP=139.6s)，对齐判据才有保证。 */
+const W_STEP = 0.045;                      // 外行星相邻角速度差（恒定）
 const W_JUPITER = 0.22;                    // 木星角速度（外行星起点）
 /* ⚠ W_JUPITER − 4×W_STEP 必须 > 0：冥王星是第 5 档（i=4），
    曾取 0.20/0.06 ⇒ 冥王星 ω = −0.04，**变成反向公转**。现值最小档
-   0.22 − 4×0.035 = 0.08 > 0，且相邻差恒为 0.035 ⇒ 对齐上界 2π/0.035 ≈ 180s。 */
+   0.22 − 4×0.045 = 0.04 > 0（冥王星 157.1s 一圈），相邻差恒为 0.045。 */
 /* au → 外行星序号（0=木星）。用 Map 避免浮点相等比较的坑。
    ⚠ 必须声明在 wOf **之前**：wOf 在行星创建期即被调用，const 的 TDZ 会抛
      ReferenceError 导致整页白屏（本轮已踩过同类坑两次）。 */
@@ -826,8 +844,8 @@ function fitCamera() {
 fitCamera();
 
 /* ---------------------------------------------------------------- 视角巡览
-   与 solar.html 同构的节奏：全景停留 **2 个地球公转周期** → 逐个天体特写
-   → 回到全景，循环往复。
+   与 solar.html 同构的节奏：开场全景停留 **2 个地球公转周期**（仅出现一次）
+   → 逐个天体特写 → 冥王星之后回到**太阳特写**，循环往复（全景不再重现）。
 
    ⚠ 为什么必须是「逐天体特写」而不是「全景推近一档」（实测结论）：
      宽屏下画幅由**横向**轨道半径决定，与俯角无关 ⇒ 全景机位的距离已被
@@ -878,27 +896,24 @@ const focusDist = () => baseDist / FOCUS_ZOOM;
    ⚠ ALIGN_THRESHOLD 原版取 0.06 rad ≈ 3.4°（用户记忆里的「7 度以内」即此判据）。
    ⚠ 关键是「按公转周期」而不是固定秒数：这样每颗行星都在它自己转够整圈
      （内行星快、外行星慢）之后才交棒，画面节奏天然与原版一致。
-   ⚠ 太阳与全景没有轨道角，故 isAligned 恒真（原版同样特判）。
+   ⚠ 太阳与全景没有轨道角，diffToNext 返回 null ⇒ 只看保底停留（原版同样特判）。
 
-   ⚠⚠ 「后段行星交接直接跳跃」的根因与定案（用户两次纠偏后）：
-   根因不是「等不到对齐」这么简单，而是**兜底的语义错了**：
-     旧实现 ③ 是「计时超过 minSecs+maxExtra 就立刻切」——这是**超时硬切**，
-     触发时刻与两颗星的相对方位**完全无关**。外行星 Δω 恒为 W_STEP=0.035，
-     相对角扫过整圈需 176s，而旧预算只有 22×2.5=55s ⇒ 必然在「随机方位」
-     被切断，实测角差达 142°/-133°，两锚点相距 11 世界单位（>1 屏宽）⇒ 猛甩。
-   ⚠ 我第一版修法（抬预算到 10×、放宽阈值到 17°）方向偏了：它只是让强切
-     「概率变低」，并没有改掉「兜底可以在任意方位硬切」这个语义缺陷；
-     且整轮拉到 15.7 分钟。用户明确指出：**兜底也得在接近下一颗时切**。
-   定案（语义修正，而非参数修补）：
-     ③ 兜底改为「**最近接近点**交接」：过了保底时长后持续追踪 |角差| 的最小值，
-        一旦角差开始回升（说明刚刚掠过最接近的时刻）就立即交接。
-        相对角匀速扫过 ⇒ 最小值必在半个相对周期内出现，且此刻两颗星方位最接近，
-        画面是「顺接着转过去」，不存在任意方位硬切。
-     ④ 硬上限只作**死等保险**（防 Δω≈0 的退化），取相对周期上界，正常永不触发。
-   这样「自然对齐」与「兜底」在观感上统一：都是在最接近的时候交棒。 */
+   ⚠⚠ 「后段行星交接直接跳跃」的根因（已定案，判据只有三条，不要再加兜底分支）：
+     历次尝试都栽在「给超时兜底加一个自认为聪明的语义」上：
+       · 旧版「超时硬切」：触发时刻与两颗星方位无关 ⇒ 角差 142° 猛甩；
+       · 1.3.7 版「最近接近点」（追踪 bestDiff，回升即切）：**起始帧就是最小值**
+         时，minSecs 一过第一帧就满足 d > bestDiff + DIFF_RISE ⇒ 等于任意方位硬切。
+         实测 3 小时仿真 377 次交接里 78 次大跳（20.7%，最大 168°），
+         且**只从第 2 轮开始发作**——第一轮恰好全走对齐分支，所以当初验收没看出来。
+     正解是**把兜底分支整个删掉**，只留「保底停留 → 同方位对齐 → 死等保险」：
+       ① timer < minSecs        → 不动
+       ② |角差| < 阈值           → 交接（MIN_HOLD 防同一帧连跳）
+       ③ timer > minSecs+maxExtra → 死等保险；maxExtra=2π/Δω 是相对周期上界，
+          相对角匀速扫过 2π 必在 T_rel 内穿过阈值 ⇒ 正常永不触发。
+     实测（W_STEP=0.045 + 相位错开，3 小时仿真）：385 次交接 0 大跳、最大 17.2°。 */
 const ALIGN_THRESHOLD = 0.06;
 /* 外行星阈值放宽（用户许可「适当加大一点相差角度」）：它们 Δω 极小，
-   用内行星的 3.4° 要等 176s。0.30 rad ≈ 17° 让等待显著缩短，
+   用内行星的 3.4° 要等 137s。0.30 rad ≈ 17° 让等待显著缩短，
    且 17° 在压缩轨道上仍读作「大致同一方位」，顺接感保留。 */
 const ALIGN_THRESHOLD_OUTER = 0.30;
 const OUTER_AU_MIN = 5.20;     // 木星起算外行星（与 OUTER_INDEX 同口径）
@@ -910,42 +925,31 @@ const TOUR = {
   settling: true,
   minSecs: 0,
   maxExtra: 0,
-  /* 最近接近点追踪：bestDiff = 本段见过的最小 |角差|；
-     一旦当前角差比 bestDiff 回升超过 DIFF_RISE，即判定「刚掠过最接近点」。 */
-  bestDiff: Infinity,
 };
-/* 角差回升判定阈值：相对角每帧变化 Δω·dt ≈ 0.0006 rad，
-   取 0.01 rad 足以滤掉浮点抖动，又不会错过最近点（滞后 < 0.3s）。 */
-const DIFF_RISE = 0.01;
 /* 最短停留：即便立刻追上下一颗，也要停这么久，避免一帧连跳多个 item。
    取 2s —— 足够看清当前天体，又不会挡住「追上就交棒」。 */
 const MIN_HOLD = 2.0;
 
 /* 展示周期：真实公转周期，但外行星钳到 SPIN_YEAR 以压缩停留。
-   ⚠ 钳位本身**不是**跳跃的根因 —— 根因是兜底「超时硬切」的语义（见上）。
-     语义修正后钳位只影响停留时长，不再影响交接方位，故可安全保留。
+   ⚠ 钳位只影响停留时长，不影响交接方位（方位由对齐判据保证）。
    ⚠ 内行星（水 5.3s / 金 10.4s / 地 15.0s / 火 23.7s）仍走真实周期，
-     快慢层次保留；外行星真实周期 28.6~78.5s 被钳到 22s。
-   ⚠⚠ 整轮实测 **318s ≈ 5.3 分钟**（原版 657s ≈ 10.9 分钟），不是 3 分钟
-     —— 别再指望调这个值能压到 3 分钟：
-     瓶颈是「等外行星转到同方位」的固有时间（Δω=W_STEP=0.035 ⇒ 相对周期
-     179s），与保底停留无关。扫参结论（scratch/tune.mjs、tune2.mjs）：
-       · SPIN 22→6、全景 2→1 圈：整轮恒 5.5 分钟，几乎不变；
-       · 强行压到 2.6 分钟：外行星等不到对齐 ⇒ 交接角差回升到 99.7°；
-       · 提高 W_STEP 想加快对齐：**反而更慢**（0.035→5.7分，0.05→6.4分），
-         因冥王星 ω=0.22−4×W_STEP 被压到 0.02、自身一圈 314s 成新瓶颈，
-         再大则 ω≤0 变成反向公转。
-     用户裁定：取 5.3 分钟 / 最大角差 17.2°，不接受为缩时而牺牲交接方位。 */
+     快慢层次保留；外行星真实周期 28.6~157.1s 被钳到 22s。
+   ⚠ 整轮实测 **279s ≈ 4.7 分钟**（W_STEP=0.045 + 相位错开 + 无全景循环）：
+     每轮 11 段 = 太阳 30 + 水金地火 + 火木等 + 外行星 43/35/35/35 + 冥 22
+     + 太阳 30，全是「对齐即走」，没有一段等 maxExtra。 */
 const SPIN_YEAR = 22;
 function cycleSecs(au) {
   return Math.min((Math.PI * 2) / wOf(au), SPIN_YEAR);
 }
 
-/* 展示序列：全景 → 太阳 → 八大行星 → 冥王星。
-   minPeriods 与原版一致：全景与内行星 2 圈，外行星 1 圈。 */
+/* 展示序列：全景（**仅开场一次**）→ 太阳 → 八大行星 → 冥王星 → **回到太阳**。
+   循环段不含全景：冥王星之后直接进太阳特写，太阳无轨道角 ⇒ 恒对齐，
+   是「顺其自然」的收尾（用户明确：不要在冥王星之后突然从头开始全景）。
+   startOnly 项在 nextTourIdx() 里跳过，不进循环。
+   minPeriods 与原版一致：内行星 2 圈，外行星 1 圈。 */
 function buildTour() {
   const d = focusDist();
-  const items = [{ kind: "panorama", minPeriods: 2, cycle: EARTH_PERIOD }];
+  const items = [{ kind: "panorama", startOnly: true, minPeriods: 2, cycle: EARTH_PERIOD }];
   /* 太阳：无公转，用地球周期 × 2 作为停留时长（与原版 speedRef: earthSpeed 同义） */
   items.push({ kind: "body", bodyIdx: -1, dist: d, minPeriods: 2, cycle: EARTH_PERIOD });
   for (let i = 0; i < PLANETS.length; i++) {
@@ -976,21 +980,26 @@ function buildTour() {
   TOUR.settling = true;
 }
 
+/* 下一个 item 的下标：跳过 startOnly（全景只开场一次）。
+   循环段 = 太阳 → 水 → 金 → 地 → 火 → 木 → 土 → 天 → 海 → 冥 → 太阳。 */
+function nextTourIdx(i) {
+  const n = TOUR.items.length;
+  let j = (i + 1) % n;
+  while (TOUR.items[j].startOnly) j = (j + 1) % n;
+  return j;
+}
+
 /* 按当前 item 算 minSecs（保底停留）与 maxExtra（**死等保险**，非硬切时刻）。
-   ⚠ maxExtra 的语义已变：它不再是「到点就切」，而是「等到这个上限还没
-     掠过最近点就认输」。正常路径由「最近接近点」判据接管（见 shouldAdvance），
-     故这里只需覆盖**一个完整相对周期**：相对角匀速扫过 2π 必经过最小值，
-     上界 = 2π/Δω。取它 ⇒ 保险永不触发，除非 Δω≈0（退化，如两颗同速）。
-   ⚠ 不能沿用 minSecs×N 这种与角速度无关的倍率：那正是「预算与对齐上界
-     不匹配 ⇒ 必然乱切」的来源。 */
+   ⚠ maxExtra 覆盖**一个完整相对周期**（2π/Δω）：相对角匀速扫过 2π 必穿过
+     对齐阈值 ⇒ 对齐判据必然在 maxExtra 之前命中，保险正常永不触发，
+     仅防 Δω≈0（两颗同速）这种退化。 */
 function setPhaseTiming() {
   const it = TOUR.items[TOUR.idx];
   TOUR.minSecs = it.cycle * it.minPeriods;
-  const nxt = TOUR.items[(TOUR.idx + 1) % TOUR.items.length];
+  const nxt = TOUR.items[nextTourIdx(TOUR.idx)];
   const dw = Math.abs(orbitSpeedOf(it) - orbitSpeedOf(nxt));
   /* Δω≈0 或无轨道角（全景/太阳）时用一个温和的固定上限兜住 */
   TOUR.maxExtra = dw > 1e-6 ? (Math.PI * 2) / dw : TOUR.minSecs * 2;
-  TOUR.bestDiff = Infinity;              // 每段重新追踪最近接近点
 }
 /* item 的公转角速度（全景/太阳无轨道 ⇒ 0，参与 Δω 计算时走退化分支） */
 function orbitSpeedOf(item) {
@@ -1014,7 +1023,7 @@ function orbitAngleOf(item) {
 /* 当前与下一颗的 |轨道角差|；无轨道角（全景/太阳）返回 null。 */
 function diffToNext() {
   const cur = TOUR.items[TOUR.idx];
-  const nxt = TOUR.items[(TOUR.idx + 1) % TOUR.items.length];
+  const nxt = TOUR.items[nextTourIdx(TOUR.idx)];
   const a = orbitAngleOf(cur), b = orbitAngleOf(nxt);
   if (a === null || b === null) return null;
   return Math.abs(angleDiff(a, b));
@@ -1023,28 +1032,17 @@ function alignThresholdOf(item) {
   return (item.au !== undefined && item.au >= OUTER_AU_MIN)
     ? ALIGN_THRESHOLD_OUTER : ALIGN_THRESHOLD;
 }
-function isAligned() {
-  const d = diffToNext();
-  if (d === null) return true;               // 含全景/太阳的过渡：直接放行
-  return d < alignThresholdOf(TOUR.items[TOUR.idx]);
-}
 
-/* ---------------- 是否交棒：三条判据，兜底也必须「在接近下一颗时」 ----------------
+/* ---------------- 是否交棒：三条判据（**只有这三条**，不要再加兜底分支） ----------------
    ① 未到保底停留 minSecs        → 不动（每颗至少转够 minPeriods 圈）
    ② |角差| < 阈值               → 立即交接（最理想：几乎同方位）
-   ③ **最近接近点**：持续追踪本段最小 |角差|，一旦回升超过 DIFF_RISE，
-      说明刚刚掠过「两颗星最接近」的时刻 → 此刻交接。
-      ⚠ 这是本轮的核心修正。旧实现是「计时到 minSecs+maxExtra 就切」，
-        触发方位随机（实测 142°/-133°），画面必然猛甩。
-        相对角匀速扫过，最小值必在半个相对周期内出现 ⇒ 等待有界，
-        且交接方位一定是「本段能达到的最接近」，观感与自然对齐一致。
-   ④ 死等保险：仅在 Δω≈0（永不接近）时才会用到 maxExtra。
-   ⚠ ③ 必须要求 timer 已过 minSecs，否则会在停留初期就抢跑。 */
+   ③ 超过 minSecs + maxExtra     → 死等保险；maxExtra = 2π/Δω 是相对周期上界，
+      相对角匀速扫过 2π 必在 T_rel 内穿过阈值 ⇒ 正常永不触发。
+   历史教训（1.3.7）：曾加过 ③「最近接近点」（追踪 bestDiff，回升即切）。
+   起始帧就是最小值时，minSecs 一过第一帧即判「掠过最近点」⇒ 任意方位硬切，
+   且只从第 2 轮开始发作（第一轮恰全是对齐分支，验收漏过）。故整段删除。 */
 function shouldAdvance() {
   const d = diffToNext();
-  /* ⚠ 追踪必须**贯穿整段**（含保底期）：否则保底期一结束 bestDiff 仍是
-     Infinity ⇒ 第一帧记值、第二帧回升就判「掠过最近点」⇒ 等于没等。 */
-  if (d !== null && d < TOUR.bestDiff) TOUR.bestDiff = d;
   if (d === null) return TOUR.timer >= TOUR.minSecs;   // 全景/太阳：只看保底
   /* ② 同方位对齐：**优先于保底期**。
      ⚠ 这是关键取舍（用户要的是「追上下一颗就交棒」）：内行星 Δω 大，
@@ -1055,9 +1053,7 @@ function shouldAdvance() {
      ⚠ 仍需一个极短的下限 MIN_HOLD，避免同一帧连续跳过多个 item。 */
   if (d < alignThresholdOf(TOUR.items[TOUR.idx])) return TOUR.timer >= MIN_HOLD;
   if (TOUR.timer < TOUR.minSecs) return false;         // ① 保底停留
-  /* ③ 已掠过最近点：回升超过抖动阈值即交棒 */
-  if (d > TOUR.bestDiff + DIFF_RISE) return true;
-  /* ④ 死等保险（正常不触发） */
+  /* ③ 死等保险（正常不触发） */
   return TOUR.timer > TOUR.minSecs + TOUR.maxExtra;
 }
 
@@ -1279,13 +1275,13 @@ function animate(now) {
      （此处无需判 view.paused：暂停时 rAF 链已断，本函数根本不会被调度。） */
   if (!INTERACT.held) {
     TOUR.timer += dt;
-    /* 交棒判据见 shouldAdvance：保底停留 → 同方位对齐 → **最近接近点**。
-       ⚠ 兜底不再是「超时硬切」，而是「刚掠过最接近的时刻」，故任何一次
-         交接都发生在两颗星尽可能接近的方位上（用户硬要求）。 */
+    /* 交棒判据见 shouldAdvance：保底停留 → 同方位对齐 → 死等保险。
+       ⚠ 没有「最近接近点」分支：它会在起始帧即最小值时把 minSecs 期满
+         误判成「刚掠过最近点」，造成任意方位硬切（1.3.7 的回归，已删）。 */
     if (shouldAdvance()) {
       const from = TOUR.idx;             // 记住来源，交接期实时跟随它
       TOUR.timer = 0;
-      TOUR.idx = (TOUR.idx + 1) % TOUR.items.length;
+      TOUR.idx = nextTourIdx(TOUR.idx);  // 跳过 startOnly：全景只开场一次
       setPhaseTiming();                  // 新 item 有自己的 minSecs/maxExtra
       beginItem(from);
     }
