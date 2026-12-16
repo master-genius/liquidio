@@ -1871,6 +1871,73 @@ async function bootstrap() {
   };
   await syncMaximized();
   void win.onResized(() => void syncMaximized());
+
+  // 无边框窗口的边缘拖拽缩放补偿：
+  // 启用 tauri `unstable` 特性后（迷你浏览器子 webview 需要），主 webview 从
+  // WindowContent 变为 WindowChild，tauri-runtime-wry 只在 WindowContent 分支挂
+  // undecorated_resizing::attach_resize_handler（见其 lib.rs 的 `if kind == WindowContent`），
+  // 于是窗口四周 5px 的拖边缩放会失效。这里在主页面 DOM 里做同样的事：
+  // 距窗口边缘 5px 内按下左键 → 调 startResizeDragging(方向)，光标提示同步切换。
+  {
+    const EDGE = 5;
+    const dirAt = (x: number, y: number): "NorthWest" | "NorthEast" | "SouthWest" | "SouthEast" | "North" | "South" | "West" | "East" | null => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const l = x < EDGE;
+      const r = x >= w - EDGE;
+      const t = y < EDGE;
+      const b = y >= h - EDGE;
+      if (t && l) return "NorthWest";
+      if (t && r) return "NorthEast";
+      if (b && l) return "SouthWest";
+      if (b && r) return "SouthEast";
+      if (l) return "West";
+      if (r) return "East";
+      if (t) return "North";
+      if (b) return "South";
+      return null;
+    };
+    const cursorOf = (d: string | null): string => {
+      switch (d) {
+        case "West":
+        case "East":
+          return "ew-resize";
+        case "North":
+        case "South":
+          return "ns-resize";
+        case "NorthWest":
+        case "SouthEast":
+          return "nwse-resize";
+        case "NorthEast":
+        case "SouthWest":
+          return "nesw-resize";
+        default:
+          return "";
+      }
+    };
+    window.addEventListener(
+      "pointermove",
+      (e) => {
+        // 最大化时无边缘拖拽语义；子 webview 区域内的指针事件到不了主页面，天然不受影响
+        if (document.documentElement.dataset.maximized === "1") return;
+        const d = dirAt(e.clientX, e.clientY);
+        document.documentElement.style.cursor = cursorOf(d);
+      },
+      { passive: true },
+    );
+    window.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (e.button !== 0) return;
+        if (document.documentElement.dataset.maximized === "1") return;
+        const d = dirAt(e.clientX, e.clientY);
+        if (!d) return;
+        e.preventDefault();
+        void win.startResizeDragging(d).catch(() => {});
+      },
+      { capture: true },
+    );
+  }
   // 等待窗口尺寸变化停止：KWin 最大化/还原动画期间 resize 事件连续触发，
   // 静默 quietMs 后视为动画结束。maxMs 兜底，避免极端情况下永久挂起。
   const waitResizeSettled = (quietMs: number, maxMs: number): Promise<void> =>
