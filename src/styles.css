@@ -3692,6 +3692,8 @@ input[type="checkbox"] {
   flex: 0 0 auto;
   /* 每个组件块结束处一条细分割线，块与块之间界限清晰（每块都有，含最后一块） */
   border-bottom: 1px solid var(--mat-rim);
+  /* 块上下留白：内容不贴着分割线，块与块之间略微透口气 */
+  padding: 4px 0;
 }
 .side-block-content {
   min-height: 0;
@@ -3864,32 +3866,51 @@ input[type="checkbox"] {
 .sp-tab-row:hover .sp-tab-close { opacity: 1; pointer-events: auto; }
 .sp-tab-close:hover { background: rgba(224, 108, 117, 0.85); color: #fff; }
 
-/* ---------- 抽屉容器 ---------- */
-.sp-drawer { display: flex; flex-direction: column; }
-.sp-drawer-item { border-top: 1px solid color-mix(in srgb, var(--term-fg) 8%, transparent); }
+/* ---------- 抽屉容器 ----------
+   与上方块的分割线区分开：抽屉内部不再画行分隔线，改为「折叠头 = 一行」
+   的圆角条目，展开项给一层极淡底色把标题与内容圈成同一块。条目之间的
+   间隙由 gap 提供。 */
+.sp-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 2px 6px 4px;
+}
+.sp-drawer-item { border-radius: 6px; }
 .sp-drawer-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
   cursor: pointer;
   font-size: 12px;
-  color: color-mix(in srgb, var(--term-fg) 82%, transparent);
+  color: color-mix(in srgb, var(--term-fg) 72%, transparent);
   user-select: none;
+  transition: background 0.12s, color 0.12s;
 }
-.sp-drawer-head:hover { background: color-mix(in srgb, var(--term-fg) 6%, transparent); }
+.sp-drawer-head:hover {
+  background: color-mix(in srgb, var(--term-fg) 6%, transparent);
+  color: color-mix(in srgb, var(--term-fg) 92%, transparent);
+}
 .sp-drawer-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 展开态加粗（有归属感），折叠态恢复常规字重 */
-.sp-drawer-item:not(.collapsed) > .sp-drawer-head .sp-drawer-title {
-  font-weight: 600;
-  color: var(--term-fg);
+/* 展开态：整项一层极淡底色把折叠头与内容圈在一起，标题加粗，chevron 染强调色 */
+.sp-drawer-item:not(.collapsed) {
+  background: color-mix(in srgb, var(--term-fg) 5%, transparent);
 }
-.sp-drawer-chevron { transition: transform 0.15s; opacity: 0.6; }
+.sp-drawer-item:not(.collapsed) > .sp-drawer-head { color: var(--term-fg); }
+.sp-drawer-item:not(.collapsed) > .sp-drawer-head:hover { background: transparent; }
+.sp-drawer-item:not(.collapsed) > .sp-drawer-head .sp-drawer-title { font-weight: 600; }
+.sp-drawer-chevron { opacity: 0.5; transition: transform 0.15s, color 0.15s, opacity 0.15s; }
+.sp-drawer-item:not(.collapsed) > .sp-drawer-head .sp-drawer-chevron {
+  color: var(--accent);
+  opacity: 0.9;
+}
 .sp-drawer-item.collapsed .sp-drawer-chevron { transform: rotate(-90deg); }
 .sp-drawer-body { padding: 2px 0 6px; }
 .sp-drawer-body[hidden] { display: none; }
 .sp-drawer-add {
-  margin: 6px 8px;
+  margin: 2px 0 0;
   padding: 6px 10px;
   font-size: 12.5px;
   border-radius: 6px;
