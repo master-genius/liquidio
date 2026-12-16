@@ -1,0 +1,1619 @@
+//! 迷你浏览器后端：配置 / 过滤列表订阅 / 子 WebView / 广告过滤（WebKit Content Blocker）。
+//!
+//! 目录（config_dir()/minibrowser/）：
+//!   ├── minibrowser.json      组件设置（默认主页 / 默认搜索 / 过滤总开关 / 九宫格）
+//!   ├── lists/registry.json   列表注册表（内建 + 用户添加）
+//!   ├── lists/<id>.txt        ABP 语法列表原文
+//!   └── filters/              WebKitUserContentFilterStore 编译产物目录
+//!
+//! 广告过滤：
+//!   · 规则源为 ABP 语法列表，由 `convert_list` 转成 WebKit Content Blocker JSON，
+//!     交给 `WebKitUserContentFilterStore.save` 编译缓存；每个 `mb-*` 子 webview 的
+//!     UserContentManager 上按固定 id（"combined"）挂同一份编译结果。
+//!   · 更新策略：手动触发，或在「组件展示时」检查超过 30 天未检查的启用列表；
+//!     任何网络/解析失败只记 `error` 字段，不抛给 UI，不影响既有过滤。
+//!
+//! 安全默认：子 webview 只允许 http/https 导航、拒绝所有权限请求、不接管拖放、
+//! 远程 Origin 不持有任何 Tauri capability（ACL 默认拒绝 remote）。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{Emitter, Manager};
+
+use crate::error::{Error, Result};
+use crate::settings;
+
+/// 内建 EasyList 快照（首次运行 / 无网络时可用；可被更新覆盖）。
+const BUNDLED_EASYLIST: &str = include_str!("../resources/easylist.txt");
+/// 自动检查更新的间隔：30 天（用户裁定：手动触发，或超过 30 天且组件展示时检查）。
+const UPDATE_INTERVAL_SECS: i64 = 30 * 24 * 3600;
+/// 单份列表大小上限。
+const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
+/// 固定 filter 标识：所有启用列表合并成一份规则集，挂到每个 mb-* webview。
+const FILTER_ID: &str = "combined";
+/// 子 webview label 前缀（用于筛选/清理）。
+pub const VIEW_PREFIX: &str = "mb-";
+/// 浏览器 User-Agent：Safari 风格，避免站点按未知内核降级或拒绝。
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+
+/* =========================================================================
+ * 数据模型
+ * ========================================================================= */
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedDialItem {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MbConfig {
+    /// "speedDial" | "url"
+    #[serde(default = "default_home_mode")]
+    pub home_mode: String,
+    #[serde(default)]
+    pub home_url: String,
+    /// "bing" | "baidu" | "google" | "ddg" | "custom"
+    #[serde(default = "default_search_engine")]
+    pub search_engine: String,
+    #[serde(default = "default_search_template")]
+    pub search_template: String,
+    #[serde(default = "default_true")]
+    pub adblock_enabled: bool,
+    #[serde(default)]
+    pub speed_dial: Vec<SpeedDialItem>,
+}
+
+fn default_home_mode() -> String {
+    "speedDial".into()
+}
+fn default_search_engine() -> String {
+    "bing".into()
+}
+fn default_search_template() -> String {
+    "https://www.bing.com/search?q={q}".into()
+}
+fn default_true() -> bool {
+    true
+}
+
+impl Default for MbConfig {
+    fn default() -> Self {
+        Self {
+            home_mode: default_home_mode(),
+            home_url: String::new(),
+            search_engine: default_search_engine(),
+            search_template: default_search_template(),
+            adblock_enabled: true,
+            speed_dial: Vec::new(),
+        }
+    }
+}
+
+impl MbConfig {
+    pub fn normalize(&mut self) {
+        if self.home_mode != "url" {
+            self.home_mode = "speedDial".into();
+        }
+        self.home_url = self.home_url.trim().to_string();
+        if !matches!(self.search_engine.as_str(), "bing" | "baidu" | "google" | "ddg" | "custom") {
+            self.search_engine = default_search_engine();
+        }
+        self.search_template = self.search_template.trim().to_string();
+        if self.search_template.is_empty() {
+            self.search_template = default_search_template();
+        }
+        if !self.search_template.contains("{q}") {
+            self.search_template = default_search_template();
+        }
+        self.speed_dial.truncate(9);
+        for it in &mut self.speed_dial {
+            it.title = it.title.trim().to_string();
+            it.url = it.url.trim().to_string();
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MbList {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    /// 订阅地址：http(s) URL 或本地文件路径
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 最近一次内容更新成功时间（秒）
+    #[serde(default)]
+    pub last_updated: i64,
+    /// 最近一次检查时间（秒，含 304 / 失败）
+    #[serde(default)]
+    pub last_checked: i64,
+    #[serde(default)]
+    pub etag: String,
+    #[serde(default)]
+    pub last_modified: String,
+    /// 该列表转换出的有效规则数
+    #[serde(default)]
+    pub rules: u32,
+    /// 该列表里被跳过的条数（不支持的语法）
+    #[serde(default)]
+    pub skipped: u32,
+    /// 最近一次更新失败原因（成功后清空）
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MbFilterStatus {
+    pub enabled: bool,
+    pub compiled: bool,
+    pub rules: u32,
+    pub skipped: u32,
+    pub error: Option<String>,
+}
+
+impl Default for MbFilterStatus {
+    fn default() -> Self {
+        Self { enabled: true, compiled: false, rules: 0, skipped: 0, error: None }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MbSnapshot {
+    pub config: MbConfig,
+    pub lists: Vec<MbList>,
+    pub filter: MbFilterStatus,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MbViewState {
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_back: bool,
+    pub can_forward: bool,
+}
+
+/* =========================================================================
+ * 路径与 JSON 读写
+ * ========================================================================= */
+
+fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn mb_dir() -> Result<PathBuf> {
+    let d = settings::config_dir()?.join("minibrowser");
+    std::fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+fn lists_dir() -> Result<PathBuf> {
+    let d = mb_dir()?.join("lists");
+    std::fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+fn filters_dir() -> Result<PathBuf> {
+    let d = mb_dir()?.join("filters");
+    std::fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+fn config_path() -> Result<PathBuf> {
+    Ok(mb_dir()?.join("minibrowser.json"))
+}
+
+fn registry_path() -> Result<PathBuf> {
+    Ok(lists_dir()?.join("registry.json"))
+}
+
+fn list_path(id: &str) -> Result<PathBuf> {
+    // id 只允许 [a-z0-9-]：防路径穿越（写入侧 derive_id 保证，读取侧再校验一次）
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err(Error::msg("非法列表 id"));
+    }
+    Ok(lists_dir()?.join(format!("{id}.txt")))
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension(format!(
+        "{}.tmp",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("bin")
+    ));
+    std::fs::write(&tmp, bytes)?;
+    settings::set_owner_only(&tmp);
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, v: &T) -> Result<()> {
+    let s = serde_json::to_string_pretty(v).map_err(|e| Error::msg(format!("序列化失败: {e}")))?;
+    write_atomic(path, s.as_bytes())
+}
+
+pub fn load_config() -> MbConfig {
+    let mut c: MbConfig = config_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    c.normalize();
+    c
+}
+
+fn save_config(c: &MbConfig) -> Result<()> {
+    write_json_atomic(&config_path()?, c)
+}
+
+fn load_registry() -> Vec<MbList> {
+    registry_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_registry(reg: &[MbList]) -> Result<()> {
+    write_json_atomic(&registry_path()?, &reg)
+}
+
+/* =========================================================================
+ * 运行时状态
+ * ========================================================================= */
+
+struct MbRuntime {
+    /// 当前挂在各 webview 上的 WebKitUserContentFilter*（0 = 无）；仅主线程操作
+    filter_ptr: AtomicUsize,
+    status: Mutex<MbFilterStatus>,
+}
+
+fn rt() -> &'static MbRuntime {
+    static R: OnceLock<MbRuntime> = OnceLock::new();
+    R.get_or_init(|| MbRuntime {
+        filter_ptr: AtomicUsize::new(0),
+        status: Mutex::new(MbFilterStatus::default()),
+    })
+}
+
+fn update_lock() -> &'static tokio::sync::Mutex<()> {
+    static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    L.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn snapshot() -> MbSnapshot {
+    let mut st = rt().status.lock().unwrap().clone();
+    if st.error.is_none() && st.compiled && !st.enabled {
+        st.enabled = false;
+    }
+    MbSnapshot { config: load_config(), lists: load_registry(), filter: st }
+}
+
+/// 首次运行播种：无 easylist 条目时写入内置快照与注册表条目。
+fn ensure_seeded() -> Result<()> {
+    let mut reg = load_registry();
+    if reg.iter().any(|l| l.id == "easylist") {
+        return Ok(());
+    }
+    let p = list_path("easylist")?;
+    if !p.exists() {
+        write_atomic(&p, BUNDLED_EASYLIST.as_bytes())?;
+    }
+    let (rules, skipped) = convert_list(BUNDLED_EASYLIST);
+    reg.insert(
+        0,
+        MbList {
+            id: "easylist".into(),
+            title: "EasyList".into(),
+            url: "https://easylist.to/easylist/easylist.txt".into(),
+            builtin: true,
+            enabled: true,
+            last_updated: 0,
+            last_checked: 0,
+            etag: String::new(),
+            last_modified: String::new(),
+            rules: rules.len() as u32,
+            skipped,
+            error: None,
+        },
+    );
+    save_registry(&reg)
+}
+
+/* =========================================================================
+ * ABP 语法 → WebKit Content Blocker JSON 转换（纯函数，可单测）
+ * ========================================================================= */
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct MbTrigger {
+    #[serde(rename = "url-filter")]
+    url_filter: String,
+    #[serde(rename = "url-filter-is-case-sensitive", skip_serializing_if = "Option::is_none")]
+    case_sensitive: Option<bool>,
+    #[serde(rename = "resource-type", skip_serializing_if = "Option::is_none")]
+    resource_type: Option<Vec<String>>,
+    #[serde(rename = "load-type", skip_serializing_if = "Option::is_none")]
+    load_type: Option<Vec<String>>,
+    #[serde(rename = "if-domain", skip_serializing_if = "Option::is_none")]
+    if_domain: Option<Vec<String>>,
+    #[serde(rename = "unless-domain", skip_serializing_if = "Option::is_none")]
+    unless_domain: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct MbAction {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selector: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct MbRule {
+    trigger: MbTrigger,
+    action: MbAction,
+}
+
+impl MbTrigger {
+    fn bare(url_filter: String) -> Self {
+        Self {
+            url_filter,
+            case_sensitive: None,
+            resource_type: None,
+            load_type: None,
+            if_domain: None,
+            unless_domain: None,
+        }
+    }
+}
+
+/// WebKit 支持的 resource-type 全集（与 ContentExtensionParser 一致）。
+const ALL_TYPES: &[&str] = &["document", "image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup"];
+
+fn abp_type_to_wk(t: &str) -> Option<&'static str> {
+    match t {
+        "script" => Some("script"),
+        "image" => Some("image"),
+        "stylesheet" => Some("style-sheet"),
+        "subdocument" => Some("document"),
+        "xmlhttprequest" => Some("raw"),
+        "font" => Some("font"),
+        "media" => Some("media"),
+        "popup" => Some("popup"),
+        "document" => Some("document"),
+        "other" | "object" | "ping" | "websocket" | "webrtc" | "csp_report" | "xbl" => None,
+        _ => None,
+    }
+}
+
+fn esc_regex_char(c: char, out: &mut String) {
+    if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=' | '%' | '~' | ':') {
+        out.push(c);
+    } else {
+        out.push('\\');
+        out.push(c);
+    }
+}
+
+/// 把 ABP 的 URL 模式串片段（`^` / `*` / 末尾 `|` / 字面量）翻译成 WebKit 正则片段。
+fn translate_tail(s: &str, out: &mut String) {
+    let chars: Vec<char> = s.chars().collect();
+    let n = chars.len();
+    for (i, &c) in chars.iter().enumerate() {
+        match c {
+            '^' => out.push_str("[^a-z0-9_.%-]"),
+            '*' => out.push_str(".*"),
+            '|' => {
+                if i == n - 1 {
+                    out.push('$');
+                } else {
+                    out.push_str("\\|");
+                }
+            }
+            _ => esc_regex_char(c, out),
+        }
+    }
+}
+
+/// 返回 None = 该模式含 WebKit url-filter 不支持的字符（非 ASCII）或为空。
+fn translate_url_pattern(pat: &str) -> Option<String> {
+    if pat.is_empty() || !pat.is_ascii() {
+        return None;
+    }
+    let mut out = String::new();
+    if let Some(rest) = pat.strip_prefix("||") {
+        // 域名锚：host 段到第一个 '/' '^' '|' 为止；host 内 '*' 视为通配
+        let host_end = rest.find(|c| c == '/' || c == '^' || c == '|').unwrap_or(rest.len());
+        let host = &rest[..host_end];
+        if host.is_empty() {
+            return None;
+        }
+        out.push_str("^https?://([a-z0-9-]+\\.)*");
+        for c in host.chars() {
+            if c == '*' {
+                out.push_str(".*");
+            } else {
+                esc_regex_char(c, &mut out);
+            }
+        }
+        translate_tail(&rest[host_end..], &mut out);
+        return Some(out);
+    }
+    if let Some(body) = pat.strip_prefix('|') {
+        out.push('^');
+        translate_tail(body, &mut out);
+        return if out.len() > 1 { Some(out) } else { None };
+    }
+    translate_tail(pat, &mut out);
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 元素隐藏选择器里出现这些扩展语法就跳过（WebKit 的 CSS 解析器不认识，整份规则集会编译失败）。
+const BAD_SELECTOR_TOKENS: &[&str] = &[
+    ":has(", ":not(", ":xpath(", ":has-text(", ":contains(", ":upward(", ":style(", ":-abp-",
+    ":matches-css", ":min-text-length", ":watch-attr", ":remove(",
+];
+
+fn convert_elemhide(line: &str) -> Option<MbRule> {
+    let pos = line.find("##")?;
+    let doms = &line[..pos];
+    let sel = line[pos + 2..].trim();
+    if sel.is_empty() || sel.len() > 4000 {
+        return None;
+    }
+    if BAD_SELECTOR_TOKENS.iter().any(|t| sel.contains(t)) {
+        return None;
+    }
+    let mut if_dom: Vec<String> = Vec::new();
+    let mut unless: Vec<String> = Vec::new();
+    for d in doms.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+        if let Some(neg) = d.strip_prefix('~') {
+            let neg = neg.trim();
+            if !neg.is_empty() {
+                unless.push(format!("*{}", neg.to_ascii_lowercase()));
+            }
+        } else {
+            if_dom.push(format!("*{}", d.to_ascii_lowercase()));
+        }
+    }
+    if !if_dom.is_empty() && !unless.is_empty() {
+        return None; // WebKit 一次只允许一种条件
+    }
+    let mut trig = MbTrigger::bare(".*".into());
+    if !if_dom.is_empty() {
+        trig.if_domain = Some(if_dom);
+    } else if !unless.is_empty() {
+        trig.unless_domain = Some(unless);
+    }
+    Some(MbRule {
+        trigger: trig,
+        action: MbAction { kind: "css-display-none".into(), selector: Some(sel.to_string()) },
+    })
+}
+
+struct NetOpts {
+    types_pos: Vec<&'static str>,
+    types_neg: Vec<&'static str>,
+    load_type: Option<&'static str>,
+    if_domain: Vec<String>,
+    unless_domain: Vec<String>,
+    case_sensitive: bool,
+}
+
+/// 解析 `$` 后的修饰选项。返回 None = 含不支持选项（整条跳过）。
+fn parse_options(opt_str: &str) -> Option<NetOpts> {
+    let mut o = NetOpts {
+        types_pos: vec![],
+        types_neg: vec![],
+        load_type: None,
+        if_domain: vec![],
+        unless_domain: vec![],
+        case_sensitive: false,
+    };
+    if opt_str.is_empty() {
+        return Some(o);
+    }
+    for raw in opt_str.split(',') {
+        let tok = raw.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let (neg, name) = match tok.strip_prefix('~') {
+            Some(n) => (true, n),
+            None => (false, tok),
+        };
+        let (key, val) = match name.find('=') {
+            Some(i) => (&name[..i], Some(&name[i + 1..])),
+            None => (name, None),
+        };
+        match key {
+            "script" | "image" | "stylesheet" | "subdocument" | "xmlhttprequest" | "font"
+            | "media" | "popup" | "document" => {
+                let wk = abp_type_to_wk(key)?;
+                if neg {
+                    o.types_neg.push(wk);
+                } else {
+                    o.types_pos.push(wk);
+                }
+            }
+            "third-party" | "3p" => {
+                o.load_type = Some(if neg { "first-party" } else { "third-party" });
+            }
+            "first-party" | "1p" => {
+                o.load_type = Some(if neg { "third-party" } else { "first-party" });
+            }
+            "domain" => {
+                let list = val?;
+                for d in list.split('|').map(str::trim).filter(|d| !d.is_empty()) {
+                    if let Some(n) = d.strip_prefix('~') {
+                        if !n.is_empty() {
+                            o.unless_domain.push(format!("*{}", n.to_ascii_lowercase()));
+                        }
+                    } else {
+                        o.if_domain.push(format!("*{}", d.to_ascii_lowercase()));
+                    }
+                }
+            }
+            "match-case" => {
+                o.case_sensitive = true;
+            }
+            "important" => { /* 顺序语义不影响单条规则 */ }
+            // 其余一律视为不支持：宁可漏一条，不可整份规则集编译失败
+            _ => return None,
+        }
+    }
+    if !o.if_domain.is_empty() && !o.unless_domain.is_empty() {
+        return None;
+    }
+    Some(o)
+}
+
+fn convert_network(line: &str) -> Option<MbRule> {
+    let (exception, rest) = match line.strip_prefix("@@") {
+        Some(r) => (true, r),
+        None => (false, line),
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let (body, opts_str) = match rest.rfind('$') {
+        Some(i) if i + 1 <= rest.len() => (&rest[..i], &rest[i + 1..]),
+        _ => (rest, ""),
+    };
+    if body.is_empty() {
+        return None;
+    }
+    // /regex/ 规则（ABP 正则语法）不转换
+    if body.starts_with('/') && body.len() > 1 && body.ends_with('/') {
+        return None;
+    }
+    let opts = parse_options(opts_str)?;
+    let filter = translate_url_pattern(body)?;
+
+    // 资源类型：先算 positive - negative；没有 positive 就「全集 - negative」
+    let mut types: Vec<String> = if !opts.types_pos.is_empty() {
+        let mut v: Vec<String> = opts.types_pos.iter().map(|s| s.to_string()).collect();
+        v.retain(|t| !opts.types_neg.iter().any(|n| n == t));
+        v
+    } else if !opts.types_neg.is_empty() {
+        ALL_TYPES
+            .iter()
+            .filter(|t| !opts.types_neg.iter().any(|n| n == *t))
+            .map(|t| t.to_string())
+            .collect()
+    } else {
+        vec![]
+    };
+    types.sort();
+    types.dedup();
+
+    let mut trig = MbTrigger::bare(filter);
+    if opts.case_sensitive {
+        trig.case_sensitive = Some(true);
+    }
+    if !types.is_empty() {
+        trig.resource_type = Some(types);
+    }
+    if let Some(lt) = opts.load_type {
+        trig.load_type = Some(vec![lt.to_string()]);
+    }
+    if !opts.if_domain.is_empty() {
+        trig.if_domain = Some(opts.if_domain);
+    } else if !opts.unless_domain.is_empty() {
+        trig.unless_domain = Some(opts.unless_domain);
+    }
+    Some(MbRule {
+        trigger: trig,
+        action: MbAction {
+            kind: if exception { "ignore-previous-rules".into() } else { "block".into() },
+            selector: None,
+        },
+    })
+}
+
+fn convert_line(line: &str) -> Option<MbRule> {
+    let s = line.trim();
+    if s.is_empty() || s.starts_with('!') || s.starts_with('[') {
+        return None;
+    }
+    // 元素隐藏例外（#@#）与扩展语法（#?#/#$#）：不支持
+    if s.contains("#@#") || s.contains("#?#") || s.contains("#$#") {
+        return None;
+    }
+    if s.contains("##") {
+        return convert_elemhide(s);
+    }
+    convert_network(s)
+}
+
+/// 转换整份列表，返回 (规则, 被跳过的非注释行数)。
+pub fn convert_list(text: &str) -> (Vec<MbRule>, u32) {
+    let mut out = Vec::new();
+    let mut skipped = 0u32;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('!') || t.starts_with('[') {
+            continue;
+        }
+        match convert_line(t) {
+            Some(r) => out.push(r),
+            None => skipped += 1,
+        }
+    }
+    (out, skipped)
+}
+
+/// 合并所有启用列表 → 规则 JSON 串（顺序：block 全部 → ignore 全部 → css 全部，
+/// 这样网络例外不会取消元素隐藏）。
+fn build_combined(reg: &[MbList]) -> std::result::Result<(String, u32, u32, Vec<(String, u32, u32)>), String> {
+    let mut blocks: Vec<MbRule> = Vec::new();
+    let mut ignores: Vec<MbRule> = Vec::new();
+    let mut hides: Vec<MbRule> = Vec::new();
+    let mut per_list: Vec<(String, u32, u32)> = Vec::new();
+    let mut skipped_total: u32 = 0;
+    for e in reg.iter().filter(|l| l.enabled) {
+        let p = list_path(&e.id).map_err(|er| er.to_string())?;
+        let text = std::fs::read_to_string(&p)
+            .map_err(|er| format!("读取列表「{}」失败: {er}", e.title))?;
+        let (rules, skipped) = convert_list(&text);
+        let n = rules.len() as u32;
+        for r in rules {
+            match r.action.kind.as_str() {
+                "block" => blocks.push(r),
+                "ignore-previous-rules" => ignores.push(r),
+                _ => hides.push(r),
+            }
+        }
+        skipped_total += skipped;
+        per_list.push((e.id.clone(), n, skipped));
+    }
+    let total = blocks.len() as u32 + ignores.len() as u32 + hides.len() as u32;
+    blocks.extend(ignores);
+    blocks.extend(hides);
+    let json = serde_json::to_string(&blocks).map_err(|e| e.to_string())?;
+    Ok((json, total, skipped_total, per_list))
+}
+
+/* =========================================================================
+ * 列表抓取（soup3；可在工作线程自有 GMainContext 中同步执行）
+ * ========================================================================= */
+
+struct Fetched {
+    bytes: Vec<u8>,
+    etag: String,
+    last_modified: String,
+    not_modified: bool,
+}
+
+fn fetch_list_blocking(src: &str, etag: &str, lm: &str) -> std::result::Result<Fetched, String> {
+    if src.starts_with("http://") || src.starts_with("https://") {
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| http_fetch(src, etag, lm))
+            .map_err(|e| format!("网络上下文错误: {e}"))?
+    } else {
+        let path = src.strip_prefix("file://").unwrap_or(src);
+        let bytes = std::fs::read(path).map_err(|e| format!("读取失败: {e}"))?;
+        if bytes.len() > MAX_LIST_BYTES {
+            return Err("列表文件过大".into());
+        }
+        Ok(Fetched { bytes, etag: String::new(), last_modified: String::new(), not_modified: false })
+    }
+}
+
+fn http_fetch(url: &str, etag: &str, lm: &str) -> std::result::Result<Fetched, String> {
+    use soup::prelude::*;
+    let session = soup::Session::builder()
+        .timeout(25)
+        .idle_timeout(25)
+        .user_agent(UA)
+        .build();
+    let msg = soup::Message::new("GET", url).map_err(|e| e.to_string())?;
+    if let Some(h) = msg.request_headers() {
+        if !etag.is_empty() {
+            h.replace("If-None-Match", etag);
+        }
+        if !lm.is_empty() {
+            h.replace("If-Modified-Since", lm);
+        }
+    }
+    let bytes = session
+        .send_and_read(&msg, None::<&soup::gio::Cancellable>)
+        .map_err(|e| format!("网络错误: {e}"))?;
+    let status = msg.status_code();
+    let mut new_etag = String::new();
+    let mut new_lm = String::new();
+    if let Some(h) = msg.response_headers() {
+        if let Some(v) = h.one("ETag") {
+            new_etag = v.to_string();
+        }
+        if let Some(v) = h.one("Last-Modified") {
+            new_lm = v.to_string();
+        }
+    }
+    if status == 304 {
+        return Ok(Fetched {
+            bytes: Vec::new(),
+            etag: if new_etag.is_empty() { etag.to_string() } else { new_etag },
+            last_modified: if new_lm.is_empty() { lm.to_string() } else { new_lm },
+            not_modified: true,
+        });
+    }
+    if status != 200 {
+        return Err(format!("服务器返回 {status}"));
+    }
+    let b: &[u8] = &bytes;
+    if b.len() > MAX_LIST_BYTES {
+        return Err("列表文件过大".into());
+    }
+    Ok(Fetched { bytes: b.to_vec(), etag: new_etag, last_modified: new_lm, not_modified: false })
+}
+
+async fn fetch_list(src: &str, etag: &str, lm: &str) -> std::result::Result<Fetched, String> {
+    let s = src.trim().to_string();
+    let e = etag.to_string();
+    let l = lm.to_string();
+    tauri::async_runtime::spawn_blocking(move || fetch_list_blocking(&s, &e, &l))
+        .await
+        .map_err(|e| format!("抓取任务失败: {e}"))?
+}
+
+/* =========================================================================
+ * WebKit Content Blocker 编译与挂载（FFI，仅 Linux / WebKitGTK）
+ * ========================================================================= */
+
+#[cfg(target_os = "linux")]
+mod wk {
+    use std::ffi::CString;
+
+    use glib::translate::ToGlibPtr;
+    use webkit2gtk::ffi as wkf;
+
+    type SaveCb = Box<dyn FnOnce(Result<usize, String>) + Send>;
+
+    unsafe extern "C" fn on_saved(
+        store: *mut std::ffi::c_void,
+        res: *mut std::ffi::c_void,
+        user_data: *mut std::ffi::c_void,
+    ) {
+        let cb: SaveCb = Box::from_raw(user_data as *mut SaveCb);
+        let mut err: *mut glib::ffi::GError = std::ptr::null_mut();
+        let filter = wkf::webkit_user_content_filter_store_save_finish(
+            store as *mut wkf::WebKitUserContentFilterStore,
+            res as *mut _,
+            &mut err,
+        );
+        let out = if !err.is_null() {
+            let msg = std::ffi::CStr::from_ptr((*err).message).to_string_lossy().into_owned();
+            glib::ffi::g_error_free(err);
+            Err(format!("规则集编译失败: {msg}"))
+        } else if filter.is_null() {
+            Err("规则集编译失败".into())
+        } else {
+            Ok(filter as usize)
+        };
+        cb(out);
+    }
+
+    /// 必须在主线程调用。异步编译 `json` 为内容过滤器；完成后在主线程回调。
+    /// 返回的 usize 是 WebKitUserContentFilter*（调用方持有一个引用）。
+    pub fn save_filter_async(
+        store_dir: &str,
+        identifier: &str,
+        json: Vec<u8>,
+        cb: impl FnOnce(Result<usize, String>) + Send + 'static,
+    ) {
+        let Ok(dir_c) = CString::new(store_dir) else { cb(Err("存储路径非法".into())); return };
+        let Ok(id_c) = CString::new(identifier) else { cb(Err("标识非法".into())); return };
+        // bytes 随闭包存活到回调结束（save 的 source 参数 transfer-ownership=none）
+        let bytes: glib::Bytes = glib::Bytes::from(&json[..]);
+        let bytes_keep = bytes.clone();
+        let cb_box: SaveCb = Box::new(move |r| {
+            drop(bytes_keep);
+            cb(r);
+        });
+        let user = Box::into_raw(Box::new(cb_box)) as *mut std::ffi::c_void;
+        unsafe {
+            let store = wkf::webkit_user_content_filter_store_new(dir_c.as_ptr());
+            if store.is_null() {
+                let cb: SaveCb = Box::from_raw(user as *mut SaveCb);
+                cb(Err("创建过滤器存储失败".into()));
+                return;
+            }
+            let raw_bytes = ToGlibPtr::<*mut glib::ffi::GBytes>::to_glib_none(&bytes).0;
+            let tramp: unsafe extern "C" fn(
+                *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+            ) = on_saved;
+            let f = std::mem::transmute::<
+                unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, *mut std::ffi::c_void),
+                _,
+            >(tramp);
+            wkf::webkit_user_content_filter_store_save(store, id_c.as_ptr(), raw_bytes, std::ptr::null_mut(), f, user);
+            // 异步操作自己持有 store 引用
+            glib::gobject_ffi::g_object_unref(store as *mut _);
+        }
+    }
+
+    /// 把 filter（或 0 = 清空）挂到某个 UserContentManager 上（主线程）。
+    pub unsafe fn attach_filter_to_inner(inner: &webkit2gtk::WebView, ptr: usize) {
+        use webkit2gtk::WebViewExt;
+        let Some(ucm) = inner.user_content_manager() else { return };
+        let ucm_ptr: *mut wkf::WebKitUserContentManager = ToGlibPtr::to_glib_none(&ucm).0;
+        wkf::webkit_user_content_manager_remove_filter_by_id(
+            ucm_ptr,
+            b"combined\0".as_ptr() as *const std::ffi::c_char,
+        );
+        if ptr != 0 {
+            let f = wkf::webkit_user_content_filter_ref(ptr as *mut wkf::WebKitUserContentFilter);
+            wkf::webkit_user_content_manager_add_filter(ucm_ptr, f);
+            wkf::webkit_user_content_filter_unref(f);
+        }
+    }
+
+    pub unsafe fn unref_filter(ptr: usize) {
+        if ptr != 0 {
+            wkf::webkit_user_content_filter_unref(ptr as *mut wkf::WebKitUserContentFilter);
+        }
+    }
+}
+
+/// 给指定 label 的 webview（目前只需 mb-*）挂/换过滤器。可从任意线程调用。
+#[cfg(target_os = "linux")]
+fn apply_filter_to_webview(app: &tauri::AppHandle, label: &str, ptr: usize) {
+    if let Some(wv) = app.get_webview(label) {
+        let _ = wv.with_webview(move |pw| unsafe {
+            let inner = pw.inner();
+            wk::attach_filter_to_inner(&inner, ptr);
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn apply_filter_to_webview(_app: &tauri::AppHandle, _label: &str, _ptr: usize) {}
+
+fn clear_filter_on_all(app: &tauri::AppHandle) {
+    let old = rt().filter_ptr.swap(0, Ordering::SeqCst);
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let labels: Vec<String> = app_c
+            .webviews()
+            .into_keys()
+            .filter(|l| l.starts_with(VIEW_PREFIX))
+            .collect();
+        for l in labels {
+            apply_filter_to_webview(&app_c, &l, 0);
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            wk::unref_filter(old);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = old;
+    });
+}
+
+async fn rebuild_filter_impl(app: &tauri::AppHandle) -> MbFilterStatus {
+    let cfg = load_config();
+    if !cfg.adblock_enabled {
+        clear_filter_on_all(app);
+        let st = MbFilterStatus { enabled: false, compiled: false, rules: 0, skipped: 0, error: None };
+        *rt().status.lock().unwrap() = st.clone();
+        return st;
+    }
+    let mut reg = load_registry();
+    let (json, total, skipped, per_list) = match build_combined(&reg) {
+        Ok(v) => v,
+        Err(e) => {
+            let st = MbFilterStatus { enabled: true, compiled: false, rules: 0, skipped: 0, error: Some(e) };
+            *rt().status.lock().unwrap() = st.clone();
+            return st;
+        }
+    };
+    if total == 0 {
+        clear_filter_on_all(app);
+        let st = MbFilterStatus {
+            enabled: true,
+            compiled: false,
+            rules: 0,
+            skipped,
+            error: Some("没有可用的过滤规则".into()),
+        };
+        *rt().status.lock().unwrap() = st.clone();
+        return st;
+    }
+    // 回写每份列表的规则统计
+    if !per_list.is_empty() {
+        for l in reg.iter_mut() {
+            if let Some((_, r, s)) = per_list.iter().find(|(id, _, _)| id == &l.id) {
+                l.rules = *r;
+                l.skipped = *s;
+            }
+        }
+        let _ = save_registry(&reg);
+    }
+
+    #[cfg(target_os = "linux")]
+    let res: std::result::Result<(), String> = {
+        let dir = match filters_dir() {
+            Ok(d) => d.to_string_lossy().into_owned(),
+            Err(e) => return finish_status(Err(e.to_string()), total, skipped),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel::<std::result::Result<(), String>>();
+        let app_m = app.clone();
+        let call = app.run_on_main_thread(move || {
+            let app_m2 = app_m.clone();
+            wk::save_filter_async(&dir, FILTER_ID, json.into_bytes(), move |r| {
+                match r {
+                    Ok(ptr) => {
+                        let labels: Vec<String> = app_m2
+                            .webviews()
+                            .into_keys()
+                            .filter(|l| l.starts_with(VIEW_PREFIX))
+                            .collect();
+                        for l in labels {
+                            apply_filter_to_webview(&app_m2, &l, ptr);
+                        }
+                        let old = rt().filter_ptr.swap(ptr, Ordering::SeqCst);
+                        if old != 0 {
+                            unsafe { wk::unref_filter(old); }
+                        }
+                        let _ = tx.send(Ok(()));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                    }
+                }
+            });
+        });
+        if let Err(e) = call {
+            Err(format!("调度编译失败: {e}"))
+        } else {
+            rx.await.unwrap_or_else(|_| Err("编译回调丢失".into()))
+        }
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let res: std::result::Result<(), String> = Err("仅 Linux/WebKitGTK 支持广告过滤".into());
+
+    finish_status(res, total, skipped)
+}
+
+fn finish_status(res: std::result::Result<(), String>, total: u32, skipped: u32) -> MbFilterStatus {
+    let st = match res {
+        Ok(()) => MbFilterStatus { enabled: true, compiled: true, rules: total, skipped, error: None },
+        Err(e) => MbFilterStatus { enabled: true, compiled: false, rules: 0, skipped, error: Some(e) },
+    };
+    *rt().status.lock().unwrap() = st.clone();
+    st
+}
+
+/* =========================================================================
+ * 列表更新（仅手动 / 组件展示时超 30 天）
+ * ========================================================================= */
+
+async fn update_lists_impl(app: &tauri::AppHandle, force: bool) {
+    let mut reg = load_registry();
+    let now = now_secs();
+    let mut any_checked = false;
+    let mut content_changed = false;
+    for entry in reg.iter_mut() {
+        if !entry.enabled {
+            continue;
+        }
+        let due = force || entry.last_checked == 0 || now - entry.last_checked >= UPDATE_INTERVAL_SECS;
+        if !due {
+            continue;
+        }
+        any_checked = true;
+        match fetch_list(&entry.url, &entry.etag, &entry.last_modified).await {
+            Ok(f) if f.not_modified => {
+                entry.last_checked = now;
+                entry.error = None;
+            }
+            Ok(f) => {
+                let text = String::from_utf8_lossy(&f.bytes).to_string();
+                let (rules, skipped) = convert_list(&text);
+                if rules.is_empty() {
+                    entry.last_checked = now;
+                    entry.error = Some("列表内容无效（没有可用规则）".into());
+                } else {
+                    match list_path(&entry.id).and_then(|p| write_atomic(&p, text.as_bytes())) {
+                        Ok(()) => {
+                            entry.last_checked = now;
+                            entry.last_updated = now;
+                            if !f.etag.is_empty() {
+                                entry.etag = f.etag;
+                            }
+                            if !f.last_modified.is_empty() {
+                                entry.last_modified = f.last_modified;
+                            }
+                            entry.rules = rules.len() as u32;
+                            entry.skipped = skipped;
+                            entry.error = None;
+                            content_changed = true;
+                        }
+                        Err(e) => {
+                            entry.last_checked = now;
+                            entry.error = Some(format!("写入失败: {e}"));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                entry.last_checked = now;
+                entry.error = Some(e);
+            }
+        }
+    }
+    if any_checked {
+        let _ = save_registry(&reg);
+    }
+    if content_changed || force || !rt().status.lock().unwrap().compiled {
+        let _ = rebuild_filter_impl(app).await;
+    }
+}
+
+/* =========================================================================
+ * Tauri 命令：配置 / 列表 / 状态
+ * ========================================================================= */
+
+#[tauri::command]
+pub async fn mb_boot(app: tauri::AppHandle) -> Result<MbSnapshot> {
+    let _g = update_lock().lock().await;
+    ensure_seeded()?;
+    let cfg = load_config();
+    let compiled = rt().status.lock().unwrap().compiled;
+    if cfg.adblock_enabled && !compiled {
+        rebuild_filter_impl(&app).await;
+    }
+    // 后台：组件展示时检查超过 30 天未检查的启用列表；结果以事件通知
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let reg = load_registry();
+        let now = now_secs();
+        let stale = reg
+            .iter()
+            .any(|l| l.enabled && (l.last_checked == 0 || now - l.last_checked >= UPDATE_INTERVAL_SECS));
+        if !stale {
+            return;
+        }
+        let _g = update_lock().lock().await;
+        update_lists_impl(&app_bg, false).await;
+        let _ = app_bg.emit("mb-updated", snapshot());
+    });
+    Ok(snapshot())
+}
+
+#[tauri::command]
+pub async fn mb_config_set(app: tauri::AppHandle, mut config: MbConfig) -> Result<MbSnapshot> {
+    let _g = update_lock().lock().await;
+    config.normalize();
+    let prev = load_config();
+    save_config(&config)?;
+    if prev.adblock_enabled != config.adblock_enabled {
+        rebuild_filter_impl(&app).await;
+    }
+    Ok(snapshot())
+}
+
+#[tauri::command]
+pub async fn mb_list_add(app: tauri::AppHandle, source: String) -> Result<MbSnapshot> {
+    let _g = update_lock().lock().await;
+    let src = source.trim().to_string();
+    if src.is_empty() {
+        return Err(Error::msg("请输入列表地址或文件路径"));
+    }
+    let fetched = fetch_list(&src, "", "").await.map_err(Error::msg)?;
+    if fetched.not_modified {
+        return Err(Error::msg("无效响应"));
+    }
+    let text = String::from_utf8_lossy(&fetched.bytes).to_string();
+    let (rules, skipped) = convert_list(&text);
+    if rules.is_empty() {
+        return Err(Error::msg("列表中没有可用规则（不是有效的 ABP 列表）"));
+    }
+    let mut reg = load_registry();
+    let id = derive_id(&src, &reg);
+    let title = parse_list_title(&text).unwrap_or_else(|| derive_title(&src));
+    write_atomic(&list_path(&id)?, text.as_bytes())?;
+    let now = now_secs();
+    reg.push(MbList {
+        id,
+        title,
+        url: src,
+        builtin: false,
+        enabled: true,
+        last_updated: now,
+        last_checked: now,
+        etag: fetched.etag,
+        last_modified: fetched.last_modified,
+        rules: rules.len() as u32,
+        skipped,
+        error: None,
+    });
+    save_registry(&reg)?;
+    rebuild_filter_impl(&app).await;
+    Ok(snapshot())
+}
+
+#[tauri::command]
+pub async fn mb_list_remove(app: tauri::AppHandle, id: String) -> Result<MbSnapshot> {
+    let _g = update_lock().lock().await;
+    let mut reg = load_registry();
+    let Some(idx) = reg.iter().position(|l| l.id == id) else {
+        return Ok(snapshot());
+    };
+    if reg[idx].builtin {
+        return Err(Error::msg("内建列表不可删除"));
+    }
+    reg.remove(idx);
+    if let Ok(p) = list_path(&id) {
+        let _ = std::fs::remove_file(p);
+    }
+    save_registry(&reg)?;
+    rebuild_filter_impl(&app).await;
+    Ok(snapshot())
+}
+
+#[tauri::command]
+pub async fn mb_list_toggle(app: tauri::AppHandle, id: String, enabled: bool) -> Result<MbSnapshot> {
+    let _g = update_lock().lock().await;
+    let mut reg = load_registry();
+    let Some(e) = reg.iter_mut().find(|l| l.id == id) else {
+        return Ok(snapshot());
+    };
+    e.enabled = enabled;
+    save_registry(&reg)?;
+    rebuild_filter_impl(&app).await;
+    Ok(snapshot())
+}
+
+#[tauri::command]
+pub async fn mb_lists_update(app: tauri::AppHandle, force: bool) -> Result<MbSnapshot> {
+    let _g = update_lock().lock().await;
+    update_lists_impl(&app, force).await;
+    Ok(snapshot())
+}
+
+#[tauri::command]
+pub async fn mb_filter_rebuild(app: tauri::AppHandle) -> Result<MbSnapshot> {
+    let _g = update_lock().lock().await;
+    rebuild_filter_impl(&app).await;
+    Ok(snapshot())
+}
+
+fn derive_id(src: &str, reg: &[MbList]) -> String {
+    let base = if let Ok(u) = tauri::Url::parse(src) {
+        if matches!(u.scheme(), "http" | "https") {
+            u.host_str().unwrap_or("list").to_string()
+        } else {
+            "list".into()
+        }
+    } else {
+        Path::new(src)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("list")
+            .to_string()
+    };
+    let mut clean: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    while clean.contains("--") {
+        clean = clean.replace("--", "-");
+    }
+    let mut clean = clean.trim_matches('-').to_string();
+    if clean.is_empty() {
+        clean = "list".into();
+    }
+    clean.truncate(24);
+    let mut id = clean.clone();
+    let mut i = 2;
+    while reg.iter().any(|l| l.id == id) {
+        id = format!("{clean}-{i}");
+        i += 1;
+    }
+    id
+}
+
+fn derive_title(src: &str) -> String {
+    if let Ok(u) = tauri::Url::parse(src) {
+        if let Some(h) = u.host_str() {
+            return h.to_string();
+        }
+    }
+    Path::new(src)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(src)
+        .to_string()
+}
+
+fn parse_list_title(text: &str) -> Option<String> {
+    for line in text.lines().take(60) {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix('!') {
+            let r = rest.trim();
+            if let Some(v) = r.strip_prefix("Title:") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/* =========================================================================
+ * Tauri 命令：子 WebView
+ * ========================================================================= */
+
+fn view_label(id: &str) -> String {
+    format!("{VIEW_PREFIX}{id}")
+}
+
+fn parse_url(input: &str) -> Result<tauri::Url> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Err(Error::msg("网址为空"));
+    }
+    let with_scheme = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    let u = tauri::Url::parse(&with_scheme).map_err(|e| Error::msg(format!("无效网址: {e}")))?;
+    match u.scheme() {
+        "http" | "https" => Ok(u),
+        _ => Err(Error::msg("仅支持 http/https 网址")),
+    }
+}
+
+#[tauri::command]
+pub async fn mb_view_create(
+    app: tauri::AppHandle,
+    id: String,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<()> {
+    let label = view_label(&id);
+    if app.get_webview(&label).is_some() {
+        return Ok(());
+    }
+    let target = parse_url(&url)?;
+    let window = app.get_window("main").ok_or_else(|| Error::msg("主窗口不存在"))?;
+
+    let app_newtab = app.clone();
+    let app_page = app.clone();
+    let app_title = app.clone();
+    let id_page = id.clone();
+    let id_title = id.clone();
+
+    let builder = tauri::webview::WebviewBuilder::new(
+        &label,
+        tauri::WebviewUrl::External(tauri::Url::parse("about:blank").unwrap()),
+    )
+    .user_agent(UA)
+    .focused(false)
+    .disable_drag_drop_handler()
+    .on_navigation(|u| matches!(u.scheme(), "http" | "https" | "about"))
+    .on_new_window(move |u, _features| {
+        let _ = app_newtab.emit("mb-new-tab", serde_json::json!({ "url": u.to_string() }));
+        tauri::webview::NewWindowResponse::Deny
+    })
+    .on_page_load(move |_wv, payload| {
+        let started = payload.event() == tauri::webview::PageLoadEvent::Started;
+        let _ = app_page.emit(
+            "mb-state",
+            serde_json::json!({
+                "id": id_page,
+                "url": payload.url().to_string(),
+                "loading": started,
+            }),
+        );
+    })
+    .on_document_title_changed(move |_wv, title| {
+        let _ = app_title.emit("mb-state", serde_json::json!({ "id": id_title, "title": title }));
+    })
+    .on_permission_request(|_wv, _kind| tauri::webview::PermissionResponse::Deny);
+
+    let wv = window
+        .add_child(
+            builder,
+            tauri::LogicalPosition::new(x, y),
+            tauri::LogicalSize::new(width.max(1.0), height.max(1.0)),
+        )
+        .map_err(|e| Error::msg(format!("创建内嵌页面失败: {e}")))?;
+
+    // 挂广告过滤（若已有编译结果），再开始导航 —— 先挂后导航，首屏请求即被过滤
+    let ptr = rt().filter_ptr.load(Ordering::SeqCst);
+    #[cfg(target_os = "linux")]
+    {
+        let lbl = label.clone();
+        let app_f = app.clone();
+        let _ = wv.with_webview(move |pw| unsafe {
+            let inner = pw.inner();
+            let _ = (&app_f, &lbl);
+            wk::attach_filter_to_inner(&inner, ptr);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = ptr;
+
+    wv.navigate(target).map_err(|e| Error::msg(format!("打开网址失败: {e}")))?;
+    Ok(())
+}
+
+fn get_view(app: &tauri::AppHandle, id: &str) -> Result<tauri::Webview<tauri::Wry>> {
+    app.get_webview(&view_label(id)).ok_or_else(|| Error::msg("内嵌页面不存在"))
+}
+
+#[tauri::command]
+pub async fn mb_view_navigate(app: tauri::AppHandle, id: String, url: String) -> Result<()> {
+    let wv = get_view(&app, &id)?;
+    let target = parse_url(&url)?;
+    wv.navigate(target).map_err(|e| Error::msg(format!("打开网址失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_reload(app: tauri::AppHandle, id: String) -> Result<()> {
+    let wv = get_view(&app, &id)?;
+    wv.reload().map_err(|e| Error::msg(format!("刷新失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_back(app: tauri::AppHandle, id: String) -> Result<()> {
+    let wv = get_view(&app, &id)?;
+    wv.with_webview(|pw| {
+        use webkit2gtk::WebViewExt;
+        pw.inner().go_back();
+    })
+    .map_err(|e| Error::msg(format!("后退失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_forward(app: tauri::AppHandle, id: String) -> Result<()> {
+    let wv = get_view(&app, &id)?;
+    wv.with_webview(|pw| {
+        use webkit2gtk::WebViewExt;
+        pw.inner().go_forward();
+    })
+    .map_err(|e| Error::msg(format!("前进失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_bounds(
+    app: tauri::AppHandle,
+    id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<()> {
+    let wv = get_view(&app, &id)?;
+    let rect = tauri::Rect {
+        position: tauri::Position::Logical(tauri::LogicalPosition::new(x, y)),
+        size: tauri::Size::Logical(tauri::LogicalSize::new(width.max(1.0), height.max(1.0))),
+    };
+    wv.set_bounds(rect).map_err(|e| Error::msg(format!("调整内嵌页面失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_show(app: tauri::AppHandle, id: String) -> Result<()> {
+    get_view(&app, &id)?.show().map_err(|e| Error::msg(format!("显示内嵌页面失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_hide(app: tauri::AppHandle, id: String) -> Result<()> {
+    get_view(&app, &id)?.hide().map_err(|e| Error::msg(format!("隐藏内嵌页面失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_focus(app: tauri::AppHandle, id: String) -> Result<()> {
+    get_view(&app, &id)?.set_focus().map_err(|e| Error::msg(format!("聚焦内嵌页面失败: {e}")))
+}
+
+#[tauri::command]
+pub async fn mb_view_close(app: tauri::AppHandle, id: String) -> Result<()> {
+    if let Some(wv) = app.get_webview(&view_label(&id)) {
+        let _ = wv.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mb_view_state(app: tauri::AppHandle, id: String) -> Result<MbViewState> {
+    let wv = get_view(&app, &id)?;
+    let (tx, rx) = std::sync::mpsc::channel::<MbViewState>();
+    wv.with_webview(move |pw| {
+        use webkit2gtk::WebViewExt;
+        let inner = pw.inner();
+        let _ = tx.send(MbViewState {
+            url: inner.uri().map(|u| u.to_string()).unwrap_or_default(),
+            title: inner.title().map(|t| t.to_string()).unwrap_or_default(),
+            loading: inner.is_loading(),
+            can_back: inner.can_go_back(),
+            can_forward: inner.can_go_forward(),
+        });
+    })
+    .map_err(|e| Error::msg(format!("查询页面状态失败: {e}")))?;
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .map_err(|e| Error::msg(format!("查询页面状态超时: {e}")))
+}
+
+/* =========================================================================
+ * 单元测试
+ * ========================================================================= */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_one(line: &str) -> MbRule {
+        convert_line(line).unwrap_or_else(|| panic!("应当转换成功: {line}"))
+    }
+
+    #[test]
+    fn converts_domain_anchor_block() {
+        let r = parse_one("||doubleclick.net^");
+        assert_eq!(r.action.kind, "block");
+        assert_eq!(r.trigger.url_filter, "^https?://([a-z0-9-]+\\.)*doubleclick\\.net[^a-z0-9_.%-]");
+        assert!(r.trigger.resource_type.is_none());
+    }
+
+    #[test]
+    fn converts_path_pattern_and_wildcard() {
+        let r = parse_one("/ads/banners/*$image");
+        assert_eq!(r.trigger.url_filter, "\\/ads\\/banners\\/.*");
+        assert_eq!(r.trigger.resource_type.as_deref(), Some(&["image".to_string()][..]));
+    }
+
+    #[test]
+    fn converts_type_and_third_party_options() {
+        let r = parse_one("-ads/assets/$script,third-party");
+        assert_eq!(r.trigger.resource_type.as_deref(), Some(&["script".to_string()][..]));
+        assert_eq!(r.trigger.load_type.as_deref(), Some(&["third-party".to_string()][..]));
+    }
+
+    #[test]
+    fn negated_type_expands_to_all_minus() {
+        let r = parse_one("-ads/assets/$~xmlhttprequest");
+        let rt = r.trigger.resource_type.unwrap();
+        assert!(!rt.iter().any(|t| t == "raw"));
+        assert_eq!(rt.len(), ALL_TYPES.len() - 1);
+    }
+
+    #[test]
+    fn domain_option_maps_to_if_domain() {
+        // 混合正负 → 跳过
+        assert!(convert_line("/ad/*$domain=example.com|~foo.example.com").is_none());
+        let r2 = parse_one("/ad/*$domain=example.com|sub.org");
+        assert_eq!(
+            r2.trigger.if_domain.as_deref(),
+            Some(&["*example.com".to_string(), "*sub.org".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn negated_domain_maps_to_unless_domain() {
+        let r = parse_one("-ads-manager/$domain=~wordpress.org");
+        assert_eq!(r.trigger.unless_domain.as_deref(), Some(&["*wordpress.org".to_string()][..]));
+        assert!(r.trigger.if_domain.is_none());
+    }
+
+    #[test]
+    fn exception_rule_maps_to_ignore_previous() {
+        let r = parse_one("@@||example.com/ok^$script");
+        assert_eq!(r.action.kind, "ignore-previous-rules");
+        assert_eq!(r.trigger.resource_type.as_deref(), Some(&["script".to_string()][..]));
+    }
+
+    #[test]
+    fn converts_generic_and_domain_elemhide() {
+        let g = parse_one("##.ad-banner");
+        assert_eq!(g.action.kind, "css-display-none");
+        assert_eq!(g.action.selector.as_deref(), Some(".ad-banner"));
+        assert_eq!(g.trigger.url_filter, ".*");
+        assert!(g.trigger.if_domain.is_none());
+
+        let d = parse_one("example.com##.ad-top");
+        assert_eq!(d.trigger.if_domain.as_deref(), Some(&["*example.com".to_string()][..]));
+
+        let u = parse_one("~example.com##.ad-top");
+        assert_eq!(u.trigger.unless_domain.as_deref(), Some(&["*example.com".to_string()][..]));
+    }
+
+    #[test]
+    fn skips_unsupported_syntax() {
+        assert!(convert_line("! comment").is_none());
+        assert!(convert_line("[Adblock Plus 2.0]").is_none());
+        assert!(convert_line("example.com#@#.ad").is_none());
+        assert!(convert_line("example.com#?#div:-abp-has(.ad)").is_none());
+        assert!(convert_line("##div:has(.ad)").is_none());
+        assert!(convert_line("/ads/$ping").is_none());
+        assert!(convert_line("/re/gex/").is_none());
+        assert!(convert_line("||例子.中国^").is_none());
+        assert!(convert_line("/ads/$redirect=noopjs").is_none());
+    }
+
+    #[test]
+    fn start_anchor_and_end_anchor() {
+        let r = parse_one("|http://example.com/x|");
+        assert_eq!(r.trigger.url_filter, "^http:\\/\\/example\\.com\\/x$");
+    }
+
+    #[test]
+    fn convert_list_counts_skipped_non_comment_lines() {
+        let text = "[Adblock Plus 2.0]\n! comment\n||ads.example.com^\n##.ad\nfoo#@#.x\n";
+        let (rules, skipped) = convert_list(text);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(skipped, 1);
+    }
+
+    #[test]
+    fn config_normalize_clamps() {
+        let mut c = MbConfig {
+            home_mode: "bogus".into(),
+            home_url: "  https://x.com  ".into(),
+            search_engine: "nope".into(),
+            search_template: "https://e.com/?q={q}".into(),
+            adblock_enabled: true,
+            speed_dial: (0..12).map(|i| SpeedDialItem { title: format!(" t{i} "), url: " u ".into() }).collect(),
+        };
+        c.normalize();
+        assert_eq!(c.home_mode, "speedDial");
+        assert_eq!(c.home_url, "https://x.com");
+        assert_eq!(c.search_engine, "bing");
+        assert_eq!(c.speed_dial.len(), 9);
+        assert_eq!(c.speed_dial[0].title, "t0");
+    }
+
+    #[test]
+    fn bundled_easylist_snapshot_converts() {
+        let (rules, skipped) = convert_list(BUNDLED_EASYLIST);
+        assert!(rules.len() > 10_000, "内建 EasyList 应产出大量规则，实际 {}", rules.len());
+        assert!(skipped < 3000, "跳过条数异常多: {skipped}");
+    }
+}

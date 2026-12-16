@@ -15,6 +15,9 @@ import type {
   SessionTab,
   SessionSnapshot,
   Settings,
+  MbConfig,
+  MbSnapshot,
+  MbViewState,
   SidePanelConfig,
   SidePanelPatch,
   TransferProgressEvent,
@@ -193,7 +196,38 @@ export const api = {
   notesImportImage: (src: string) => invoke<string>("notes_import_image", { src }),
   /** 删除 notes/images/ 内的图片（后端做路径校验） */
   notesRemoveImage: (path: string) => invoke<void>("notes_remove_image", { path }),
+
+  // ---------- 迷你浏览器（src-tauri/src/minibrowser.rs） ----------
+  mbBoot: () => invoke<MbSnapshot>("mb_boot"),
+  mbConfigSet: (config: MbConfig) => invoke<MbSnapshot>("mb_config_set", { config }),
+  mbListAdd: (source: string) => invoke<MbSnapshot>("mb_list_add", { source }),
+  mbListRemove: (id: string) => invoke<MbSnapshot>("mb_list_remove", { id }),
+  mbListToggle: (id: string, enabled: boolean) =>
+    invoke<MbSnapshot>("mb_list_toggle", { id, enabled }),
+  mbListsUpdate: (force: boolean) => invoke<MbSnapshot>("mb_lists_update", { force }),
+  mbFilterRebuild: () => invoke<MbSnapshot>("mb_filter_rebuild"),
+  mbViewCreate: (id: string, url: string, x: number, y: number, width: number, height: number) =>
+    invoke<void>("mb_view_create", { id, url, x, y, width, height }),
+  mbViewNavigate: (id: string, url: string) => invoke<void>("mb_view_navigate", { id, url }),
+  mbViewReload: (id: string) => invoke<void>("mb_view_reload", { id }),
+  mbViewBack: (id: string) => invoke<void>("mb_view_back", { id }),
+  mbViewForward: (id: string) => invoke<void>("mb_view_forward", { id }),
+  mbViewBounds: (id: string, x: number, y: number, width: number, height: number) =>
+    invoke<void>("mb_view_bounds", { id, x, y, width, height }),
+  mbViewShow: (id: string) => invoke<void>("mb_view_show", { id }),
+  mbViewHide: (id: string) => invoke<void>("mb_view_hide", { id }),
+  mbViewFocus: (id: string) => invoke<void>("mb_view_focus", { id }),
+  mbViewClose: (id: string) => invoke<void>("mb_view_close", { id }),
+  mbViewState: (id: string) => invoke<MbViewState>("mb_view_state", { id }),
 };
+
+/** 迷你浏览器后端事件载荷 */
+export interface MbStateEvent {
+  id: string;
+  url?: string;
+  title?: string;
+  loading?: boolean;
+}
 
 export const events = {
   onConnState: (fn: (e: ConnStateEvent) => void): Promise<UnlistenFn> =>

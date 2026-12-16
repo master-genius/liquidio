@@ -1,0 +1,6 @@
+EasyList (bundled snapshot)
+Source: https://easylist.to/easylist/easylist.txt
+License: https://easylist.to/pages/licence.html
+EasyList is dual-licensed under the GNU General Public License v3 and the
+Creative Commons Attribution-ShareAlike 4.0 International License.
+The bundled copy is refreshed at runtime when the user requests an update.

@@ -3,6 +3,7 @@
 pub mod diag;
 pub mod error;
 pub mod fs;
+pub mod minibrowser;
 pub mod notes;
 pub mod settings;
 pub mod ssh;
@@ -2554,7 +2555,7 @@ async fn cache_dir(conn_id: String) -> Result<String> {
 /// 按设置中的 restore_size 百分比计算，兜底 1280×820（与窗口初始配置一致）。
 #[tauri::command]
 async fn restore_window_size(app: tauri::AppHandle) -> Result<()> {
-    let window = app.get_webview_window("main").ok_or_else(|| Error::msg("主窗口不存在"))?;
+    let window = app.get_window("main").ok_or_else(|| Error::msg("主窗口不存在"))?;
     let settings = settings::load();
     let pct = (settings.restore_size.max(50).min(90)) as f64 / 100.0;
 
@@ -2589,7 +2590,7 @@ mod window_state {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Arc;
-    use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+    use tauri::{Manager, PhysicalPosition, PhysicalSize, Window};
 
     const FILE: &str = ".window-state.json";
 
@@ -2605,7 +2606,7 @@ mod window_state {
 
     /// 按设置中的 restore_size 百分比算出的物理尺寸；拿不到显示器信息时兜底 1280×820
     /// （与窗口初始配置一致）。
-    fn size_by_settings(window: &WebviewWindow) -> (u32, u32) {
+    fn size_by_settings(window: &Window) -> (u32, u32) {
         if let Ok(Some(monitor)) = window.current_monitor() {
             let s = monitor.size();
             if s.width > 0 && s.height > 0 {
@@ -2625,7 +2626,7 @@ mod window_state {
     /// 尺寸小于交互下限或超过所有显示器并集边界（跨会话缩放错位）时回退为 restore_size
     /// 百分比；位置仅在可信（非退化读数）且目标点位于某个显示器内时恢复；位置不可用时
     /// 不写位置并强制尝试最大化——最大化几何由 WM 分配，是不依赖坐标也能保证可操作的落点。
-    pub fn restore(window: &WebviewWindow) -> bool {
+    pub fn restore(window: &Window) -> bool {
         let saved = state_path()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -2681,7 +2682,7 @@ mod window_state {
     /// 注意 available_monitors 在 tao/Linux 上返回的是整屏 geometry（无 work_area 概念），
     /// 面板遮挡无法在此表达，因此面板带内的贴边坐标仍可能被判可用——这是可接受的
     /// 宽松方向：误判「可用」只损失一次摆位，误判「不可用」会白丢一次最大化。
-    fn on_screen(window: &WebviewWindow, x: i64, y: i64) -> bool {
+    fn on_screen(window: &Window, x: i64, y: i64) -> bool {
         window.available_monitors().is_ok_and(|monitors| {
             monitors.iter().any(|m| {
                 let p = m.position();
@@ -2698,7 +2699,7 @@ mod window_state {
     /// （允许合法的多屏跨屏布局）。
     /// 拿不到显示器信息时判为不可信——没有基准就不放行未知尺寸，退回派生值；
     /// 读写两侧共用 window.scale_factor，百分比在本基准内自洽，无需额外换算。
-    fn within_union(window: &WebviewWindow, w: u64, h: u64) -> bool {
+    fn within_union(window: &Window, w: u64, h: u64) -> bool {
         if w < MIN_SIDE || h < MIN_SIDE {
             return false;
         }
@@ -2728,7 +2729,7 @@ mod window_state {
     /// 延迟恢复最大化：等窗口几何稳定（Resized 静默 300ms）后 maximize，
     /// 让 WM 把「最大化前几何」记录为稳定后的合法尺寸。2s 兜底覆盖
     /// 「恢复尺寸 == 初始尺寸、无 Resized 事件」的情况。done 保证只探测一轮。
-    pub fn restore_maximize(window: &WebviewWindow) {
+    pub fn restore_maximize(window: &Window) {
         let done = Arc::new(AtomicBool::new(false));
         let gen = Arc::new(AtomicU32::new(0));
         let w = window.clone();
@@ -2771,7 +2772,7 @@ mod window_state {
     /// Wayland 下 maximize 是需 compositor 确认的异步请求（tao 还要经 channel 转主线程、
     /// 拆成 3 个 idle 步骤执行），一次被吞即永久失败且无痕迹。成功即停——正常路径只多
     /// 一次原子读；全部失败则保持已设定的还原尺寸，不比不探测更差。
-    async fn probe_maximize(window: WebviewWindow) {
+    async fn probe_maximize(window: Window) {
         const BACKOFF: [u64; 4] = [0, 200, 400, 800];
         for delay in BACKOFF {
             if delay > 0 {
@@ -2793,7 +2794,7 @@ mod window_state {
         let Some(path) = state_path() else {
             return;
         };
-        let Some(window) = app.get_webview_window("main") else {
+        let Some(window) = app.get_window("main") else {
             return;
         };
         let Ok(maximized) = window.is_maximized() else {
@@ -3028,7 +3029,7 @@ pub fn run() {
             sysstat: sysstat::shared(),
         })
         .setup(|app| {
-            let window = app.get_webview_window("main").expect("main window");
+            let window = app.get_window("main").expect("main window");
 
             // 内置素材播种：包内 wallpapers/{svgs,images}/ → 配置域 wallpapers/{svgs,images}/
             // （幂等；目标子目录已有素材则整档跳过，绝不覆盖用户自己的图）。
@@ -3079,8 +3080,7 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             {
                 use webkit2gtk::WebViewExt;
-                if let Some(webview_window) = app.get_webview_window("main") {
-                    let webview: &tauri::Webview = webview_window.as_ref();
+                if let Some(webview) = app.get_webview("main") {
                     let _ = webview.with_webview(|wv| {
                         let inner = wv.inner(); // webkit2gtk::WebView（引用计数句柄）
                         inner.connect_web_process_terminated(move |wv, _reason| {
@@ -3136,6 +3136,24 @@ pub fn run() {
             session_set,
             sidepanel_get,
             sidepanel_patch,
+            minibrowser::mb_boot,
+            minibrowser::mb_config_set,
+            minibrowser::mb_list_add,
+            minibrowser::mb_list_remove,
+            minibrowser::mb_list_toggle,
+            minibrowser::mb_lists_update,
+            minibrowser::mb_filter_rebuild,
+            minibrowser::mb_view_create,
+            minibrowser::mb_view_navigate,
+            minibrowser::mb_view_reload,
+            minibrowser::mb_view_back,
+            minibrowser::mb_view_forward,
+            minibrowser::mb_view_bounds,
+            minibrowser::mb_view_show,
+            minibrowser::mb_view_hide,
+            minibrowser::mb_view_focus,
+            minibrowser::mb_view_close,
+            minibrowser::mb_view_state,
             ssh_connect,
             ssh_disconnect,
             conn_has_transfers,

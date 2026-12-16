@@ -193,7 +193,60 @@ export interface NoteItem {
 }
 
 /** 叶子组件 id（与 src/side/registry.ts 注册表一致） */
-export type SideLeafKind = "tabs" | "symbols" | "calc" | "notes";
+export type SideLeafKind = "tabs" | "symbols" | "calc" | "notes" | "mbrowser";
+
+/* ---------- 迷你浏览器（后端 src-tauri/src/minibrowser.rs 的类型镜像） ---------- */
+
+export interface MbSpeedDialItem {
+  title: string;
+  url: string;
+}
+
+export interface MbConfig {
+  homeMode: "speedDial" | "url";
+  homeUrl: string;
+  searchEngine: "bing" | "baidu" | "google" | "ddg" | "custom";
+  searchTemplate: string;
+  adblockEnabled: boolean;
+  speedDial: MbSpeedDialItem[];
+}
+
+export interface MbList {
+  id: string;
+  title: string;
+  url: string;
+  builtin: boolean;
+  enabled: boolean;
+  lastUpdated: number;
+  lastChecked: number;
+  etag: string;
+  lastModified: string;
+  rules: number;
+  skipped: number;
+  error: string | null;
+}
+
+export interface MbFilterStatus {
+  enabled: boolean;
+  compiled: boolean;
+  rules: number;
+  skipped: number;
+  error: string | null;
+}
+
+export interface MbSnapshot {
+  config: MbConfig;
+  lists: MbList[];
+  filter: MbFilterStatus;
+}
+
+export interface MbViewState {
+  url: string;
+  title: string;
+  loading: boolean;
+  canBack: boolean;
+  canForward: boolean;
+}
 
 /** 抽屉容器子项：叶子组件 + 折叠态（仅 side/funcpage 槽位） */
 export interface SideDrawerChild {

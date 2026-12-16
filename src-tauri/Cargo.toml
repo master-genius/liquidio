@@ -16,7 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["macos-private-api"] }
+tauri = { version = "2", features = ["macos-private-api", "unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
@@ -45,6 +45,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3"
 glib = "0.22"
+soup3 = "0.9"
 
 [[bin]]
 name = "liosshx"

@@ -29,6 +29,7 @@ import { tabsWidget } from "./widgets/tabs";
 import { mountSymbols } from "./widgets/symbols";
 import { mountCalc } from "./widgets/calc";
 import { mountNotesList } from "./widgets/notes";
+import { mbrowserWidget } from "./widgets/mbrowser";
 import { getInstanceSlot } from "./config-store";
 
 export interface SidePanelHost {
@@ -94,6 +95,7 @@ export class SidePanel {
     registerWidget({ id: "symbols", title: "符号选择器", mount: mountSymbols });
     registerWidget({ id: "calc", title: "计算器", mount: mountCalc });
     registerWidget({ id: "notes", title: "微记录", mount: mountNotesList });
+    registerWidget(mbrowserWidget);
   }
 
   /** 配置应用的唯一入口：由 main 订阅 side config store 后调用 */
