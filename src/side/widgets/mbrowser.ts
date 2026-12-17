@@ -20,7 +20,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { api, type MbStateEvent } from "../../ipc";
-import type { MbConfig, MbList, MbSnapshot, MbSpeedDialItem } from "../../types";
+import type { MbConfig, MbList, MbSiteMeta, MbSnapshot, MbSpeedDialItem } from "../../types";
 import type { SideWidgetCtx, SideWidgetHandle } from "../registry";
 import { toast } from "../../ui";
 
@@ -31,6 +31,10 @@ interface MbTab {
   /** 当前地址（"" = 主页） */
   url: string;
   title: string;
+  /** 站点 favicon（data URL，来自 mb_site_meta；"" = 无） */
+  icon: string;
+  /** 已为哪个 URL 请求过 meta（避免同一 URL 反复请求；URL 变化时重取） */
+  iconFor: string;
   loading: boolean;
   canBack: boolean;
   canForward: boolean;
@@ -43,12 +47,61 @@ const store = {
   activeId: null as string | null,
   /** 主页编辑态（显示删除按钮） */
   dialEditing: false,
+  /** 放大浮层（透明玻璃背景 + 75vw × 80vh 舞台） */
+  expanded: false,
   /** 最近一次拉到的后端快照（配置 + 列表 + 过滤状态） */
   snapshot: null as MbSnapshot | null,
 };
 
 function uid(): string {
   return Math.random().toString(36).slice(2, 10);
+}
+
+/* ---------------- 站点元信息（title / icon / thumb）缓存 ---------------- */
+
+const EMPTY_META: MbSiteMeta = { title: "", icon: "", thumb: "" };
+const metaCache = new Map<string, MbSiteMeta>();
+const metaPending = new Map<string, Promise<MbSiteMeta>>();
+
+/**
+ * 拉取站点元信息（后端带磁盘缓存）。同一 URL 并发去重；失败也写入空结果，
+ * 避免调用方在渲染里反复触发请求（渲染只关心「是否有 meta」）。
+ */
+function loadSiteMeta(url: string): Promise<MbSiteMeta> {
+  const hit = metaCache.get(url);
+  if (hit) return Promise.resolve(hit);
+  let p = metaPending.get(url);
+  if (!p) {
+    p = api
+      .mbSiteMeta(url)
+      .then((m) => {
+        metaPending.delete(url);
+        metaCache.set(url, m);
+        return m;
+      })
+      .catch(() => {
+        metaPending.delete(url);
+        metaCache.set(url, EMPTY_META);
+        return EMPTY_META;
+      });
+    metaPending.set(url, p);
+  }
+  return p;
+}
+
+/** 取主机名（去掉 www. 前缀），解析失败返回原串 */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+/** 九宫格缺省头像的字母 */
+function dialLetter(it: MbSpeedDialItem): string {
+  const s = (it.title || it.url || "?").trim();
+  return (s[0] ?? "?").toUpperCase();
 }
 
 /** 模块级事件订阅只装一次（多实例共享同一批 webview）；处理器随实例替换 */
@@ -78,11 +131,12 @@ function normalizeInputToUrl(input: string, cfg: MbConfig): string {
   const s = input.trim();
   if (!s) return "";
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
-  // 有空格或没有点 → 当搜索词
-  if (/\s/.test(s) || !/[.\u4e00-\u9fff]/.test(s) || s.includes(" ")) {
-    return searchUrl(cfg, s);
-  }
-  if (s.includes(".")) return `https://${s}`;
+  // 含空白或 CJK → 当搜索词
+  if (/[\s\u4e00-\u9fff]/.test(s)) return searchUrl(cfg, s);
+  // 本机地址用 http，其余像主机名的一律补 https
+  const host = s.split("/")[0]!;
+  const isLocal = /^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?$/i.test(host);
+  if (s.includes(".") || isLocal) return `${isLocal ? "http" : "https"}://${s}`;
   return searchUrl(cfg, s);
 }
 
@@ -101,6 +155,13 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   /* ---- 标签条 ---- */
   const tabbar = document.createElement("div");
   tabbar.className = "mb-tabbar";
+  // 标签超过 4 个时出现的矩阵图标（固定在标签条左侧），点开列出全部标签
+  const tablistBtn = document.createElement("button");
+  tablistBtn.type = "button";
+  tablistBtn.className = "mb-tablist-btn";
+  tablistBtn.title = "全部标签页";
+  tablistBtn.hidden = true;
+  tablistBtn.innerHTML = '<svg viewBox="0 0 14 14" width="13" height="13"><path fill="currentColor" d="M2 2h4.2v4.2H2V2zm5.8 0H12v4.2H7.8V2zM2 7.8h4.2V12H2V7.8zm5.8 0H12V12H7.8V7.8z"/></svg>';
   const tabstrip = document.createElement("div");
   tabstrip.className = "mb-tabstrip";
   const newTabBtn = document.createElement("button");
@@ -108,7 +169,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   newTabBtn.className = "mb-newtab";
   newTabBtn.title = "新标签页";
   newTabBtn.textContent = "+";
-  newTabBtn.addEventListener("click", () => openTab(homeStartUrl()));
+  newTabBtn.addEventListener("click", () => openTab());
 
   /* ---- 导航条 ---- */
   const navbar = document.createElement("div");
@@ -122,23 +183,19 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   addr.spellcheck = false;
   addr.autocomplete = "off";
   addr.placeholder = "搜索或输入网址";
+  const expandBtn = iconBtn("mb-nav-btn", "放大", '<path d="M8.5 2h3.5v3.5M5.5 12H2V8.5M12 2L8 6M2 12l4-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>');
   const gearBtn = iconBtn("mb-nav-btn", "迷你浏览器设置", '<circle cx="7" cy="7" r="2.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M7 1.6v1.4M7 11v1.4M1.6 7h1.4M11 7h1.4M3.2 3.2l1 1M9.8 9.8l1 1M10.8 3.2l-1 1M4.2 9.8l-1 1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>');
-  navbar.append(backBtn, fwdBtn, reloadBtn, addr, gearBtn);
+  navbar.append(backBtn, fwdBtn, reloadBtn, addr, expandBtn, gearBtn);
 
   /* ---- 视口 ---- */
   const viewport = document.createElement("div");
   viewport.className = "mb-viewport";
 
-  /* ---- 主页（快速拨号） ---- */
+  /* ---- 主页（快速拨号）：搜索统一走地址栏，主页不再有独立搜索框 ---- */
   const home = document.createElement("div");
   home.className = "mb-home";
   const homeHead = document.createElement("div");
   homeHead.className = "mb-home-head";
-  const searchInput = document.createElement("input");
-  searchInput.type = "text";
-  searchInput.className = "mb-home-search";
-  searchInput.placeholder = "搜索";
-  searchInput.spellcheck = false;
   const editBtn = document.createElement("button");
   editBtn.type = "button";
   editBtn.className = "mb-dial-editbtn";
@@ -146,34 +203,136 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     store.dialEditing = !store.dialEditing;
     renderHome();
   });
-  homeHead.append(searchInput, editBtn);
+  homeHead.append(editBtn);
   const grid = document.createElement("div");
   grid.className = "mb-dial-grid";
   home.append(homeHead, grid);
   viewport.appendChild(home);
 
   root.append(tabbar, navbar, viewport);
-  tabbar.append(tabstrip, newTabBtn);
+  tabbar.append(tablistBtn, tabstrip, newTabBtn);
   host.appendChild(root);
 
   /* ---------------- 状态辅助 ---------------- */
 
   const activeTab = (): MbTab | null => store.tabs.find((t) => t.id === store.activeId) ?? null;
 
-  function homeStartUrl(): string {
-    const cfg = store.snapshot?.config;
-    if (!cfg) return "";
-    return defaultHomeUrl(cfg);
+  function newTab(): MbTab {
+    return { id: uid(), url: "", title: "新标签页", icon: "", iconFor: "", loading: false, canBack: false, canForward: false, hasView: false };
   }
 
   function ensureTab(): MbTab {
     let t = activeTab();
     if (!t) {
-      t = { id: uid(), url: "", title: "新标签页", loading: false, canBack: false, canForward: false, hasView: false };
+      t = newTab();
       store.tabs.push(t);
       store.activeId = t.id;
     }
     return t;
+  }
+
+  /** 拉取当前 URL 的站点图标（失败/无图标保持空），标题仍以文档标题为准 */
+  function ensureTabMeta(t: MbTab): void {
+    if (!t.url || t.iconFor === t.url) return;
+    t.iconFor = t.url;
+    t.icon = "";
+    const want = t.url;
+    void loadSiteMeta(want).then((m) => {
+      if (t.iconFor !== want) return;
+      let changed = false;
+      if (m.icon && t.icon !== m.icon) {
+        t.icon = m.icon;
+        changed = true;
+      }
+      if ((!t.title || t.title === "新标签页" || t.title === t.url) && m.title) {
+        t.title = m.title;
+        changed = true;
+      }
+      if (changed) {
+        renderTabs();
+        if (store.activeId === t.id) syncNav();
+      }
+    });
+  }
+
+  /** 标签头的小图标：有 favicon 显示图片，否则用首字回退 */
+  function tabIconEl(icon: string, title: string, url: string): HTMLElement {
+    const box = document.createElement("span");
+    box.className = "mb-tab-icon";
+    if (icon) {
+      const im = document.createElement("img");
+      im.src = icon;
+      im.alt = "";
+      im.draggable = false;
+      box.appendChild(im);
+    } else {
+      box.classList.add("fallback");
+      const s = (title && title !== "新标签页" ? title : url || "新").trim();
+      box.textContent = (s[0] ?? "?").toUpperCase();
+    }
+    return box;
+  }
+
+  /* ---------------- 标签列表面板（>4 个标签时从左侧矩阵图标展开） ---------------- */
+
+  let tablistPop: HTMLElement | null = null;
+
+  function onTabListOutside(e: MouseEvent): void {
+    if (!tablistPop) return;
+    const n = e.target as Node;
+    if (tablistPop.contains(n) || tablistBtn.contains(n)) return;
+    closeTabList();
+  }
+
+  function closeTabList(): void {
+    if (!tablistPop) return;
+    tablistPop.remove();
+    tablistPop = null;
+    document.removeEventListener("mousedown", onTabListOutside, true);
+    refreshViews();
+  }
+
+  function openTabList(): void {
+    if (tablistPop) return;
+    tablistPop = document.createElement("div");
+    tablistPop.className = "mb-tablist-pop";
+    tabbar.appendChild(tablistPop);
+    renderTabList();
+    window.setTimeout(() => document.addEventListener("mousedown", onTabListOutside, true), 0);
+    refreshViews();
+  }
+
+  tablistBtn.addEventListener("click", () => {
+    if (tablistPop) closeTabList();
+    else openTabList();
+  });
+
+  function renderTabList(): void {
+    if (!tablistPop) return;
+    tablistPop.textContent = "";
+    for (const t of store.tabs) {
+      const row = document.createElement("div");
+      row.className = "mb-tablist-row" + (t.id === store.activeId ? " active" : "");
+      const title = document.createElement("span");
+      title.className = "mb-tablist-title";
+      title.textContent = t.title || (t.url ? t.url : "新标签页");
+      title.title = t.url || "新标签页";
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "mb-tablist-close";
+      close.title = "关闭标签页";
+      close.innerHTML = '<svg viewBox="0 0 12 12" width="9" height="9"><path stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M3 3l6 6M9 3l-6 6"/></svg>';
+      close.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void closeTab(t.id);
+      });
+      row.addEventListener("click", () => {
+        closeTabList();
+        activateTab(t.id);
+      });
+      row.append(tabIconEl(t.icon, t.title, t.url), title, close);
+      tablistPop.appendChild(row);
+    }
   }
 
   /* ---------------- 渲染：标签条 ---------------- */
@@ -197,10 +356,14 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
         closeTab(t.id);
       });
       el.addEventListener("click", () => activateTab(t.id));
-      el.append(title, close);
+      el.append(tabIconEl(t.icon, t.title, t.url), title, close);
       tabstrip.appendChild(el);
     }
-    // 活动标签滚进可见区
+    // 标签超过 4 个 → 左侧出现矩阵图标（一键展开全部标签）
+    tablistBtn.hidden = store.tabs.length <= 4;
+    if (tablistBtn.hidden) closeTabList();
+    else if (tablistPop) renderTabList();
+    // 活动标签滚进可见区（容器无滚动条，仅程序化保证可见）
     const act = tabstrip.querySelector(".mb-tab.active") as HTMLElement | null;
     act?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
@@ -217,6 +380,53 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     reloadBtn.disabled = !t || !t.url;
   }
 
+  /** 九宫格格子的站点视觉：优先 og:image 大图（object-fit:cover），无图用 favicon，再退回首字圆标 */
+  function buildDialVisual(it: MbSpeedDialItem, meta: MbSiteMeta | undefined): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "mb-dial-visual";
+    if (meta?.thumb) {
+      const im = document.createElement("img");
+      im.className = "mb-dial-thumb";
+      im.src = meta.thumb;
+      im.alt = "";
+      im.draggable = false;
+      im.addEventListener("error", () => {
+        // 图片解码失败 → 回退 favicon/首字
+        box.replaceWith(buildDialIcon(it, meta));
+      });
+      box.appendChild(im);
+      return box;
+    }
+    return buildDialIcon(it, meta);
+  }
+
+  function buildDialIcon(it: MbSpeedDialItem, meta: MbSiteMeta | undefined): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "mb-dial-visual mono";
+    if (meta?.icon) {
+      const im = document.createElement("img");
+      im.className = "mb-dial-icon";
+      im.src = meta.icon;
+      im.alt = "";
+      im.draggable = false;
+      im.addEventListener("error", () => {
+        box.replaceWith(buildDialLetter(it));
+      });
+      box.appendChild(im);
+    } else {
+      return buildDialLetter(it);
+    }
+    return box;
+  }
+
+  function buildDialLetter(it: MbSpeedDialItem): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "mb-dial-visual mono letter";
+    box.textContent = dialLetter(it);
+    box.style.setProperty("--hue", String(Math.abs([...it.url].reduce((a, c) => a + c.charCodeAt(0), 0)) % 360));
+    return box;
+  }
+
   function renderHome(): void {
     const t = activeTab();
     const onHome = !t || !t.url;
@@ -230,21 +440,31 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       const cell = document.createElement("div");
       cell.className = "mb-dial-cell" + (it ? "" : " empty");
       if (it) {
+        const meta = metaCache.get(it.url);
+        if (!meta && !metaPending.has(it.url)) {
+          // 首次渲染：拉取站点元信息（标题 + 图标 + og:image 缩略图），拿到后重绘一次
+          void loadSiteMeta(it.url).then((m) => {
+            if (m.title || m.icon || m.thumb) renderHome();
+          });
+        }
+        if (meta?.thumb || meta?.icon) cell.classList.add("has-visual");
         const go = document.createElement("button");
         go.type = "button";
         go.className = "mb-dial-goto";
+        go.title = it.title || it.url;
+        go.appendChild(buildDialVisual(it, meta));
         const ttl = document.createElement("span");
         ttl.className = "mb-dial-title";
-        ttl.textContent = it.title || it.url;
+        ttl.textContent = it.title || meta?.title || it.url;
         const hostLine = document.createElement("span");
         hostLine.className = "mb-dial-host";
-        hostLine.textContent = it.url;
+        hostLine.textContent = hostOf(it.url);
         go.append(ttl, hostLine);
         go.addEventListener("click", () => {
           if (store.dialEditing) {
             openDialEditor(i, it);
           } else {
-            navigateActive(it.url);
+            openNewTabWith(it.url);
           }
         });
         cell.appendChild(go);
@@ -374,6 +594,14 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
           <div class="mb-hint">用 {q} 表示搜索词位置</div>
         </section>
         <section class="mb-set-sec">
+          <h4>设备模式</h4>
+          <div class="mb-set-row">
+            <label class="mb-radio"><input type="radio" name="mb-device" value="pc"> PC</label>
+            <label class="mb-radio"><input type="radio" name="mb-device" value="mobile"> 手机</label>
+          </div>
+          <div class="mb-hint">手机模式使用移动端 UA，站点下发移动版页面（切换后已打开页面会自动刷新）</div>
+        </section>
+        <section class="mb-set-sec">
           <h4>广告过滤</h4>
           <label class="mb-check"><input type="checkbox" class="mb-adblock-enabled"> 启用广告过滤</label>
           <div class="mb-filter-status"></div>
@@ -394,6 +622,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     const searchEngine = q<HTMLSelectElement>(".mb-search-engine");
     const searchTpl = q<HTMLInputElement>(".mb-search-tpl");
     const adblock = q<HTMLInputElement>(".mb-adblock-enabled");
+    const deviceRadios = overlay.querySelectorAll<HTMLInputElement>('input[name="mb-device"]');
     const filterStatus = q<HTMLElement>(".mb-filter-status");
     const listsBox = q<HTMLElement>(".mb-lists");
     const listSrc = q<HTMLInputElement>(".mb-list-src");
@@ -408,6 +637,9 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       searchTpl.value = c.searchTemplate;
       searchTpl.disabled = c.searchEngine !== "custom";
       adblock.checked = c.adblockEnabled;
+      deviceRadios.forEach((r) => {
+        r.checked = r.value === (c.deviceMode === "mobile" ? "mobile" : "pc");
+      });
       const f = s.filter;
       filterStatus.textContent = !c.adblockEnabled
         ? "已关闭"
@@ -481,6 +713,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     );
     overlay.querySelector('[data-act="close"]')!.addEventListener("click", () => {
       const chosen = (overlay.querySelector('input[name="mb-home"]:checked') as HTMLInputElement)?.value;
+      const device = (overlay.querySelector('input[name="mb-device"]:checked') as HTMLInputElement)?.value;
       const cfg2: MbConfig = {
         ...store.snapshot!.config,
         homeMode: chosen === "url" ? "url" : "speedDial",
@@ -488,6 +721,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
         searchEngine: searchEngine.value as MbConfig["searchEngine"],
         searchTemplate: searchTpl.value.trim() || "https://www.bing.com/search?q={q}",
         adblockEnabled: adblock.checked,
+        deviceMode: device === "mobile" ? "mobile" : "pc",
       };
       overlay.remove();
       refreshViews();
@@ -536,7 +770,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   }
 
   function overlayOpen(): boolean {
-    return !!document.querySelector(".modal-overlay, .ctx-menu");
+    return !!document.querySelector(".modal-overlay, .ctx-menu, .mb-tablist-pop");
   }
 
   function widgetVisible(): boolean {
@@ -574,20 +808,59 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     if (want) syncBounds();
   }
 
+  /* ---------------- 放大浮层（透明玻璃背景 + 75vw × 80vh 舞台） ---------------- */
+
+  let expandOverlay: HTMLElement | null = null;
+
+  function setExpanded(on: boolean): void {
+    if (store.expanded === on) return;
+    store.expanded = on;
+    if (on) {
+      const ov = document.createElement("div");
+      ov.className = "mb-expand-overlay";
+      ov.tabIndex = -1;
+      const stage = document.createElement("div");
+      stage.className = "mb-expand-stage";
+      ov.appendChild(stage);
+      ov.addEventListener("mousedown", (e) => {
+        if (e.target === ov) setExpanded(false);
+      });
+      ov.addEventListener("keydown", (e) => {
+        const el = e.target as HTMLElement | null;
+        if (e.key === "Escape" && !el?.closest?.("input")) {
+          e.preventDefault();
+          setExpanded(false);
+        }
+      });
+      // 把整棵组件 DOM 搬进舞台：所有事件、状态、已建好的子 webview 引用原样有效
+      stage.appendChild(root);
+      document.body.appendChild(ov);
+      expandOverlay = ov;
+      expandBtn.title = "还原";
+      expandBtn.classList.add("active");
+      ov.focus();
+      refreshViews();
+      requestAnimationFrame(() => refreshViews());
+    } else {
+      host.appendChild(root);
+      expandOverlay?.remove();
+      expandOverlay = null;
+      expandBtn.title = "放大";
+      expandBtn.classList.remove("active");
+      refreshViews();
+      requestAnimationFrame(() => refreshViews());
+    }
+  }
+
   /** 立即重新计算并同步显隐 + 边界（tab 切换 / 地址变化 / 弹窗开合后调用） */
   function refreshViews(): void {
-    if (!lastShown) {
-      syncVisibility();
-      return;
-    }
-    if (!desiredShown()) {
-      // 不再应显示（编辑态 / 弹窗 / 切到主页）→ 隐藏
-      lastShown = null;
-      syncVisibility();
-      return;
-    }
+    // ⚠ 不能在 syncVisibility 前把 lastShown 置空：syncVisibility 靠「lastShown !== want」判断
+    // 是否隐藏旧 webview；若先置空且 want 也为 null，二者相等，旧原生控件不会被隐藏 ——
+    // 表现为新建标签页（无 URL 的主页）或切回主页 tab 时，上一个页面仍盖在主页 DOM 之上。
+    const prev = lastShown;
     syncVisibility();
-    syncBounds(true);
+    // 仍在显示同一视图（放大/还原等）时强制重算一次几何
+    if (prev && lastShown === prev) syncBounds(true);
   }
 
   async function closeTab(id: string): Promise<void> {
@@ -619,7 +892,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       const t = activeTab();
       if (t) return t;
     }
-    const t: MbTab = { id: uid(), url: "", title: "新标签页", loading: false, canBack: false, canForward: false, hasView: false };
+    const t: MbTab = newTab();
     store.tabs.push(t);
     store.activeId = t.id;
     renderTabs();
@@ -629,11 +902,16 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     return t;
   }
 
-  function openTab(startUrl = ""): void {
-    const active = activeTab();
-    // 当前 tab 本来就是空主页 → 复用，不再叠一个空白页
-    if (active && !active.url && !startUrl) return;
-    addTab(startUrl);
+  /** 新建标签页：始终建新 tab、切过去、显示新主页（homeMode=url 时直接进入主页网址） */
+  function openTab(): void {
+    const t = addTab();
+    const cfg = store.snapshot?.config;
+    const home = cfg ? defaultHomeUrl(cfg) : "";
+    if (home) {
+      void navigateTab(t, home);
+    } else {
+      addr.focus();
+    }
     refreshViews();
   }
 
@@ -656,10 +934,15 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     const cfg = store.snapshot?.config ?? ({ searchTemplate: "https://www.bing.com/search?q={q}" } as MbConfig);
     const url = normalizeInputToUrl(rawUrl, cfg);
     if (!url) return;
-    const res = await ensureViewForTab(t, url);
-    if (!res) return;
+    // 先落 url：ensureViewForTab 里的 desiredShown() 依赖它（否则新建的 view 会被误隐藏）
     t.url = url;
     t.title = t.title && t.title !== "新标签页" ? t.title : url;
+    ensureTabMeta(t);
+    const res = await ensureViewForTab(t, url);
+    if (!res) {
+      t.url = "";
+      return;
+    }
     // 新建时 mb_view_create 已直接导航到 url；已有 view 才需要再 navigate
     if (!res.created) {
       await api.mbViewNavigate(t.id, url).catch((e) => toast(String(e), true));
@@ -672,9 +955,15 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     }
   }
 
-  function navigateActive(rawUrl: string): void {
-    const t = ensureTab();
-    void navigateTab(t, rawUrl);
+  /** 从主页发起：新建 tab → 切过去 → 加载 url（原主页 tab 保留） */
+  function openNewTabWith(rawUrl: string): void {
+    const t = addTab(rawUrl);
+    // addTab 内已切 active 并 navigateTab；这里补一次可选切换同步
+    store.activeId = t.id;
+    renderTabs();
+    syncNav();
+    renderHome();
+    refreshViews();
   }
 
   async function ensureViewForTab(t: MbTab, startUrl: string): Promise<{ created: boolean } | null> {
@@ -708,6 +997,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       if (p.url !== undefined && p.url && p.url.startsWith("http")) t.url = p.url;
       if (p.title !== undefined && p.title) t.title = p.title;
       if (p.loading !== undefined) t.loading = p.loading;
+      ensureTabMeta(t);
       renderTabs();
       if (store.activeId === t.id) syncNav();
     },
@@ -738,8 +1028,10 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       e.preventDefault();
       const v = addr.value.trim();
       if (!v) return;
-      const t = ensureTab();
-      void navigateTab(t, v);
+      // 一律在当前标签内打开：新标签页本身就是一个主页，这里直接把它变成目标页
+      // （用户裁定：搜索/输入网址「直接在当前页面展示」就是新标签页的样式）。
+      const cur = ensureTab();
+      void navigateTab(cur, v);
       addr.blur();
     } else if (e.key === "Escape") {
       addr.blur();
@@ -748,17 +1040,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   });
   addr.addEventListener("focus", () => addr.select());
 
-  searchInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      const v = searchInput.value.trim();
-      if (!v) return;
-      const cfg = store.snapshot?.config;
-      const url = cfg ? searchUrl(cfg, v) : `https://www.bing.com/search?q=${encodeURIComponent(v)}`;
-      searchInput.value = "";
-      navigateActive(url);
-    }
-  });
+  expandBtn.addEventListener("click", () => setExpanded(!store.expanded));
 
   backBtn.addEventListener("click", () => {
     const t = activeTab();
@@ -871,6 +1153,9 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       }
       lastShown = null;
       if (currentHandlers === mine) currentHandlers = null;
+      store.expanded = false;
+      expandOverlay?.remove();
+      expandOverlay = null;
       root.remove();
     },
   };
