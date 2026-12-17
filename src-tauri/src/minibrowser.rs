@@ -37,8 +37,14 @@ const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 const FILTER_ID: &str = "combined";
 /// 子 webview label 前缀（用于筛选/清理）。
 pub const VIEW_PREFIX: &str = "mb-";
-/// 浏览器 User-Agent：Safari 风格，避免站点按未知内核降级或拒绝。
+/// 浏览器 User-Agent（PC 端）：Safari 风格，避免站点按未知内核降级或拒绝。
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+/// 手机端 User-Agent（iPhone Safari），站点据此下发移动版页面。
+const UA_MOBILE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+fn ua_for(device_mode: &str) -> &'static str {
+    if device_mode == "mobile" { UA_MOBILE } else { UA }
+}
 
 /* =========================================================================
  * 数据模型
@@ -70,10 +76,17 @@ pub struct MbConfig {
     pub adblock_enabled: bool,
     #[serde(default)]
     pub speed_dial: Vec<SpeedDialItem>,
+    /// 设备模式："pc" | "mobile"（仅影响 User-Agent：手机端让站点下发移动版页面）
+    #[serde(default = "default_device_mode")]
+    pub device_mode: String,
 }
 
 fn default_home_mode() -> String {
     "speedDial".into()
+}
+
+fn default_device_mode() -> String {
+    "pc".into()
 }
 fn default_search_engine() -> String {
     "bing".into()
@@ -94,6 +107,7 @@ impl Default for MbConfig {
             search_template: default_search_template(),
             adblock_enabled: true,
             speed_dial: Vec::new(),
+            device_mode: default_device_mode(),
         }
     }
 }
@@ -113,6 +127,9 @@ impl MbConfig {
         }
         if !self.search_template.contains("{q}") {
             self.search_template = default_search_template();
+        }
+        if !matches!(self.device_mode.as_str(), "pc" | "mobile") {
+            self.device_mode = default_device_mode();
         }
         self.speed_dial.truncate(9);
         for it in &mut self.speed_dial {
@@ -190,6 +207,19 @@ pub struct MbViewState {
     pub can_forward: bool,
 }
 
+/// 站点元信息：页面标题 / 站点图标 / 页面缩略图（均由 `mb_site_meta` 抓取并本地缓存）。
+/// icon / thumb 为 data URL；抓不到时为空串，前端回退到字母缩略卡片，不报错。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MbSiteMeta {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub thumb: String,
+}
+
 /* =========================================================================
  * 路径与 JSON 读写
  * ========================================================================= */
@@ -212,6 +242,13 @@ fn lists_dir() -> Result<PathBuf> {
 
 fn filters_dir() -> Result<PathBuf> {
     let d = mb_dir()?.join("filters");
+    std::fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+/// 站点元信息缓存目录（`<hash>.json`，内容为 MbSiteMeta 序列化结果）
+fn icons_dir() -> Result<PathBuf> {
+    let d = mb_dir()?.join("icons");
     std::fs::create_dir_all(&d)?;
     Ok(d)
 }
@@ -1125,6 +1162,32 @@ pub async fn mb_boot(app: tauri::AppHandle) -> Result<MbSnapshot> {
     Ok(snapshot())
 }
 
+/// 切换设备模式后：更新已存在子 webview 的 User-Agent 并重载，使站点立即下发对应版本页面。
+fn apply_ua_to_views(app: &tauri::AppHandle, ua: &'static str) {
+    #[cfg(target_os = "linux")]
+    {
+        let labels: Vec<String> = app
+            .webviews()
+            .into_keys()
+            .filter(|l| l.starts_with(VIEW_PREFIX))
+            .collect();
+        for l in labels {
+            if let Some(wv) = app.get_webview(&l) {
+                let _ = wv.with_webview(move |pw| {
+                    use webkit2gtk::{SettingsExt, WebViewExt};
+                    let inner = pw.inner();
+                    if let Some(s) = inner.settings() {
+                        s.set_user_agent(Some(ua));
+                    }
+                    inner.reload();
+                });
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, ua);
+}
+
 #[tauri::command]
 pub async fn mb_config_set(app: tauri::AppHandle, mut config: MbConfig) -> Result<MbSnapshot> {
     let _g = update_lock().lock().await;
@@ -1133,6 +1196,9 @@ pub async fn mb_config_set(app: tauri::AppHandle, mut config: MbConfig) -> Resul
     save_config(&config)?;
     if prev.adblock_enabled != config.adblock_enabled {
         rebuild_filter_impl(&app).await;
+    }
+    if prev.device_mode != config.device_mode {
+        apply_ua_to_views(&app, ua_for(&config.device_mode));
     }
     Ok(snapshot())
 }
@@ -1288,6 +1354,335 @@ fn parse_list_title(text: &str) -> Option<String> {
 }
 
 /* =========================================================================
+ * 站点元信息（快速拨号缩略图 / 标题）：HTTP 抓取 + 本地缓存
+ * ========================================================================= */
+
+fn meta_cache_key(url: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+fn meta_cache_path(url: &str) -> Result<PathBuf> {
+    Ok(icons_dir()?.join(format!("{}.json", meta_cache_key(url))))
+}
+
+fn load_cached_meta(url: &str) -> Option<MbSiteMeta> {
+    let p = meta_cache_path(url).ok()?;
+    let t = std::fs::read_to_string(p).ok()?;
+    serde_json::from_str::<MbSiteMeta>(&t).ok()
+}
+
+fn save_cached_meta(url: &str, meta: &MbSiteMeta) {
+    if meta.title.is_empty() && meta.icon.is_empty() && meta.thumb.is_empty() {
+        return;
+    }
+    if let Ok(p) = meta_cache_path(url) {
+        let _ = write_json_atomic(&p, meta);
+    }
+}
+
+/// 限长 HTTP GET（soup3）。非 200 或超限返回 Err。
+fn http_get_bytes(url: &str, limit: usize, ua: &str) -> std::result::Result<Vec<u8>, String> {
+    use soup::prelude::*;
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let session = soup::Session::builder()
+            .timeout(15)
+            .idle_timeout(15)
+            .user_agent(ua)
+            .build();
+        let msg = soup::Message::new("GET", url).map_err(|e| e.to_string())?;
+        let bytes = session
+            .send_and_read(&msg, None::<&soup::gio::Cancellable>)
+            .map_err(|e| format!("网络错误: {e}"))?;
+        let status = msg.status_code();
+        if status != 200 {
+            return Err(format!("服务器返回 {status}"));
+        }
+        let b: &[u8] = &bytes;
+        if b.len() > limit {
+            return Err("响应过大".into());
+        }
+        Ok(b.to_vec())
+    })
+    .map_err(|e| format!("网络上下文错误: {e}"))?
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+}
+
+/// 解析一个标签内的属性（属性值保留原大小写，属性名转小写）。
+fn parse_attrs(tag: &str) -> Vec<(String, String)> {
+    let b = tag.as_bytes();
+    let mut i = 0;
+    // 跳过 `<` 和标签名
+    while i < b.len() && b[i] != b' ' && b[i] != b'\t' && b[i] != b'\n' && b[i] != b'\r' && b[i] != b'>' {
+        i += 1;
+    }
+    let mut out = Vec::new();
+    while i < b.len() {
+        while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'>' || b[i] == b'/') {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let start = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' && b[i] != b'>' && b[i] != b'/' {
+            i += 1;
+        }
+        let name = String::from_utf8_lossy(&b[start..i]).to_ascii_lowercase();
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut val = String::new();
+        if i < b.len() && b[i] == b'=' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+                let q = b[i];
+                i += 1;
+                let vs = i;
+                while i < b.len() && b[i] != q {
+                    i += 1;
+                }
+                val = String::from_utf8_lossy(&b[vs..i]).into_owned();
+                if i < b.len() {
+                    i += 1;
+                }
+            } else {
+                let vs = i;
+                while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                    i += 1;
+                }
+                val = String::from_utf8_lossy(&b[vs..i]).into_owned();
+            }
+        }
+        if !name.is_empty() {
+            out.push((name, decode_entities(&val)));
+        }
+    }
+    out
+}
+
+/// 按名取标签：`<meta ...>` / `<link ...>` 等。`low` 必须是 `html` 的 ASCII 小写副本（字节偏移一致）。
+fn tag_attrs(html: &str, low: &str, tag: &str) -> Vec<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let needle = format!("<{tag}");
+    let lb = low.as_bytes();
+    let mut from = 0usize;
+    while let Some(i) = low[from..].find(&needle) {
+        let start = from + i;
+        let after = start + needle.len();
+        if after < lb.len() && !(lb[after].is_ascii_whitespace() || lb[after] == b'>') {
+            from = after;
+            continue;
+        }
+        let mut j = after;
+        while j < lb.len() && lb[j] != b'>' {
+            j += 1;
+        }
+        if j >= lb.len() {
+            break;
+        }
+        out.push(parse_attrs(&html[start..=j]));
+        from = j + 1;
+    }
+    out
+}
+
+fn extract_title(html: &str, low: &str) -> Option<String> {
+    let s = low.find("<title")?;
+    let rest = &low[s..];
+    let gt = rest.find('>')? + s + 1;
+    let end = low[gt..].find("</title>")? + gt;
+    let t = decode_entities(html[gt..end].trim());
+    if t.is_empty() { None } else { Some(t) }
+}
+
+fn sniff_image_mime(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if b.len() > 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if b.starts_with(&[0, 0, 1, 0]) {
+        Some("image/x-icon")
+    } else if b.len() > 32 {
+        let s = String::from_utf8_lossy(&b[..b.len().min(256)]);
+        if s.contains("<svg") {
+            Some("image/svg+xml")
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn fetch_image_data_url(url: &str) -> Option<String> {
+    use base64::Engine as _;
+    let bytes = http_get_bytes(url, 600 * 1024, UA).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let mime = sniff_image_mime(&bytes)?;
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    ))
+}
+
+/// 从 webmanifest 的 icons 里挑最大的一个（解析失败返回 None）。
+fn icon_from_manifest(manifest_url: &str) -> Option<String> {
+    let bytes = http_get_bytes(manifest_url, 128 * 1024, UA).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let arr = v.get("icons")?.as_array()?;
+    let base = tauri::Url::parse(manifest_url).ok()?;
+    let mut best: Option<(i64, String)> = None;
+    for it in arr {
+        let Some(src) = it.get("src").and_then(|s| s.as_str()) else { continue };
+        let Ok(u) = base.join(src.trim()) else { continue };
+        let score = it
+            .get("sizes")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .split_whitespace()
+            .filter_map(|sz| sz.split('x').next().and_then(|n| n.parse::<i64>().ok()))
+            .max()
+            .unwrap_or(0);
+        match &best {
+            Some((bs, _)) if *bs >= score => {}
+            _ => best = Some((score, u.to_string())),
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+/// 抓取一个站点的元信息：title / icon(data URL) / og:image 缩略图(data URL)。
+/// 任何一步失败都只是该字段为空，不报错。
+fn fetch_site_meta_blocking(url: &str) -> MbSiteMeta {
+    let mut meta = MbSiteMeta::default();
+    let Ok(html_bytes) = http_get_bytes(url, 512 * 1024, UA) else {
+        return meta;
+    };
+    let html = String::from_utf8_lossy(&html_bytes).into_owned();
+    let low = html.to_ascii_lowercase();
+    meta.title = extract_title(&html, &low).unwrap_or_default();
+
+    let base = tauri::Url::parse(url).ok();
+    let resolve = |h: &str| -> Option<String> {
+        let h = h.trim();
+        if h.is_empty() {
+            return None;
+        }
+        base.as_ref().and_then(|b| b.join(h).ok()).map(|u| u.to_string())
+    };
+
+    let mut icon_candidates: Vec<String> = Vec::new();
+    let mut manifest_url: Option<String> = None;
+    let mut thumb_url: Option<String> = None;
+
+    for attrs in tag_attrs(&html, &low, "meta") {
+        let get = |k: &str| attrs.iter().find(|(n, _)| n.as_str() == k).map(|(_, v)| v.as_str());
+        let key = get("property").or_else(|| get("name")).unwrap_or("").to_ascii_lowercase();
+        if thumb_url.is_none()
+            && matches!(
+                key.as_str(),
+                "og:image" | "og:image:url" | "og:image:secure_url" | "twitter:image" | "twitter:image:src"
+            )
+        {
+            if let Some(c) = get("content") {
+                thumb_url = resolve(c);
+            }
+        }
+        if icon_candidates.is_empty() && key == "msapplication-tileimage" {
+            if let Some(c) = get("content") {
+                if let Some(u) = resolve(c) {
+                    icon_candidates.push(u);
+                }
+            }
+        }
+    }
+    for attrs in tag_attrs(&html, &low, "link") {
+        let get = |k: &str| attrs.iter().find(|(n, _)| n.as_str() == k).map(|(_, v)| v.as_str());
+        let rel = get("rel").unwrap_or("").to_ascii_lowercase();
+        let href = get("href");
+        let toks: Vec<&str> = rel.split_whitespace().collect();
+        if toks.iter().any(|r| *r == "icon" || *r == "apple-touch-icon" || *r == "apple-touch-icon-precomposed") {
+            if let Some(h) = href {
+                if let Some(u) = resolve(h) {
+                    icon_candidates.push(u);
+                }
+            }
+        } else if toks.iter().any(|r| *r == "manifest") {
+            if let Some(h) = href {
+                manifest_url = resolve(h);
+            }
+        }
+    }
+
+    if let Some(tu) = thumb_url {
+        if let Some(d) = fetch_image_data_url(&tu) {
+            meta.thumb = d;
+        }
+    }
+    // 优先 apple-touch-icon（高分辨率），再普通 icon，再 manifest，最后 /favicon.ico
+    icon_candidates.sort_by_key(|u| if u.contains("apple-touch-icon") { 0 } else { 1 });
+    for u in icon_candidates {
+        if let Some(d) = fetch_image_data_url(&u) {
+            meta.icon = d;
+            break;
+        }
+    }
+    if meta.icon.is_empty() {
+        if let Some(mu) = manifest_url {
+            if let Some(iu) = icon_from_manifest(&mu) {
+                if let Some(d) = fetch_image_data_url(&iu) {
+                    meta.icon = d;
+                }
+            }
+        }
+    }
+    if meta.icon.is_empty() {
+        if let Some(u) = resolve("/favicon.ico") {
+            if let Some(d) = fetch_image_data_url(&u) {
+                meta.icon = d;
+            }
+        }
+    }
+    meta
+}
+
+#[tauri::command]
+pub async fn mb_site_meta(url: String) -> Result<MbSiteMeta> {
+    let u = parse_url(&url)?;
+    let key = u.to_string();
+    if let Some(m) = load_cached_meta(&key) {
+        return Ok(m);
+    }
+    let k2 = key.clone();
+    let meta = tauri::async_runtime::spawn_blocking(move || fetch_site_meta_blocking(&k2))
+        .await
+        .map_err(|e| Error::msg(format!("抓取任务失败: {e}")))?;
+    save_cached_meta(&key, &meta);
+    Ok(meta)
+}
+
+/* =========================================================================
  * Tauri 命令：子 WebView
  * ========================================================================= */
 
@@ -1335,7 +1730,7 @@ pub async fn mb_view_create(
         &label,
         tauri::WebviewUrl::External(tauri::Url::parse("about:blank").unwrap()),
     )
-    .user_agent(UA)
+    .user_agent(ua_for(&load_config().device_mode))
     .focused(false)
     .disable_drag_drop_handler()
     .on_navigation(|u| matches!(u.scheme(), "http" | "https" | "about"))
@@ -1601,6 +1996,7 @@ mod tests {
             search_template: "https://e.com/?q={q}".into(),
             adblock_enabled: true,
             speed_dial: (0..12).map(|i| SpeedDialItem { title: format!(" t{i} "), url: " u ".into() }).collect(),
+            device_mode: "tablet".into(),
         };
         c.normalize();
         assert_eq!(c.home_mode, "speedDial");
@@ -1608,6 +2004,9 @@ mod tests {
         assert_eq!(c.search_engine, "bing");
         assert_eq!(c.speed_dial.len(), 9);
         assert_eq!(c.speed_dial[0].title, "t0");
+        assert_eq!(c.device_mode, "pc", "非法设备模式回退 pc");
+        assert_eq!(ua_for("mobile"), UA_MOBILE);
+        assert_eq!(ua_for("pc"), UA);
     }
 
     #[test]

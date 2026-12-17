@@ -17,6 +17,7 @@ import type {
   Settings,
   MbConfig,
   MbSnapshot,
+  MbSiteMeta,
   MbViewState,
   SidePanelConfig,
   SidePanelPatch,
@@ -219,6 +220,8 @@ export const api = {
   mbViewFocus: (id: string) => invoke<void>("mb_view_focus", { id }),
   mbViewClose: (id: string) => invoke<void>("mb_view_close", { id }),
   mbViewState: (id: string) => invoke<MbViewState>("mb_view_state", { id }),
+  /** 站点元信息（title / icon / og:image 缩略图，data URL；后端带本地缓存） */
+  mbSiteMeta: (url: string) => invoke<MbSiteMeta>("mb_site_meta", { url }),
 };
 
 /** 迷你浏览器后端事件载荷 */

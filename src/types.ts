@@ -209,6 +209,8 @@ export interface MbConfig {
   searchTemplate: string;
   adblockEnabled: boolean;
   speedDial: MbSpeedDialItem[];
+  /** 设备模式：pc | mobile（只影响 User-Agent，让站点下发 PC 版或手机版页面） */
+  deviceMode: "pc" | "mobile";
 }
 
 export interface MbList {
@@ -246,6 +248,13 @@ export interface MbViewState {
   loading: boolean;
   canBack: boolean;
   canForward: boolean;
+}
+
+/** 站点元信息（后端抓取并缓存）：icon/thumb 为 data URL，抓不到为空串 */
+export interface MbSiteMeta {
+  title: string;
+  icon: string;
+  thumb: string;
 }
 
 /** 抽屉容器子项：叶子组件 + 折叠态（仅 side/funcpage 槽位） */

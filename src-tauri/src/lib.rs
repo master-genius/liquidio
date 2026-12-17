@@ -3154,6 +3154,7 @@ pub fn run() {
             minibrowser::mb_view_focus,
             minibrowser::mb_view_close,
             minibrowser::mb_view_state,
+            minibrowser::mb_site_meta,
             ssh_connect,
             ssh_disconnect,
             conn_has_transfers,
