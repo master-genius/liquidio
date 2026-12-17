@@ -3685,6 +3685,23 @@ input[type="checkbox"] {
   flex-direction: column;
 }
 
+/* 侧栏正文滚动条单独放宽（覆盖全局 2px 悬停才显的细则）：
+   抽屉里的组件全部展开时，侧栏内容远超视口高度；2px 宽、非悬停全透明的
+   细条既看不见也抓不住，用户反馈「滚动条很小，导致无法看到完整内容」。
+   这里只给 #side-body 自身：6px 宽、静止态就有低对比 thumb，悬停加深。
+   ⚠ 只写 ::-webkit-scrollbar 伪元素（与全局段同一口径，不能写 scrollbar-width，
+     否则 Chromium 忽略伪元素），其余滚动容器仍沿用全局 2px。 */
+#side-body::-webkit-scrollbar {
+  width: 6px;
+}
+#side-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--term-fg) 22%, transparent);
+  border-radius: 3px;
+}
+#side-body:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--term-fg) 42%, transparent);
+}
+
 /* 底部细线 + 小锁 */
 #side-foot {
   flex: 0 0 auto;
@@ -4504,6 +4521,20 @@ input[type="checkbox"] {
   height: 100%;
 }
 
+/* 嵌套在抽屉 / 功能容器页签里的迷你浏览器：父级是「按内容定高」的块（.sp-drawer-body
+   / .fc-pageslot 都不是 flex 容器、也没有确定高度），height:100% 解析为 auto，
+   .mb-viewport 的 flex:1 无高度可分 → 塌成 0：界面上只剩标签条 + 导航条（地址栏），
+   下方视口与九宫格全部不可见。这里给它一个确定高度，让内部 flex 列能分到视口高度。
+   高度下限 392px = 标签条 29 + 导航条 35 + 九宫格主页整页 322（含编辑行与上下 padding），
+   保证 3×3 拨号完整显示不滚动；窗口高时按 42vh 上限放大，最高 460px。
+   顶层 .side-block[data-kind="mbrowser"]（定高 55%）与放大浮层
+   （.mb-expand-stage > .mb-root，height:100%）不走这条规则。 */
+.sp-drawer-body > .mb-root,
+.fc-pageslot > .mb-root {
+  flex: 0 0 auto;
+  height: clamp(392px, 42vh, 460px);
+}
+
 /* ---------- 标签条（无横向滚动：标签收缩到最小 = 图标 + 关闭；+ 恒在右侧） ---------- */
 .mb-tabbar {
   position: relative; /* .mb-tablist-pop 的定位基准 */
@@ -4959,15 +4990,18 @@ input[type="checkbox"] {
 .mb-list-addrow { margin-top: 6px; }
 .mb-list-del { flex: 0 0 auto; }
 
-/* 迷你浏览器块撑满侧栏剩余高度（与其它按内容定高的块不同：它是唯一视口型组件，
-   主页九宫格 / 子 webview 区域需要确定高度；.side-block 默认 flex:0 0 auto 会塌成 0）。 */
+/* 迷你浏览器块：唯一视口型组件（主页九宫格 / 子 webview 区域需要确定高度；
+   .side-block 默认 flex:0 0 auto 会塌成 0），默认占侧栏 55%（用户裁定）。
+   ⚠ 高度必须用「定高」而不是 flex:1 1 auto + max-height： #side-body 是可滚动的
+     flex 列，其它块都是 flex:0 0 auto 不收缩，内容一超视口，收缩量全部压到
+     这一个可收缩项上 → 它被压成 9px 只剩 padding（组件整体消失）。定高 55% 后
+     其余块把它顶出视口时由 #side-body 滚动，组件仍可见。 */
 .side-block[data-kind="mbrowser"] {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
-  /* 组件最高占侧面板 55%（用户裁定）：九宫格主页不再把整块撑满 */
-  max-height: 55%;
+  height: 55%;
   /* 底部边界：默认 --mat-rim（前景色 5%）在模糊壁纸上几乎看不见，
-     组件被 max-height 截断后下方是空区，需要一个相对清晰的底线标出「到底了」。 */
+     组件定高 55% 下方是空区，需要一个相对清晰的底线标出「到底了」。 */
   border-bottom-color: color-mix(in srgb, var(--term-fg) 20%, transparent);
 }
 .side-block[data-kind="mbrowser"] > .side-block-content {
