@@ -464,7 +464,11 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
           if (store.dialEditing) {
             openDialEditor(i, it);
           } else {
-            openNewTabWith(it.url);
+            // 九宫格只在主页（空 URL 的新标签页）上显示：点击就在当前页打开，
+            // 与地址栏回车同一口径（新标签页本身就是一个主页，直接把它变成目标页）。
+            // 不再另建 tab —— 否则每点一次九宫格就多留一个空白主页标签。
+            const cur = ensureTab();
+            void navigateTab(cur, it.url);
           }
         });
         cell.appendChild(go);
@@ -953,17 +957,6 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       renderHome();
       refreshViews();
     }
-  }
-
-  /** 从主页发起：新建 tab → 切过去 → 加载 url（原主页 tab 保留） */
-  function openNewTabWith(rawUrl: string): void {
-    const t = addTab(rawUrl);
-    // addTab 内已切 active 并 navigateTab；这里补一次可选切换同步
-    store.activeId = t.id;
-    renderTabs();
-    syncNav();
-    renderHome();
-    refreshViews();
   }
 
   async function ensureViewForTab(t: MbTab, startUrl: string): Promise<{ created: boolean } | null> {
