@@ -5147,3 +5147,145 @@ input[type="checkbox"] {
 .mb-expand-stage .mb-dial-add {
   font-size: clamp(22px, calc(var(--mb-dial-size) * 0.24), 38px);
 }
+
+/* ==========================================================================
+   图片轮播（侧栏叶子组件）—— 舞台 / 双层缓冲 / 切换方式 / 动态特效 / 设置弹窗
+   ========================================================================== */
+.sp-photos {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* 顶层块：高度由 sidepanel 配置 heightPct 下发（--sp-photos-height，5%–50%，默认 20%）。
+   与迷你浏览器同一套「定高」理由：#side-body 是可滚动 flex 列，定高后由外层滚动，
+   组件不会被其它块压扁。 */
+.side-block[data-kind="photos"] {
+  flex: 0 0 auto;
+  min-height: 0;
+  height: var(--sp-photos-height, 20%);
+}
+.side-block[data-kind="photos"] > .side-block-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sp-photo-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--term-fg) 4%, transparent);
+}
+.sp-photo-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  z-index: 0;
+  pointer-events: none;
+  will-change: opacity, transform;
+}
+.sp-photo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transform-origin: center center;
+}
+
+/* 淡入淡出（时长必须与 photos.ts 的 FADE_MS = 900 一致） */
+.sp-photos[data-transition="fade"] .sp-photo-layer {
+  transition: opacity 0.9s ease;
+}
+.sp-photos[data-transition="fade"] .sp-photo-layer.active {
+  opacity: 1;
+  z-index: 2;
+}
+
+/* 滑入：新图从右侧进、旧图向左出（时长必须与 photos.ts 的 SLIDE_MS = 700 一致） */
+.sp-photos[data-transition="slide"] .sp-photo-layer.prep {
+  opacity: 1;
+  transform: translateX(100%);
+  transition: none;
+}
+.sp-photos[data-transition="slide"] .sp-photo-layer.active {
+  opacity: 1;
+  transform: translateX(0);
+  transition: transform 0.7s cubic-bezier(0.22, 0.61, 0.36, 1);
+  z-index: 2;
+}
+.sp-photos[data-transition="slide"] .sp-photo-layer.leaving {
+  opacity: 1;
+  transform: translateX(-100%);
+  transition: transform 0.7s cubic-bezier(0.22, 0.61, 0.36, 1);
+  z-index: 1;
+}
+
+/* 动态特效：缓慢放大（仅停留时长 < 7 秒时 data-kb=1） */
+.sp-photos[data-kb="1"] .sp-photo-layer.active .sp-photo-img {
+  animation: sp-photo-zoom var(--ph-kb-dur, 5s) linear forwards;
+}
+@keyframes sp-photo-zoom {
+  from { transform: scale(1); }
+  to { transform: scale(1.08); }
+}
+
+.sp-photo-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  text-align: center;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--term-fg) 55%, transparent);
+  z-index: 5;
+  pointer-events: none;
+}
+.sp-photo-empty[hidden] { display: none; }
+
+.sp-photo-gear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 6;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--term-bg) 65%, transparent);
+  color: color-mix(in srgb, var(--term-fg) 78%, transparent);
+  font-size: 0;
+  cursor: pointer;
+  opacity: 0.5;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.sp-photo-gear:hover {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--term-bg) 85%, transparent);
+}
+
+/* 设置弹窗 */
+.modal.photo-settings { width: min(560px, 92vw); }
+.photo-settings h3 { font-size: 15px; margin-bottom: 6px; }
+.photo-settings .mb-set-row .ph-num {
+  flex: 0 0 92px;
+  width: 92px;
+}
+.photo-settings .mb-set-row > span {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--term-fg) 72%, transparent);
+}
+.photo-settings .mb-check { margin-top: 6px; }
+.photo-settings .ph-add-dir { align-self: flex-start; margin-top: 6px; }
+.photo-settings .ph-count { margin-top: 10px; }

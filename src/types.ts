@@ -196,7 +196,24 @@ export interface NoteItem {
 }
 
 /** 叶子组件 id（与 src/side/registry.ts 注册表一致） */
-export type SideLeafKind = "tabs" | "symbols" | "calc" | "notes" | "mbrowser";
+export type SideLeafKind = "tabs" | "symbols" | "calc" | "notes" | "mbrowser" | "photos";
+
+/* ---------- 图片轮播（后端 src-tauri/src/photos.rs 的类型镜像） ---------- */
+
+export interface PhotoConfig {
+  /** 图片目录列表（多个，去空白/去重） */
+  dirs: string[];
+  /** 停留时长（秒，≥1，默认 5，无上限） */
+  intervalSec: number;
+  /** 切换方式：fade = 淡入淡出 | slide = 滑入 */
+  transition: "fade" | "slide";
+  /** 缓慢放大特效（仅停留时长 < 7 秒时有效） */
+  kenBurns: boolean;
+  /** 是否扫描目录的一层子目录（默认 true） */
+  scanSubdirs: boolean;
+  /** 占侧面板高度百分比（5–50，默认 20） */
+  heightPct: number;
+}
 
 /* ---------- 迷你浏览器（后端 src-tauri/src/minibrowser.rs 的类型镜像） ---------- */
 

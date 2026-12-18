@@ -5,6 +5,7 @@ pub mod error;
 pub mod fs;
 pub mod minibrowser;
 pub mod notes;
+pub mod photos;
 pub mod settings;
 pub mod ssh;
 mod cache;
@@ -1834,7 +1835,7 @@ fn percent_decode(s: &str) -> String {
     }
 }
 
-fn is_wallpaper_file(p: &std::path::Path) -> bool {
+pub(crate) fn is_wallpaper_file(p: &std::path::Path) -> bool {
     if !p.is_file() {
         return false;
     }
@@ -1849,7 +1850,8 @@ fn is_wallpaper_file(p: &std::path::Path) -> bool {
 }
 
 /// 列出**一层**目录内的图片（不递归），按路径排序。目录不可读时返回空表。
-fn images_in_dir(dir: &std::path::Path) -> Vec<String> {
+/// （图片轮播组件 photos.rs 复用同一判据与扫描函数）
+pub(crate) fn images_in_dir(dir: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir) else { return out };
     for entry in rd.flatten() {
@@ -3208,6 +3210,9 @@ pub fn run() {
             notes::notes_save,
             notes::notes_import_image,
             notes::notes_remove_image,
+            photos::photos_get,
+            photos::photos_set,
+            photos::photos_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

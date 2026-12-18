@@ -16,6 +16,7 @@ import type {
   SessionSnapshot,
   Settings,
   MbConfig,
+  PhotoConfig,
   MbSnapshot,
   MbSiteMeta,
   MbViewState,
@@ -225,6 +226,14 @@ export const api = {
    *  force: true 跳过缓存重新抓取（手动刷新） */
   mbSiteMeta: (url: string, mode: "page" | "icon", force: boolean) =>
     invoke<MbSiteMeta>("mb_site_meta", { url, mode, force }),
+
+  // ---------- 图片轮播（src-tauri/src/photos.rs） ----------
+  photosGet: () => invoke<PhotoConfig>("photos_get"),
+  /** 保存配置（后端归一：去重/钳制/停留≥7 秒强制关动态特效），返回归一后的配置 */
+  photosSet: (config: PhotoConfig) => invoke<PhotoConfig>("photos_set", { config }),
+  /** 扫描目录收集图片（去重、全局排序、上限 500、多目录均分配额） */
+  photosList: (dirs: string[], scanSubdirs: boolean) =>
+    invoke<string[]>("photos_list", { dirs, scanSubdirs }),
 };
 
 /** 迷你浏览器后端事件载荷 */
