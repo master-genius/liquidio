@@ -3685,18 +3685,17 @@ input[type="checkbox"] {
   flex-direction: column;
 }
 
-/* 侧栏正文滚动条单独放宽（覆盖全局 2px 悬停才显的细则）：
-   抽屉里的组件全部展开时，侧栏内容远超视口高度；2px 宽、非悬停全透明的
-   细条既看不见也抓不住，用户反馈「滚动条很小，导致无法看到完整内容」。
-   这里只给 #side-body 自身：6px 宽、静止态就有低对比 thumb，悬停加深。
+/* 侧栏整体滚动条（#side-body）：2px（用户裁定；1.4.2 曾放宽到 6px，用户反馈仍太粗）。
+   与全局 2px 同宽，但保留「静止态低对比可见（22%）、悬停加深（42%）」：
+   侧栏内容超视口时 thumb 始终有辨识度，不依赖悬停才出现。
    ⚠ 只写 ::-webkit-scrollbar 伪元素（与全局段同一口径，不能写 scrollbar-width，
      否则 Chromium 忽略伪元素），其余滚动容器仍沿用全局 2px。 */
 #side-body::-webkit-scrollbar {
-  width: 6px;
+  width: 2px;
 }
 #side-body::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--term-fg) 22%, transparent);
-  border-radius: 3px;
+  border-radius: 2px;
 }
 #side-body:hover::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--term-fg) 42%, transparent);
@@ -4576,11 +4575,15 @@ input[type="checkbox"] {
   overflow-y: hidden;
 }
 /* 标签最小 = 只保留图标 + 关闭（14+13 + 两处 gap 6 + 左右 padding 8 = 41px）；
-   数量多时按 flex 收缩，标题被挤到 0 宽 */
+   数量多时按 flex 收缩，标题被挤到 0 宽。
+   ⚠ max-width 必须等于 flex-basis（132px），不能更大：WebKit 算 flex 容器的
+     max-content 宽度时按项的 max-width 而不是 flex-basis 计 —— max-width:168 会让
+     每个标签在 strip 里多占 36px 的「幽灵宽度」，而标签实际只画 132px，
+     表现为标签少时 + 按钮和最后一个标签之间空出一段（数量多到 strip 被压缩后消失）。 */
 .mb-tab {
   flex: 0 1 132px;
   min-width: 41px;
-  max-width: 168px;
+  max-width: 132px;
   display: flex;
   align-items: center;
   gap: 3px;
