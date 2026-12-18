@@ -3874,7 +3874,9 @@ input[type="checkbox"] {
 }
 .sp-tab-title {
   font-family: var(--tab-font);
-  font-size: var(--tab-font-size);
+  /* 首行（标题）跟随「组件标题字号」（sidepanel 配置 widgetTitleSize，默认 13px）；
+     第二行辅助信息（.sp-tab-meta-line）保持固定 11px，不跟随。 */
+  font-size: var(--sp-widget-title-size, 13px);
   color: var(--term-fg);
   white-space: nowrap;
   overflow: hidden;
@@ -3940,9 +3942,9 @@ input[type="checkbox"] {
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  /* 抽屉组件标题字号：由 sidepanel 配置 drawerTitleSize（10–20，默认 13）经
-     --sp-drawer-title-size 下发；默认比正文字号大一号以突出组件标题。 */
-  font-size: var(--sp-drawer-title-size, 13px);
+  /* 组件标题字号：由 sidepanel 配置 widgetTitleSize（10–20，默认 13）经
+     --sp-widget-title-size 下发；默认比正文字号大一号以突出组件标题。 */
+  font-size: var(--sp-widget-title-size, 13px);
   color: color-mix(in srgb, var(--term-fg) 72%, transparent);
   user-select: none;
   transition: background 0.12s, color 0.12s;
@@ -4805,6 +4807,49 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 .mb-dial-editbtn:hover { border-color: var(--accent); color: var(--accent); }
+/* 顶行左侧：全部更新九宫格按钮（margin-right:auto 把它推到行首，编辑按钮留右） */
+.mb-dial-refreshall {
+  flex: 0 0 auto;
+  margin-right: auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  background: transparent;
+  color: color-mix(in srgb, var(--term-fg) 80%, transparent);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mb-dial-refreshall:hover { border-color: var(--accent); color: var(--accent); }
+.mb-dial-refreshall.spin,
+.mb-dial-refresh.spin { animation: mb-spin 0.7s linear infinite; }
+@keyframes mb-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+/* 单格更新按钮：默认隐藏，悬停格子才浮现（编辑态不显示，删除按钮占位） */
+.mb-dial-refresh {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--term-bg) 72%, transparent);
+  color: color-mix(in srgb, var(--term-fg) 78%, transparent);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.mb-dial-cell:hover .mb-dial-refresh { opacity: 1; pointer-events: auto; }
+.mb-dial-refresh:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
 /* 九宫格收小：固定列宽上限 84px 并居中，左右与下方自然留白 */
 .mb-dial-grid {
   display: grid;

@@ -15,7 +15,7 @@ export const DEFAULT_SIDE_PANEL: SidePanelConfig = {
   width: 0.20,
   opacity: 0,
   blocks: [{ kind: "tabs" }],
-  drawerTitleSize: 13,
+  widgetTitleSize: 13,
 };
 
 let current: SidePanelConfig = DEFAULT_SIDE_PANEL;

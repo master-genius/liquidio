@@ -59,32 +59,74 @@ function uid(): string {
 
 /* ---------------- 站点元信息（title / icon / thumb）缓存 ---------------- */
 
-const EMPTY_META: MbSiteMeta = { title: "", icon: "", thumb: "" };
+const EMPTY_META: MbSiteMeta = { title: "", icon: "", thumb: "", fetchedAt: 0 };
 const metaCache = new Map<string, MbSiteMeta>();
 const metaPending = new Map<string, Promise<MbSiteMeta>>();
+/** 自动重试闸门：某 key 抓取失败后不再自动重试（手动点刷新才解除） */
+const metaFailed = new Set<string>();
+/** 每个 key 的请求代次：force 刷新会 ++，旧的在途请求回来时作废（不覆盖新结果） */
+const metaEpoch = new Map<string, number>();
+
+/** 九宫格视觉来源（"page" = 抓页面缩略图 / "icon" = 只抓图标），两种模式产物不同 → 缓存分开 */
+function metaKey(url: string, mode: "page" | "icon"): string {
+  return `${mode}|${url}`;
+}
+
+/** 「有效缓存」判据：必须抓取成功过（fetchedAt>0）且有内容；icon 模式必须真拿到 icon */
+function metaOk(m: MbSiteMeta, mode: "page" | "icon"): boolean {
+  if (!(m.fetchedAt > 0)) return false;
+  if (mode === "icon") return !!m.icon;
+  return !!(m.title || m.icon || m.thumb);
+}
 
 /**
- * 拉取站点元信息（后端带磁盘缓存）。同一 URL 并发去重；失败也写入空结果，
- * 避免调用方在渲染里反复触发请求（渲染只关心「是否有 meta」）。
+ * 拉取站点元信息（后端带磁盘缓存）。
+ *
+ * 缓存策略（用户裁定：不手动更新就不重复同步）：
+ *   · 内存里已有有效结果 → 直接返回，绝不再请求；
+ *   · 失败不写缓存，但记入 metaFailed 闸门 → 不在每次 render 里自动重试；
+ *   · force=true（手动点刷新）→ 清掉内存缓存与失败闸门，让后端跳过磁盘缓存重抓。
  */
-function loadSiteMeta(url: string): Promise<MbSiteMeta> {
-  const hit = metaCache.get(url);
-  if (hit) return Promise.resolve(hit);
-  let p = metaPending.get(url);
+function loadSiteMeta(
+  url: string,
+  mode: "page" | "icon",
+  force = false,
+): Promise<MbSiteMeta> {
+  const key = metaKey(url, mode);
+  if (!force) {
+    const hit = metaCache.get(key);
+    if (hit && metaOk(hit, mode)) return Promise.resolve(hit);
+    if (metaFailed.has(key)) return Promise.resolve(EMPTY_META);
+  } else {
+    // 强制刷新：作废该 key 的内存缓存与失败闸门（pending 也一并作废，起新请求）
+    metaCache.delete(key);
+    metaFailed.delete(key);
+    metaPending.delete(key);
+  }
+  let p = metaPending.get(key);
   if (!p) {
+    const epoch = (metaEpoch.get(key) ?? 0) + 1;
+    metaEpoch.set(key, epoch);
     p = api
-      .mbSiteMeta(url)
+      .mbSiteMeta(url, mode, force)
       .then((m) => {
-        metaPending.delete(url);
-        metaCache.set(url, m);
+        if (metaEpoch.get(key) !== epoch) return m; // 已被更新的 force 请求取代
+        metaPending.delete(key);
+        if (metaOk(m, mode)) {
+          metaCache.set(key, m);
+          metaFailed.delete(key);
+        } else {
+          metaFailed.add(key); // 失败/空结果：不缓存、不自动重试
+        }
         return m;
       })
       .catch(() => {
-        metaPending.delete(url);
-        metaCache.set(url, EMPTY_META);
+        if (metaEpoch.get(key) !== epoch) return EMPTY_META;
+        metaPending.delete(key);
+        metaFailed.add(key);
         return EMPTY_META;
       });
-    metaPending.set(url, p);
+    metaPending.set(key, p);
   }
   return p;
 }
@@ -203,7 +245,14 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     store.dialEditing = !store.dialEditing;
     renderHome();
   });
-  homeHead.append(editBtn);
+  // 顶部左侧：全部刷新九宫格（强制重抓所有站点的图标/缩略图，跳过磁盘缓存）
+  const refreshAllBtn = document.createElement("button");
+  refreshAllBtn.type = "button";
+  refreshAllBtn.className = "mb-dial-refreshall";
+  refreshAllBtn.title = "更新全部九宫格";
+  refreshAllBtn.textContent = "⟳";
+  refreshAllBtn.addEventListener("click", () => void refreshAllDials());
+  homeHead.append(refreshAllBtn, editBtn);
   const grid = document.createElement("div");
   grid.className = "mb-dial-grid";
   home.append(homeHead, grid);
@@ -237,7 +286,8 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     t.iconFor = t.url;
     t.icon = "";
     const want = t.url;
-    void loadSiteMeta(want).then((m) => {
+    // 标签头只需要图标 → 用 icon 模式（不下载页面大图）
+    void loadSiteMeta(want, "icon").then((m) => {
       if (t.iconFor !== want) return;
       let changed = false;
       if (m.icon && t.icon !== m.icon) {
@@ -382,6 +432,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
 
   /** 九宫格格子的站点视觉：优先 og:image 大图（object-fit:cover），无图用 favicon，再退回首字圆标 */
   function buildDialVisual(it: MbSpeedDialItem, meta: MbSiteMeta | undefined): HTMLElement {
+    // 注意：icon 模式下调用方已把 thumb 清空，这里只看 meta.thumb 是否存在即可。
     const box = document.createElement("div");
     box.className = "mb-dial-visual";
     if (meta?.thumb) {
@@ -427,6 +478,36 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     return box;
   }
 
+  /** 九宫格视觉来源模式（page = 抓页面缩略图 / icon = 只抓站点图标） */
+  function dialVisualMode(): "page" | "icon" {
+    return store.snapshot?.config.dialVisual === "icon" ? "icon" : "page";
+  }
+
+  /** 强制刷新单个九宫格（跳过缓存重抓；无论成败都重绘一次，把 ⟳ 的 spin 复位） */
+  async function refreshDial(url: string): Promise<void> {
+    const mode = dialVisualMode();
+    try {
+      await loadSiteMeta(url, mode, true);
+    } finally {
+      renderHome();
+    }
+  }
+
+  /** 强制刷新全部九宫格（顶部左侧总刷新按钮） */
+  async function refreshAllDials(): Promise<void> {
+    const items = store.snapshot?.config.speedDial ?? [];
+    const urls = items.map((it) => it.url).filter((u) => !!u);
+    if (urls.length === 0) return;
+    refreshAllBtn.classList.add("spin");
+    const mode = dialVisualMode();
+    try {
+      await Promise.all(urls.map((u) => loadSiteMeta(u, mode, true)));
+    } finally {
+      refreshAllBtn.classList.remove("spin");
+      renderHome();
+    }
+  }
+
   function renderHome(): void {
     const t = activeTab();
     const onHome = !t || !t.url;
@@ -434,25 +515,31 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     if (!onHome) return;
     editBtn.textContent = store.dialEditing ? "完成" : "编辑";
     const items = store.snapshot?.config.speedDial ?? [];
+    const mode = dialVisualMode();
     grid.textContent = "";
     for (let i = 0; i < 9; i++) {
       const it = items[i];
       const cell = document.createElement("div");
       cell.className = "mb-dial-cell" + (it ? "" : " empty");
       if (it) {
-        const meta = metaCache.get(it.url);
-        if (!meta && !metaPending.has(it.url)) {
-          // 首次渲染：拉取站点元信息（标题 + 图标 + og:image 缩略图），拿到后重绘一次
-          void loadSiteMeta(it.url).then((m) => {
-            if (m.title || m.icon || m.thumb) renderHome();
+        const key = metaKey(it.url, mode);
+        const meta = metaCache.get(key);
+        // 仅当没有有效缓存、且不在失败闸门/在途请求里时，才自动拉取一次（拿到后重绘）。
+        // 有效缓存命中时绝不重新请求 —— 不手动点更新就不同步。
+        if (!meta && !metaPending.has(key) && !metaFailed.has(key)) {
+          void loadSiteMeta(it.url, mode).then((m) => {
+            if (metaOk(m, mode)) renderHome();
           });
         }
-        if (meta?.thumb || meta?.icon) cell.classList.add("has-visual");
+        if ((mode === "page" && (meta?.thumb || meta?.icon)) || (mode === "icon" && meta?.icon)) {
+          cell.classList.add("has-visual");
+        }
         const go = document.createElement("button");
         go.type = "button";
         go.className = "mb-dial-goto";
         go.title = it.title || it.url;
-        go.appendChild(buildDialVisual(it, meta));
+        // icon 模式下即使缓存里有 thumb 也不用（只显示图标）
+        go.appendChild(buildDialVisual(it, mode === "icon" && meta ? { ...meta, thumb: "" } : meta));
         const ttl = document.createElement("span");
         ttl.className = "mb-dial-title";
         ttl.textContent = it.title || meta?.title || it.url;
@@ -483,6 +570,19 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
             void removeDial(i);
           });
           cell.appendChild(del);
+        } else {
+          // 单格更新按钮：hover 格子才显示，点击强制重抓该站点（跳过缓存）
+          const ref = document.createElement("button");
+          ref.type = "button";
+          ref.className = "mb-dial-refresh";
+          ref.title = "更新此站点";
+          ref.textContent = "⟳";
+          ref.addEventListener("click", (e) => {
+            e.stopPropagation();
+            ref.classList.add("spin");
+            void refreshDial(it.url);
+          });
+          cell.appendChild(ref);
         }
       } else {
         const add = document.createElement("button");
@@ -606,6 +706,14 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
           <div class="mb-hint">手机模式使用移动端 UA，站点下发移动版页面（切换后已打开页面会自动刷新）</div>
         </section>
         <section class="mb-set-sec">
+          <h4>九宫格视觉</h4>
+          <div class="mb-set-row">
+            <label class="mb-radio"><input type="radio" name="mb-dial-visual" value="page"> 页面缩略图</label>
+            <label class="mb-radio"><input type="radio" name="mb-dial-visual" value="icon"> 站点图标</label>
+          </div>
+          <div class="mb-hint">页面缩略图抓取站点 og:image 并缓存（无则回退图标）；站点图标只抓 favicon、更省流量。图标/缩略图只在首次抓取与手动点更新时拉取</div>
+        </section>
+        <section class="mb-set-sec">
           <h4>广告过滤</h4>
           <label class="mb-check"><input type="checkbox" class="mb-adblock-enabled"> 启用广告过滤</label>
           <div class="mb-filter-status"></div>
@@ -627,6 +735,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     const searchTpl = q<HTMLInputElement>(".mb-search-tpl");
     const adblock = q<HTMLInputElement>(".mb-adblock-enabled");
     const deviceRadios = overlay.querySelectorAll<HTMLInputElement>('input[name="mb-device"]');
+    const dialVisualRadios = overlay.querySelectorAll<HTMLInputElement>('input[name="mb-dial-visual"]');
     const filterStatus = q<HTMLElement>(".mb-filter-status");
     const listsBox = q<HTMLElement>(".mb-lists");
     const listSrc = q<HTMLInputElement>(".mb-list-src");
@@ -643,6 +752,9 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       adblock.checked = c.adblockEnabled;
       deviceRadios.forEach((r) => {
         r.checked = r.value === (c.deviceMode === "mobile" ? "mobile" : "pc");
+      });
+      dialVisualRadios.forEach((r) => {
+        r.checked = r.value === (c.dialVisual === "icon" ? "icon" : "page");
       });
       const f = s.filter;
       filterStatus.textContent = !c.adblockEnabled
@@ -718,6 +830,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     overlay.querySelector('[data-act="close"]')!.addEventListener("click", () => {
       const chosen = (overlay.querySelector('input[name="mb-home"]:checked') as HTMLInputElement)?.value;
       const device = (overlay.querySelector('input[name="mb-device"]:checked') as HTMLInputElement)?.value;
+      const dialVisual = (overlay.querySelector('input[name="mb-dial-visual"]:checked') as HTMLInputElement)?.value;
       const cfg2: MbConfig = {
         ...store.snapshot!.config,
         homeMode: chosen === "url" ? "url" : "speedDial",
@@ -726,6 +839,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
         searchTemplate: searchTpl.value.trim() || "https://www.bing.com/search?q={q}",
         adblockEnabled: adblock.checked,
         deviceMode: device === "mobile" ? "mobile" : "pc",
+        dialVisual: dialVisual === "icon" ? "icon" : "page",
       };
       overlay.remove();
       refreshViews();

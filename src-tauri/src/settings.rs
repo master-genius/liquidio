@@ -507,9 +507,10 @@ pub struct SidePanelConfig {
     /// 前端 `sanitizeLayout` 负责校验（唯一判据），缺省回默认 [{kind:"tabs"}]。
     #[serde(default = "default_side_panel_blocks")]
     pub blocks: serde_json::Value,
-    /// 抽屉组件标题字号（px，10–20，默认 13 = 比正文字号大一号以突出标题）。
-    #[serde(default = "default_side_panel_drawer_title_size")]
-    pub drawer_title_size: u16,
+    /// 侧栏组件标题字号（px，10–20，默认 13 = 比正文字号大一号以突出标题）。
+    /// 作用于抽屉折叠头标题与「标签页列表」块的每行标题首行。
+    #[serde(default = "default_side_panel_widget_title_size")]
+    pub widget_title_size: u16,
 }
 
 impl Default for SidePanelConfig {
@@ -520,19 +521,19 @@ impl Default for SidePanelConfig {
             width: default_side_panel_width(),
             opacity: default_side_panel_opacity(),
             blocks: default_side_panel_blocks(),
-            drawer_title_size: default_side_panel_drawer_title_size(),
+            widget_title_size: default_side_panel_widget_title_size(),
         }
     }
 }
 
 impl SidePanelConfig {
     /// 归一：位置非法→left；宽度夹到 [0.10, 0.35]；不透明度夹到 [0, 1]（非有限值回默认）；
-    /// 抽屉标题字号夹到 [10, 20]。
+    /// 组件标题字号夹到 [10, 20]。
     pub fn normalize(&mut self) {
         self.position = normalize_side_panel_position(&self.position);
         self.width = clamp_side_panel_width(self.width);
         self.opacity = clamp_side_panel_opacity(self.opacity);
-        self.drawer_title_size = clamp_side_panel_drawer_title_size(self.drawer_title_size);
+        self.widget_title_size = clamp_side_panel_widget_title_size(self.widget_title_size);
     }
 }
 
@@ -546,7 +547,7 @@ pub struct SidePanelPatch {
     pub width: Option<f64>,
     pub opacity: Option<f64>,
     pub blocks: Option<serde_json::Value>,
-    pub drawer_title_size: Option<u16>,
+    pub widget_title_size: Option<u16>,
 }
 
 impl SidePanelConfig {
@@ -566,8 +567,8 @@ impl SidePanelConfig {
         if let Some(v) = &p.blocks {
             self.blocks = v.clone();
         }
-        if let Some(v) = p.drawer_title_size {
-            self.drawer_title_size = v;
+        if let Some(v) = p.widget_title_size {
+            self.widget_title_size = v;
         }
         self.normalize();
     }
@@ -585,8 +586,8 @@ fn default_side_panel_opacity() -> f64 {
     0.0
 }
 
-/// 抽屉组件标题字号默认值：13px（比侧栏正文字号 12px 大一号，突出组件标题）。
-fn default_side_panel_drawer_title_size() -> u16 {
+/// 侧栏组件标题字号默认值：13px（比侧栏正文字号 12px 大一号，突出组件标题）。
+fn default_side_panel_widget_title_size() -> u16 {
     13
 }
 
@@ -1307,8 +1308,8 @@ pub(crate) fn clamp_side_panel_opacity(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
 
-/// 抽屉组件标题字号合法范围 [10, 20]（px）；0/越界收敛到区间内（u16 无 NaN）。
-pub(crate) fn clamp_side_panel_drawer_title_size(v: u16) -> u16 {
+/// 组件标题字号合法范围 [10, 20]（px）；越界收敛到区间内（u16 无 NaN）。
+pub(crate) fn clamp_side_panel_widget_title_size(v: u16) -> u16 {
     v.clamp(10, 20)
 }
 
@@ -2294,7 +2295,7 @@ pub(crate) mod tests {
         assert_eq!(d.width, 0.20);
         assert_eq!(d.opacity, 0.0, "默认 0 = 不叠底色、与终端完全一致");
         assert_eq!(d.blocks, serde_json::json!([{ "kind": "tabs" }]));
-        assert_eq!(d.drawer_title_size, 13, "抽屉组件标题字号默认 13（比正文大一号）");
+        assert_eq!(d.widget_title_size, 13, "组件标题字号默认 13（比正文大一号）");
 
         let mut c = SidePanelConfig::default();
         c.enabled = false;
@@ -2316,7 +2317,7 @@ pub(crate) mod tests {
         assert_eq!(old.position, "left");
         assert_eq!(old.width, 0.20);
         assert_eq!(old.opacity, 0.0);
-        assert_eq!(old.drawer_title_size, 13, "缺字段的旧配置回退默认字号 13");
+        assert_eq!(old.widget_title_size, 13, "缺字段的旧配置回退默认字号 13");
     }
 
     /// 侧面板归一化：位置非法→left；宽度夹到 [0.10, 0.35]；非有限值回默认。
@@ -2339,9 +2340,9 @@ pub(crate) mod tests {
         assert_eq!(clamp_side_panel_opacity(1.4), 1.0);
         assert_eq!(clamp_side_panel_opacity(f64::NAN), 0.0);
 
-        assert_eq!(clamp_side_panel_drawer_title_size(5), 10, "低于下限夹到 10");
-        assert_eq!(clamp_side_panel_drawer_title_size(13), 13);
-        assert_eq!(clamp_side_panel_drawer_title_size(30), 20, "高于上限夹到 20");
+        assert_eq!(clamp_side_panel_widget_title_size(5), 10, "低于下限夹到 10");
+        assert_eq!(clamp_side_panel_widget_title_size(13), 13);
+        assert_eq!(clamp_side_panel_widget_title_size(30), 20, "高于上限夹到 20");
     }
 
     /// 补丁合并：只覆盖出现的字段、其余保持；归一在合并后生效。
@@ -2361,16 +2362,16 @@ pub(crate) mod tests {
         assert_eq!(c.opacity, 0.4);
         assert_eq!(c.blocks, serde_json::json!([{ "kind": "calc" }]));
 
-        // 只发抽屉标题字号 → 其它字段不动；越界值归一
+        // 只发组件标题字号 → 其它字段不动；越界值归一
         let p: SidePanelPatch =
-            serde_json::from_str(r#"{"drawerTitleSize":16}"#).expect("补丁应能解析");
+            serde_json::from_str(r#"{"widgetTitleSize":16}"#).expect("补丁应能解析");
         c.apply_patch(&p);
-        assert_eq!(c.drawer_title_size, 16);
+        assert_eq!(c.widget_title_size, 16);
         assert_eq!(c.width, 0.25, "补丁只应改它给出的字段");
         let p: SidePanelPatch =
-            serde_json::from_str(r#"{"drawerTitleSize":99}"#).expect("补丁应能解析");
+            serde_json::from_str(r#"{"widgetTitleSize":99}"#).expect("补丁应能解析");
         c.apply_patch(&p);
-        assert_eq!(c.drawer_title_size, 20, "越界字号夹到上限");
+        assert_eq!(c.widget_title_size, 20, "越界字号夹到上限");
 
         // 超界宽度 + 非法位置 → 归一
         let p: SidePanelPatch =

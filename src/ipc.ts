@@ -220,8 +220,11 @@ export const api = {
   mbViewFocus: (id: string) => invoke<void>("mb_view_focus", { id }),
   mbViewClose: (id: string) => invoke<void>("mb_view_close", { id }),
   mbViewState: (id: string) => invoke<MbViewState>("mb_view_state", { id }),
-  /** 站点元信息（title / icon / og:image 缩略图，data URL；后端带本地缓存） */
-  mbSiteMeta: (url: string) => invoke<MbSiteMeta>("mb_site_meta", { url }),
+  /** 站点元信息（title / icon / og:image 缩略图，data URL）。
+   *  mode: "page" 抓完整（含 og:image 缩略图）| "icon" 只抓图标；
+   *  force: true 跳过缓存重新抓取（手动刷新） */
+  mbSiteMeta: (url: string, mode: "page" | "icon", force: boolean) =>
+    invoke<MbSiteMeta>("mb_site_meta", { url, mode, force }),
 };
 
 /** 迷你浏览器后端事件载荷 */

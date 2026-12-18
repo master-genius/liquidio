@@ -156,7 +156,7 @@ export interface SidePanelConfig {
   /** 组件布局（后端不解释结构，前端 sanitizeLayout 校验） */
   blocks: SideBlock[];
   /** 抽屉组件标题字号（px，10–20，默认 13 = 比正文大一号以突出标题） */
-  drawerTitleSize: number;
+  widgetTitleSize: number;
 }
 
 /** 侧面板配置增量补丁：只发要改的字段（undefined = 不改） */
@@ -166,7 +166,7 @@ export interface SidePanelPatch {
   width?: number;
   opacity?: number;
   blocks?: SideBlock[];
-  drawerTitleSize?: number;
+  widgetTitleSize?: number;
 }
 
 /** 微记录提醒状态。有效时间 = snoozeUntil ?? dueAt；
@@ -214,6 +214,8 @@ export interface MbConfig {
   speedDial: MbSpeedDialItem[];
   /** 设备模式：pc | mobile（只影响 User-Agent，让站点下发 PC 版或手机版页面） */
   deviceMode: "pc" | "mobile";
+  /** 九宫格视觉来源：page = 抓页面缩略图（og:image，缓存；无则回退图标）；icon = 只抓站点图标 */
+  dialVisual: "page" | "icon";
 }
 
 export interface MbList {
@@ -258,6 +260,8 @@ export interface MbSiteMeta {
   title: string;
   icon: string;
   thumb: string;
+  /** 抓取成功时间（Unix 秒，0 = 从未成功抓取）。有效缓存判据：fetchedAt > 0 且有内容 */
+  fetchedAt: number;
 }
 
 /** 抽屉容器子项：叶子组件 + 折叠态（仅 side/funcpage 槽位） */

@@ -79,6 +79,14 @@ pub struct MbConfig {
     /// 设备模式："pc" | "mobile"（仅影响 User-Agent：手机端让站点下发移动版页面）
     #[serde(default = "default_device_mode")]
     pub device_mode: String,
+    /// 九宫格视觉来源："page"（默认，抓 og:image 缩略图，无则退化图标）
+    ///             | "icon"（只抓站点图标，不下载页面大图 —— 更省流量与时间）
+    #[serde(default = "default_dial_visual")]
+    pub dial_visual: String,
+}
+
+fn default_dial_visual() -> String {
+    "page".into()
 }
 
 fn default_home_mode() -> String {
@@ -108,6 +116,7 @@ impl Default for MbConfig {
             adblock_enabled: true,
             speed_dial: Vec::new(),
             device_mode: default_device_mode(),
+            dial_visual: default_dial_visual(),
         }
     }
 }
@@ -130,6 +139,9 @@ impl MbConfig {
         }
         if !matches!(self.device_mode.as_str(), "pc" | "mobile") {
             self.device_mode = default_device_mode();
+        }
+        if !matches!(self.dial_visual.as_str(), "page" | "icon") {
+            self.dial_visual = default_dial_visual();
         }
         self.speed_dial.truncate(9);
         for it in &mut self.speed_dial {
@@ -218,6 +230,24 @@ pub struct MbSiteMeta {
     pub icon: String,
     #[serde(default)]
     pub thumb: String,
+    /// 抓取成功时间（Unix 秒，0 = 未成功抓过）。「有效缓存」的判据：
+    /// 至少有一项内容且 fetched_at > 0 —— 失败/全空的结果不落盘，下次可重试。
+    #[serde(default)]
+    pub fetched_at: i64,
+}
+
+/// 按抓取模式判定「有效缓存」：icon 模式必须真拿到图标才算成功；
+/// page 模式任一字段有内容即可（缩略图可选，退化到图标/首字是正常路径）。
+/// fetched_at == 0 一律视为无效（失败结果/旧格式）。
+fn meta_ok(m: &MbSiteMeta, mode: &str) -> bool {
+    if m.fetched_at <= 0 {
+        return false;
+    }
+    if mode == "icon" {
+        !m.icon.is_empty()
+    } else {
+        !m.title.is_empty() || !m.icon.is_empty() || !m.thumb.is_empty()
+    }
 }
 
 /* =========================================================================
@@ -1379,21 +1409,41 @@ fn meta_cache_key(url: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
-fn meta_cache_path(url: &str) -> Result<PathBuf> {
-    Ok(icons_dir()?.join(format!("{}.json", meta_cache_key(url))))
+/// 缓存键：url 的哈希 + 抓取模式（"icon" / "page"）。两种模式的产物不同
+/// （icon 模式只抓 favicon，page 模式额外抓 og:image 缩略图），必须分开缓存，
+/// 否则「切到页面缩略图」会命中只有 favicon 的旧缓存。
+fn meta_cache_path(url: &str, mode: &str) -> Result<PathBuf> {
+    Ok(icons_dir()?.join(format!("{}-{}.json", meta_cache_key(url), mode)))
 }
 
-fn load_cached_meta(url: &str) -> Option<MbSiteMeta> {
-    let p = meta_cache_path(url).ok()?;
-    let t = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str::<MbSiteMeta>(&t).ok()
+/// 读缓存：只有「有效缓存」才算命中（见 `meta_ok`）。
+/// 文件损坏、fetched_at=0、或内容全空（旧版失败不落盘、但旧缓存可能为空）→ None，
+/// 调用方据此重新抓取。
+fn load_cached_meta(url: &str, mode: &str) -> Option<MbSiteMeta> {
+    // 旧版只有 `<hash>.json`（无模式后缀，内容即 page 模式的完整结果）：
+    // 新路径不存在时回落读旧文件，避免升级后所有站点一次性重抓。
+    let new_path = meta_cache_path(url, mode).ok()?;
+    let p = if new_path.exists() {
+        new_path
+    } else {
+        let old = icons_dir().ok()?.join(format!("{}.json", meta_cache_key(url)));
+        if old.exists() { old } else { return None }
+    };
+    let t = std::fs::read_to_string(&p).ok()?;
+    let mut m: MbSiteMeta = serde_json::from_str(&t).ok()?;
+    // 旧缓存（fetched_at 字段缺失=0）若已有内容：视为有效并补时间戳，避免升级后全量重抓
+    if m.fetched_at == 0 && (!m.title.is_empty() || !m.icon.is_empty() || !m.thumb.is_empty()) {
+        m.fetched_at = now_secs();
+    }
+    if meta_ok(&m, mode) { Some(m) } else { None }
 }
 
-fn save_cached_meta(url: &str, meta: &MbSiteMeta) {
-    if meta.title.is_empty() && meta.icon.is_empty() && meta.thumb.is_empty() {
+/// 只把「有效结果」落盘：抓取失败（内容为空）不写盘，下次还有机会重试。
+fn save_cached_meta(url: &str, mode: &str, meta: &MbSiteMeta) {
+    if !meta_ok(meta, mode) {
         return;
     }
-    if let Ok(p) = meta_cache_path(url) {
+    if let Ok(p) = meta_cache_path(url, mode) {
         let _ = write_json_atomic(&p, meta);
     }
 }
@@ -1597,8 +1647,12 @@ fn icon_from_manifest(manifest_url: &str) -> Option<String> {
 
 /// 抓取一个站点的元信息：title / icon(data URL) / og:image 缩略图(data URL)。
 /// 任何一步失败都只是该字段为空，不报错。
-fn fetch_site_meta_blocking(url: &str) -> MbSiteMeta {
+///
+/// `mode`："page" = 完整抓取（title + 图标 + og:image 缩略图）；
+///          "icon" = 仅图标（不看 og:image，节省一次大图下载）。
+fn fetch_site_meta_blocking(url: &str, mode: &str) -> MbSiteMeta {
     let mut meta = MbSiteMeta::default();
+    let want_thumb = mode != "icon";
     let Ok(html_bytes) = http_get_bytes(url, 512 * 1024, UA) else {
         return meta;
     };
@@ -1658,9 +1712,11 @@ fn fetch_site_meta_blocking(url: &str) -> MbSiteMeta {
         }
     }
 
-    if let Some(tu) = thumb_url {
-        if let Some(d) = fetch_image_data_url(&tu) {
-            meta.thumb = d;
+    if want_thumb {
+        if let Some(tu) = thumb_url {
+            if let Some(d) = fetch_image_data_url(&tu) {
+                meta.thumb = d;
+            }
         }
     }
     // 优先 apple-touch-icon（高分辨率），再普通 icon，再 manifest，最后 /favicon.ico
@@ -1690,18 +1746,45 @@ fn fetch_site_meta_blocking(url: &str) -> MbSiteMeta {
     meta
 }
 
+/// 抓取 / 读取站点元信息。
+///
+/// `mode`:  "page"（默认）= title + 图标 + og:image 缩略图；"icon" = 只抓图标。
+/// `force`: true = 跳过缓存重新抓取（用户在九宫格点刷新）。
+///
+/// 缓存策略（用户裁定）：
+///   · 命中「有效缓存」（见 `meta_ok`）直接返回，**不重新抓取**；
+///   · 只有缓存缺失 / 无效（上次抓取失败、全空）/ `force` 时才真正出网；
+///   · 抓取失败不落盘（避免失败结果把缓存钉死，下次仍可重试）。
 #[tauri::command]
-pub async fn mb_site_meta(url: String) -> Result<MbSiteMeta> {
+pub async fn mb_site_meta(
+    url: String,
+    mode: Option<String>,
+    force: Option<bool>,
+) -> Result<MbSiteMeta> {
     let u = parse_url(&url)?;
     let key = u.to_string();
-    if let Some(m) = load_cached_meta(&key) {
-        return Ok(m);
+    let m = if mode.as_deref() == Some("icon") { "icon" } else { "page" };
+    if !force.unwrap_or(false) {
+        if let Some(hit) = load_cached_meta(&key, m) {
+            return Ok(hit);
+        }
     }
     let k2 = key.clone();
-    let meta = tauri::async_runtime::spawn_blocking(move || fetch_site_meta_blocking(&k2))
+    let m2 = m.to_string();
+    let mut meta = tauri::async_runtime::spawn_blocking(move || fetch_site_meta_blocking(&k2, &m2))
         .await
         .map_err(|e| Error::msg(format!("抓取任务失败: {e}")))?;
-    save_cached_meta(&key, &meta);
+    meta.fetched_at = now_secs();
+    if !meta_ok(&meta, m) {
+        // 失败：不落盘；若是 force 刷新失败，回退到旧缓存（有的话），避免把已有图标刷没。
+        // 返回空 meta（fetched_at=0）时前端会标记为「失败」，下次仍可重试。
+        if let Some(old) = load_cached_meta(&key, m) {
+            return Ok(old);
+        }
+        meta.fetched_at = 0;
+        return Ok(meta);
+    }
+    save_cached_meta(&key, m, &meta);
     Ok(meta)
 }
 
@@ -2063,6 +2146,7 @@ mod tests {
             adblock_enabled: true,
             speed_dial: (0..12).map(|i| SpeedDialItem { title: format!(" t{i} "), url: " u ".into() }).collect(),
             device_mode: "tablet".into(),
+            dial_visual: "video".into(),
         };
         c.normalize();
         assert_eq!(c.home_mode, "speedDial");
@@ -2071,8 +2155,22 @@ mod tests {
         assert_eq!(c.speed_dial.len(), 9);
         assert_eq!(c.speed_dial[0].title, "t0");
         assert_eq!(c.device_mode, "pc", "非法设备模式回退 pc");
+        assert_eq!(c.dial_visual, "page", "非法九宫格视觉来源回退 page");
         assert_eq!(ua_for("mobile"), UA_MOBILE);
         assert_eq!(ua_for("pc"), UA);
+    }
+
+    #[test]
+    fn site_meta_validity_by_mode() {
+        let mut m = MbSiteMeta::default();
+        assert!(!meta_ok(&m, "page"), "空结果无效");
+        m.fetched_at = 1;
+        assert!(!meta_ok(&m, "page"), "时间戳有但内容空 → 无效");
+        m.title = "x".into();
+        assert!(meta_ok(&m, "page"), "page 模式 title 即可");
+        assert!(!meta_ok(&m, "icon"), "icon 模式必须有真图标");
+        m.icon = "data:image/png;base64,AAA".into();
+        assert!(meta_ok(&m, "icon"));
     }
 
     #[test]

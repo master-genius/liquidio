@@ -140,10 +140,16 @@ export function mountTabsList(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   // 用 ResizeObserver 在尺寸真正变化时重新量一次上限。
   const ro = new ResizeObserver(() => remeasureCap());
   ro.observe(list);
+  // 字号设置（侧栏组件标题字号 widgetTitleSize / 标签字号 --tab-font-size）变化时行高变，
+  // 若 list 已被 max-height 钳住，其高度不变 → ResizeObserver 不触发；监听根元素
+  // style 属性变化补一次重测，避免 max-height 按旧行高算导致行被截断。
+  const mo = new MutationObserver(() => remeasureCap());
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
 
   return {
     dispose() {
       ro.disconnect();
+      mo.disconnect();
       root.remove();
       rows.clear();
     },
