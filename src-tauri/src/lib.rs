@@ -10,6 +10,7 @@ pub mod settings;
 pub mod ssh;
 mod cache;
 mod local;
+mod mbthumb;
 mod slot;
 mod sshcfg;
 mod sysstat;

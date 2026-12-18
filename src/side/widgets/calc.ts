@@ -7,7 +7,7 @@
 import type { SideWidgetCtx, SideWidgetHandle } from "../registry";
 import { evalCalc, formatCalc, looksIncomplete } from "./calc-eval";
 
-const HISTORY_MAX = 20;
+const HISTORY_MAX = 10;
 
 const KEYS: string[][] = [
   ["7", "8", "9", "÷", "("],
@@ -95,22 +95,36 @@ export function mountCalc(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetHan
       return;
     }
     for (const h of history) {
-      const row = document.createElement("button");
-      row.type = "button";
+      const row = document.createElement("div");
       row.className = "sp-calc-hist-row";
-      row.title = "点击回填表达式";
+      const main = document.createElement("button");
+      main.type = "button";
+      main.className = "sp-calc-hist-main";
+      main.title = "点击回填表达式";
       const ex = document.createElement("span");
       ex.className = "sp-calc-hist-expr";
       ex.textContent = h.expr;
       const ou = document.createElement("span");
       ou.className = "sp-calc-hist-out";
       ou.textContent = `= ${h.out}`;
-      row.append(ex, ou);
-      row.addEventListener("click", () => {
+      main.append(ex, ou);
+      main.addEventListener("click", () => {
         input.value = h.out;
         input.focus();
         refreshResult();
       });
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "sp-calc-hist-del";
+      del.title = "删除此条历史";
+      del.textContent = "×";
+      del.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const i = history.indexOf(h);
+        if (i >= 0) history.splice(i, 1);
+        renderHistory();
+      });
+      row.append(main, del);
       hist.appendChild(row);
     }
   };

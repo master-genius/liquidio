@@ -430,7 +430,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     reloadBtn.disabled = !t || !t.url;
   }
 
-  /** 九宫格格子的站点视觉：优先 og:image 大图（object-fit:cover），无图用 favicon，再退回首字圆标 */
+  /** 九宫格格子的站点视觉：优先页面首屏截图（object-fit:cover），无图用 favicon，再退回首字圆标 */
   function buildDialVisual(it: MbSpeedDialItem, meta: MbSiteMeta | undefined): HTMLElement {
     // 注意：icon 模式下调用方已把 thumb 清空，这里只看 meta.thumb 是否存在即可。
     const box = document.createElement("div");
@@ -711,7 +711,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
             <label class="mb-radio"><input type="radio" name="mb-dial-visual" value="page"> 页面缩略图</label>
             <label class="mb-radio"><input type="radio" name="mb-dial-visual" value="icon"> 站点图标</label>
           </div>
-          <div class="mb-hint">页面缩略图抓取站点 og:image 并缓存（无则回退图标）；站点图标只抓 favicon、更省流量。图标/缩略图只在首次抓取与手动点更新时拉取</div>
+          <div class="mb-hint">页面缩略图用隐藏浏览器截取站点真实首屏并缓存（无则回退图标）；站点图标只抓 favicon、更省流量。图标/缩略图只在首次抓取与手动点更新时拉取</div>
         </section>
         <section class="mb-set-sec">
           <h4>广告过滤</h4>

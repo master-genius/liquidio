@@ -231,7 +231,7 @@ export interface MbConfig {
   speedDial: MbSpeedDialItem[];
   /** 设备模式：pc | mobile（只影响 User-Agent，让站点下发 PC 版或手机版页面） */
   deviceMode: "pc" | "mobile";
-  /** 九宫格视觉来源：page = 抓页面缩略图（og:image，缓存；无则回退图标）；icon = 只抓站点图标 */
+  /** 九宫格视觉来源：page = 页面首屏截图缩略图（隐藏浏览器截取，缓存；无则回退图标）；icon = 只抓站点图标 */
   dialVisual: "page" | "icon";
 }
 

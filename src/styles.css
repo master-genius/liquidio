@@ -3746,8 +3746,9 @@ input[type="checkbox"] {
   flex-direction: column;
   min-height: 0;
   flex: 0 0 auto;
-  /* 每个组件块结束处一条细分割线，块与块之间界限清晰（每块都有，含最后一块） */
-  border-bottom: 1px solid var(--mat-rim);
+  /* 每个组件块结束处一条细分割线，块与块之间界限清晰（每块都有，含最后一块）；
+     深度取前景色 10%——比 --mat-rim(5%) 略深一档，模糊壁纸上也能读出组件边界 */
+  border-bottom: 1px solid color-mix(in srgb, var(--term-fg) 10%, transparent);
   /* 块上下留白：内容不贴着分割线，块与块之间略微透口气 */
   padding: 4px 0;
 }
@@ -4141,22 +4142,48 @@ input[type="checkbox"] {
 }
 .sp-calc-hist-toggle:hover { color: var(--term-fg); }
 .sp-calc-hist { display: flex; flex-direction: column; gap: 2px; max-height: 130px; overflow-y: auto; }
+/* 折叠：.sp-calc-hist 的 display:flex 特异性高于 UA 的 [hidden]，必须显式压回 none（否则 hidden 形同失效） */
+.sp-calc-hist[hidden] { display: none; }
 .sp-calc-hist-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 4px;
+  color: color-mix(in srgb, var(--term-fg) 72%, transparent);
+  font-size: 11px;
+}
+.sp-calc-hist-row:hover { background: color-mix(in srgb, var(--term-fg) 7%, transparent); }
+.sp-calc-hist-main {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   justify-content: space-between;
   gap: 8px;
   border: none;
   background: none;
-  color: color-mix(in srgb, var(--term-fg) 72%, transparent);
-  font-size: 11px;
+  color: inherit;
+  font: inherit;
   padding: 2px 3px;
   border-radius: 4px;
   cursor: pointer;
   text-align: left;
 }
-.sp-calc-hist-row:hover { background: color-mix(in srgb, var(--term-fg) 7%, transparent); }
 .sp-calc-hist-expr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sp-calc-hist-out { flex: 0 0 auto; color: var(--accent); }
+.sp-calc-hist-del {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: color-mix(in srgb, var(--term-fg) 45%, transparent);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sp-calc-hist-del:hover { background: rgba(224, 108, 117, 0.85); color: #fff; }
 .sp-calc-hist-empty { font-size: 11px; padding: 4px 3px; color: color-mix(in srgb, var(--term-fg) 45%, transparent); }
 
 /* ---------- 微记录 ---------- */
@@ -4886,7 +4913,7 @@ input[type="checkbox"] {
   font-family: var(--ui-font);
 }
 .mb-dial-goto:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-/* 站点视觉：缩略图（og:image）优先；无缩略图时用 favicon 居中；再退回首字圆标 */
+/* 站点视觉：页面首屏截图缩略图优先；无缩略图时用 favicon 居中；再退回首字圆标 */
 .mb-dial-visual {
   flex: 0 0 auto;
   width: 58%;

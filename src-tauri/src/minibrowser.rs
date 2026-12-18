@@ -38,7 +38,7 @@ const FILTER_ID: &str = "combined";
 /// 子 webview label 前缀（用于筛选/清理）。
 pub const VIEW_PREFIX: &str = "mb-";
 /// 浏览器 User-Agent（PC 端）：Safari 风格，避免站点按未知内核降级或拒绝。
-const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+pub(crate) const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 /// 手机端 User-Agent（iPhone Safari），站点据此下发移动版页面。
 const UA_MOBILE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 
@@ -79,7 +79,7 @@ pub struct MbConfig {
     /// 设备模式："pc" | "mobile"（仅影响 User-Agent：手机端让站点下发移动版页面）
     #[serde(default = "default_device_mode")]
     pub device_mode: String,
-    /// 九宫格视觉来源："page"（默认，抓 og:image 缩略图，无则退化图标）
+    /// 九宫格视觉来源："page"（默认，隐藏浏览器截首屏缩略图，无则退化图标）
     ///             | "icon"（只抓站点图标，不下载页面大图 —— 更省流量与时间）
     #[serde(default = "default_dial_visual")]
     pub dial_visual: String,
@@ -1409,11 +1409,16 @@ fn meta_cache_key(url: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// 缓存键：url 的哈希 + 抓取模式（"icon" / "page"）。两种模式的产物不同
-/// （icon 模式只抓 favicon，page 模式额外抓 og:image 缩略图），必须分开缓存，
-/// 否则「切到页面缩略图」会命中只有 favicon 的旧缓存。
+/// 缓存文件名里的模式分片：icon 模式沿用 `icon`；page 模式（页面缩略图）用 `shot`。
+/// page 模式的 thumb 已从「og:image」改为「WebKit 真实首屏截图」，换分片名让旧的
+/// `<hash>-page.json`（内含 og:image 横幅，多数不是页面预览）自然失效，不做一次性迁移。
+fn meta_cache_tag(mode: &str) -> &'static str {
+    if mode == "icon" { "icon" } else { "shot" }
+}
+
+/// 缓存键：url 的哈希 + 抓取模式分片（"icon" / "shot"）。
 fn meta_cache_path(url: &str, mode: &str) -> Result<PathBuf> {
-    Ok(icons_dir()?.join(format!("{}-{}.json", meta_cache_key(url), mode)))
+    Ok(icons_dir()?.join(format!("{}-{}.json", meta_cache_key(url), meta_cache_tag(mode))))
 }
 
 /// 读缓存：只有「有效缓存」才算命中（见 `meta_ok`）。
@@ -1421,13 +1426,16 @@ fn meta_cache_path(url: &str, mode: &str) -> Result<PathBuf> {
 /// 调用方据此重新抓取。
 fn load_cached_meta(url: &str, mode: &str) -> Option<MbSiteMeta> {
     // 旧版只有 `<hash>.json`（无模式后缀，内容即 page 模式的完整结果）：
-    // 新路径不存在时回落读旧文件，避免升级后所有站点一次性重抓。
+    // 仅 icon 模式回落读旧文件（icon 语义未变）；page 模式（shot）的 thumb 语义
+    // 已改为真实首屏截图，旧缓存不可复用，也不回落。
     let new_path = meta_cache_path(url, mode).ok()?;
     let p = if new_path.exists() {
         new_path
-    } else {
+    } else if mode == "icon" {
         let old = icons_dir().ok()?.join(format!("{}.json", meta_cache_key(url)));
         if old.exists() { old } else { return None }
+    } else {
+        return None
     };
     let t = std::fs::read_to_string(&p).ok()?;
     let mut m: MbSiteMeta = serde_json::from_str(&t).ok()?;
@@ -1439,8 +1447,13 @@ fn load_cached_meta(url: &str, mode: &str) -> Option<MbSiteMeta> {
 }
 
 /// 只把「有效结果」落盘：抓取失败（内容为空）不写盘，下次还有机会重试。
+/// page 模式另有门槛：首屏截图（thumb）没截到就不落盘 —— 否则一次超时会把
+/// 「无图」钉死在缓存里，连重启都不再重试；本次仍照常返回 title/icon 供 UI 回退。
 fn save_cached_meta(url: &str, mode: &str, meta: &MbSiteMeta) {
     if !meta_ok(meta, mode) {
+        return;
+    }
+    if mode == "page" && meta.thumb.is_empty() {
         return;
     }
     if let Ok(p) = meta_cache_path(url, mode) {
@@ -1645,14 +1658,13 @@ fn icon_from_manifest(manifest_url: &str) -> Option<String> {
     best.map(|(_, u)| u)
 }
 
-/// 抓取一个站点的元信息：title / icon(data URL) / og:image 缩略图(data URL)。
+/// 抓取一个站点的元信息：title / icon(data URL)。
 /// 任何一步失败都只是该字段为空，不报错。
 ///
-/// `mode`："page" = 完整抓取（title + 图标 + og:image 缩略图）；
-///          "icon" = 仅图标（不看 og:image，节省一次大图下载）。
-fn fetch_site_meta_blocking(url: &str, mode: &str) -> MbSiteMeta {
+/// 页面缩略图（thumb）不在这里抓：它由 `capture_page_thumb` 用隐藏 WebKitGTK 页面
+/// 截取真实首屏（og:image 多是横幅 logo，不是页面预览）。
+fn fetch_site_meta_blocking(url: &str) -> MbSiteMeta {
     let mut meta = MbSiteMeta::default();
-    let want_thumb = mode != "icon";
     let Ok(html_bytes) = http_get_bytes(url, 512 * 1024, UA) else {
         return meta;
     };
@@ -1671,21 +1683,10 @@ fn fetch_site_meta_blocking(url: &str, mode: &str) -> MbSiteMeta {
 
     let mut icon_candidates: Vec<String> = Vec::new();
     let mut manifest_url: Option<String> = None;
-    let mut thumb_url: Option<String> = None;
 
     for attrs in tag_attrs(&html, &low, "meta") {
         let get = |k: &str| attrs.iter().find(|(n, _)| n.as_str() == k).map(|(_, v)| v.as_str());
         let key = get("property").or_else(|| get("name")).unwrap_or("").to_ascii_lowercase();
-        if thumb_url.is_none()
-            && matches!(
-                key.as_str(),
-                "og:image" | "og:image:url" | "og:image:secure_url" | "twitter:image" | "twitter:image:src"
-            )
-        {
-            if let Some(c) = get("content") {
-                thumb_url = resolve(c);
-            }
-        }
         if icon_candidates.is_empty() && key == "msapplication-tileimage" {
             if let Some(c) = get("content") {
                 if let Some(u) = resolve(c) {
@@ -1712,13 +1713,6 @@ fn fetch_site_meta_blocking(url: &str, mode: &str) -> MbSiteMeta {
         }
     }
 
-    if want_thumb {
-        if let Some(tu) = thumb_url {
-            if let Some(d) = fetch_image_data_url(&tu) {
-                meta.thumb = d;
-            }
-        }
-    }
     // 优先 apple-touch-icon（高分辨率），再普通 icon，再 manifest，最后 /favicon.ico
     icon_candidates.sort_by_key(|u| if u.contains("apple-touch-icon") { 0 } else { 1 });
     for u in icon_candidates {
@@ -1746,9 +1740,38 @@ fn fetch_site_meta_blocking(url: &str, mode: &str) -> MbSiteMeta {
     meta
 }
 
+/// Linux：在主线程用隐藏 WebKitGTK 页面截取首屏，异步回调 data URL（失败 = None）。
+/// 非 Linux：直接回调 None（`mbthumb` 仅 Linux 编译）。
+#[cfg(target_os = "linux")]
+async fn capture_page_thumb(app: &tauri::AppHandle, url: String) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    let dispatch = app.run_on_main_thread(move || {
+        crate::mbthumb::start_shot(&url, move |res| {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(res);
+            }
+        });
+    });
+    if dispatch.is_err() {
+        return None;
+    }
+    // 兜底超时略长于 mbthumb 内部总超时（12s），正常情况由它自己回调 None
+    tokio::time::timeout(std::time::Duration::from_secs(16), rx)
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .flatten()
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn capture_page_thumb(_app: &tauri::AppHandle, _url: String) -> Option<String> {
+    None
+}
+
 /// 抓取 / 读取站点元信息。
 ///
-/// `mode`:  "page"（默认）= title + 图标 + og:image 缩略图；"icon" = 只抓图标。
+/// `mode`:  "page"（默认）= title + 图标 + 页面首屏缩略图（真实渲染截图）；"icon" = 只抓图标。
 /// `force`: true = 跳过缓存重新抓取（用户在九宫格点刷新）。
 ///
 /// 缓存策略（用户裁定）：
@@ -1757,6 +1780,7 @@ fn fetch_site_meta_blocking(url: &str, mode: &str) -> MbSiteMeta {
 ///   · 抓取失败不落盘（避免失败结果把缓存钉死，下次仍可重试）。
 #[tauri::command]
 pub async fn mb_site_meta(
+    app: tauri::AppHandle,
     url: String,
     mode: Option<String>,
     force: Option<bool>,
@@ -1770,11 +1794,16 @@ pub async fn mb_site_meta(
         }
     }
     let k2 = key.clone();
-    let m2 = m.to_string();
-    let mut meta = tauri::async_runtime::spawn_blocking(move || fetch_site_meta_blocking(&k2, &m2))
+    let mut meta = tauri::async_runtime::spawn_blocking(move || fetch_site_meta_blocking(&k2))
         .await
         .map_err(|e| Error::msg(format!("抓取任务失败: {e}")))?;
     meta.fetched_at = now_secs();
+    // page 模式：页面缩略图 = 隐藏 WebKitGTK 视图截取的真实首屏（取代 og:image）
+    if m == "page" && meta.thumb.is_empty() {
+        if let Some(shot) = capture_page_thumb(&app, key.clone()).await {
+            meta.thumb = shot;
+        }
+    }
     if !meta_ok(&meta, m) {
         // 失败：不落盘；若是 force 刷新失败，回退到旧缓存（有的话），避免把已有图标刷没。
         // 返回空 meta（fetched_at=0）时前端会标记为「失败」，下次仍可重试。
@@ -2171,6 +2200,13 @@ mod tests {
         assert!(!meta_ok(&m, "icon"), "icon 模式必须有真图标");
         m.icon = "data:image/png;base64,AAA".into();
         assert!(meta_ok(&m, "icon"));
+    }
+
+    #[test]
+    fn meta_cache_tag_page_is_shot_and_icon_kept() {
+        // page 模式的 thumb 从 og:image 换成真实首屏截图 → 缓存分片必须换名（旧 page 缓存失效）
+        assert_eq!(meta_cache_tag("page"), "shot");
+        assert_eq!(meta_cache_tag("icon"), "icon");
     }
 
     #[test]
