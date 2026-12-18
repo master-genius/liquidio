@@ -3956,7 +3956,7 @@ input[type="checkbox"] {
 .sp-drawer-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 展开态：整项一层极淡底色把折叠头与内容圈在一起，标题加粗，chevron 染强调色 */
 .sp-drawer-item:not(.collapsed) {
-  background: color-mix(in srgb, var(--term-fg) 3.5%, transparent);
+  background: color-mix(in srgb, var(--term-fg) 3.6%, transparent);
 }
 .sp-drawer-item:not(.collapsed) > .sp-drawer-head { color: var(--term-fg); }
 .sp-drawer-item:not(.collapsed) > .sp-drawer-head:hover { background: transparent; }
