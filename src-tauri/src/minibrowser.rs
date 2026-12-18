@@ -764,9 +764,7 @@ struct Fetched {
 
 fn fetch_list_blocking(src: &str, etag: &str, lm: &str) -> std::result::Result<Fetched, String> {
     if src.starts_with("http://") || src.starts_with("https://") {
-        let ctx = glib::MainContext::new();
-        ctx.with_thread_default(|| http_fetch(src, etag, lm))
-            .map_err(|e| format!("网络上下文错误: {e}"))?
+        fetch_list_http(src, etag, lm)
     } else {
         let path = src.strip_prefix("file://").unwrap_or(src);
         let bytes = std::fs::read(path).map_err(|e| format!("读取失败: {e}"))?;
@@ -777,6 +775,23 @@ fn fetch_list_blocking(src: &str, etag: &str, lm: &str) -> std::result::Result<F
     }
 }
 
+/// 在线列表抓取：仅 Linux / WebKitGTK 的 soup3 通路提供。soup3 / glib 是
+/// `[target.'cfg(target_os = "linux")'.dependencies]` 里的平台专属依赖，非 Linux
+/// 目标上这两个 crate 根本不存在 —— 必须整体 cfg 门控，否则 macOS / Windows 构建
+/// 直接编译失败（与本文件广告过滤、UA 切换同一口径：平台不支持时优雅降级）。
+#[cfg(target_os = "linux")]
+fn fetch_list_http(src: &str, etag: &str, lm: &str) -> std::result::Result<Fetched, String> {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| http_fetch(src, etag, lm))
+        .map_err(|e| format!("网络上下文错误: {e}"))?
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fetch_list_http(_src: &str, _etag: &str, _lm: &str) -> std::result::Result<Fetched, String> {
+    Err("当前平台不支持在线列表获取（仅 Linux / WebKitGTK）".into())
+}
+
+#[cfg(target_os = "linux")]
 fn http_fetch(url: &str, etag: &str, lm: &str) -> std::result::Result<Fetched, String> {
     use soup::prelude::*;
     let session = soup::Session::builder()
@@ -1383,7 +1398,8 @@ fn save_cached_meta(url: &str, meta: &MbSiteMeta) {
     }
 }
 
-/// 限长 HTTP GET（soup3）。非 200 或超限返回 Err。
+/// 限长 HTTP GET（soup3，仅 Linux / WebKitGTK）。非 200 或超限返回 Err。
+#[cfg(target_os = "linux")]
 fn http_get_bytes(url: &str, limit: usize, ua: &str) -> std::result::Result<Vec<u8>, String> {
     use soup::prelude::*;
     let ctx = glib::MainContext::new();
@@ -1408,6 +1424,13 @@ fn http_get_bytes(url: &str, limit: usize, ua: &str) -> std::result::Result<Vec<
         Ok(b.to_vec())
     })
     .map_err(|e| format!("网络上下文错误: {e}"))?
+}
+
+/// 非 Linux 兜底：soup3 是 Linux 平台专属依赖，站点元信息抓取（图标/缩略图）
+/// 在 macOS / Windows 上优雅降级为「空结果」（前端回退首字圆标），不阻塞构建。
+#[cfg(not(target_os = "linux"))]
+fn http_get_bytes(_url: &str, _limit: usize, _ua: &str) -> std::result::Result<Vec<u8>, String> {
+    Err("当前平台不支持站点元信息抓取".into())
 }
 
 fn decode_entities(s: &str) -> String {
@@ -1801,21 +1824,36 @@ pub async fn mb_view_reload(app: tauri::AppHandle, id: String) -> Result<()> {
 #[tauri::command]
 pub async fn mb_view_back(app: tauri::AppHandle, id: String) -> Result<()> {
     let wv = get_view(&app, &id)?;
-    wv.with_webview(|pw| {
-        use webkit2gtk::WebViewExt;
-        pw.inner().go_back();
-    })
-    .map_err(|e| Error::msg(format!("后退失败: {e}")))
+    #[cfg(target_os = "linux")]
+    {
+        wv.with_webview(|pw| {
+            use webkit2gtk::WebViewExt;
+            pw.inner().go_back();
+        })
+        .map_err(|e| Error::msg(format!("后退失败: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // 非 Linux：Tauri 的 Webview 句柄不暴露 back/forward，退而用页面内 history API
+        wv.eval("history.back()").map_err(|e| Error::msg(format!("后退失败: {e}")))
+    }
 }
 
 #[tauri::command]
 pub async fn mb_view_forward(app: tauri::AppHandle, id: String) -> Result<()> {
     let wv = get_view(&app, &id)?;
-    wv.with_webview(|pw| {
-        use webkit2gtk::WebViewExt;
-        pw.inner().go_forward();
-    })
-    .map_err(|e| Error::msg(format!("前进失败: {e}")))
+    #[cfg(target_os = "linux")]
+    {
+        wv.with_webview(|pw| {
+            use webkit2gtk::WebViewExt;
+            pw.inner().go_forward();
+        })
+        .map_err(|e| Error::msg(format!("前进失败: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        wv.eval("history.forward()").map_err(|e| Error::msg(format!("前进失败: {e}")))
+    }
 }
 
 #[tauri::command]
@@ -1861,21 +1899,49 @@ pub async fn mb_view_close(app: tauri::AppHandle, id: String) -> Result<()> {
 #[tauri::command]
 pub async fn mb_view_state(app: tauri::AppHandle, id: String) -> Result<MbViewState> {
     let wv = get_view(&app, &id)?;
-    let (tx, rx) = std::sync::mpsc::channel::<MbViewState>();
-    wv.with_webview(move |pw| {
-        use webkit2gtk::WebViewExt;
-        let inner = pw.inner();
-        let _ = tx.send(MbViewState {
-            url: inner.uri().map(|u| u.to_string()).unwrap_or_default(),
-            title: inner.title().map(|t| t.to_string()).unwrap_or_default(),
-            loading: inner.is_loading(),
-            can_back: inner.can_go_back(),
-            can_forward: inner.can_go_forward(),
-        });
-    })
-    .map_err(|e| Error::msg(format!("查询页面状态失败: {e}")))?;
-    rx.recv_timeout(std::time::Duration::from_secs(2))
-        .map_err(|e| Error::msg(format!("查询页面状态超时: {e}")))
+    #[cfg(target_os = "linux")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel::<MbViewState>();
+        wv.with_webview(move |pw| {
+            use webkit2gtk::WebViewExt;
+            let inner = pw.inner();
+            let _ = tx.send(MbViewState {
+                url: inner.uri().map(|u| u.to_string()).unwrap_or_default(),
+                title: inner.title().map(|t| t.to_string()).unwrap_or_default(),
+                loading: inner.is_loading(),
+                can_back: inner.can_go_back(),
+                can_forward: inner.can_go_forward(),
+            });
+        })
+        .map_err(|e| Error::msg(format!("查询页面状态失败: {e}")))?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|e| Error::msg(format!("查询页面状态超时: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // 非 Linux 没有 WebKitGTK 句柄：url 走 Tauri API，标题/加载态用页面内 JS 查询。
+        // 非 Linux 的 Webview 句柄不暴露 can_go_back/can_go_forward —— canBack 用
+        // history.length > 1 近似，canForward 无法可靠判定（置 true：无前进历史时
+        // history.forward() 本就是 no-op，无害）。
+        let url = wv.url().map(|u| u.to_string()).unwrap_or_default();
+        let (tx, rx) = std::sync::mpsc::channel::<MbViewState>();
+        let js = "({title: document.title, loading: document.readyState !== 'complete', canBack: history.length > 1})";
+        wv.eval_with_callback(js, move |res| {
+            let mut st = MbViewState::default();
+            st.can_forward = true;
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&res) {
+                st.title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                st.loading = v.get("loading").and_then(|x| x.as_bool()).unwrap_or(false);
+                st.can_back = v.get("canBack").and_then(|x| x.as_bool()).unwrap_or(false);
+            }
+            let _ = tx.send(st);
+        })
+        .map_err(|e| Error::msg(format!("查询页面状态失败: {e}")))?;
+        let mut st = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+        st.can_forward = true;
+        st.url = url;
+        Ok(st)
+    }
 }
 
 /* =========================================================================

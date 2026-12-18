@@ -574,6 +574,8 @@ export function showSettingsDialog() {
             <input name="sidePanelWidth" type="range" min="0.10" max="0.35" step="0.01"></label>
           <label>不透明度 <span class="side-opacity-val"></span>
             <input name="sidePanelOpacity" type="range" min="0" max="1" step="0.01"></label>
+          <label>抽屉标题字号 <span class="side-drawer-title-size-val"></span>
+            <input name="sidePanelDrawerTitleSize" type="range" min="10" max="20" step="1"></label>
           <p class="section-desc">背景与配色跟随终端主题（统一设置，不再单独区分）。不透明度 0 = 侧栏不铺自己的底色、与终端完全一致；调高会在侧栏上再叠一层主题底色，使侧栏比终端更实。组件组合在侧栏底部的锁按钮解锁后编辑，随本实例配置一起保存。</p>
         </section>
         <section data-pane="terminal">
@@ -1110,6 +1112,7 @@ export function showSettingsDialog() {
       position: sidePanelPosition,
       width: Math.max(0.10, Math.min(0.35, parseFloat(input("sidePanelWidth").value) || 0.20)),
       opacity: Math.max(0, Math.min(1, parseFloat(input("sidePanelOpacity").value) || 0)),
+      drawerTitleSize: Math.max(10, Math.min(20, Math.round(parseFloat(input("sidePanelDrawerTitleSize").value) || 13))),
     });
   };
   let sideCommitTimer: number | undefined;
@@ -1144,6 +1147,9 @@ export function showSettingsDialog() {
   input("sidePanelOpacity").value = String(sp.opacity ?? 0);
   q<HTMLElement>(".side-opacity-val").textContent =
     `${Math.round((sp.opacity ?? 0) * 100)}%`;
+  input("sidePanelDrawerTitleSize").value = String(sp.drawerTitleSize ?? 13);
+  q<HTMLElement>(".side-drawer-title-size-val").textContent =
+    `${sp.drawerTitleSize ?? 13}px`;
   input("sidePanelWidth").addEventListener("input", () => {
     q<HTMLElement>(".side-width-val").textContent =
       `${Math.round(parseFloat(input("sidePanelWidth").value) * 100)}%`;
@@ -1154,10 +1160,16 @@ export function showSettingsDialog() {
       `${Math.round(parseFloat(input("sidePanelOpacity").value) * 100)}%`;
     debouncedSideCommit();
   });
+  input("sidePanelDrawerTitleSize").addEventListener("input", () => {
+    q<HTMLElement>(".side-drawer-title-size-val").textContent =
+      `${input("sidePanelDrawerTitleSize").value}px`;
+    debouncedSideCommit();
+  });
   // 这两个控件的 change 事件不广播到 settings 的 commit（它们不在 settings 里）
   input("sidePanelEnabled").addEventListener("change", commitSidePanel);
   input("sidePanelWidth").addEventListener("change", commitSidePanel);
   input("sidePanelOpacity").addEventListener("change", commitSidePanel);
+  input("sidePanelDrawerTitleSize").addEventListener("change", commitSidePanel);
 
   input("shell").value = s.shell ?? "";
   input("downloadDir").value = s.downloadDir;

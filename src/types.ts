@@ -155,6 +155,8 @@ export interface SidePanelConfig {
   opacity: number;
   /** 组件布局（后端不解释结构，前端 sanitizeLayout 校验） */
   blocks: SideBlock[];
+  /** 抽屉组件标题字号（px，10–20，默认 13 = 比正文大一号以突出标题） */
+  drawerTitleSize: number;
 }
 
 /** 侧面板配置增量补丁：只发要改的字段（undefined = 不改） */
@@ -164,6 +166,7 @@ export interface SidePanelPatch {
   width?: number;
   opacity?: number;
   blocks?: SideBlock[];
+  drawerTitleSize?: number;
 }
 
 /** 微记录提醒状态。有效时间 = snoozeUntil ?? dueAt；

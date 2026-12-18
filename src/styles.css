@@ -3940,7 +3940,9 @@ input[type="checkbox"] {
   padding: 6px 8px;
   border-radius: 6px;
   cursor: pointer;
-  font-size: 12px;
+  /* 抽屉组件标题字号：由 sidepanel 配置 drawerTitleSize（10–20，默认 13）经
+     --sp-drawer-title-size 下发；默认比正文字号大一号以突出组件标题。 */
+  font-size: var(--sp-drawer-title-size, 13px);
   color: color-mix(in srgb, var(--term-fg) 72%, transparent);
   user-select: none;
   transition: background 0.12s, color 0.12s;
@@ -3952,7 +3954,7 @@ input[type="checkbox"] {
 .sp-drawer-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 展开态：整项一层极淡底色把折叠头与内容圈在一起，标题加粗，chevron 染强调色 */
 .sp-drawer-item:not(.collapsed) {
-  background: color-mix(in srgb, var(--term-fg) 3%, transparent);
+  background: color-mix(in srgb, var(--term-fg) 3.5%, transparent);
 }
 .sp-drawer-item:not(.collapsed) > .sp-drawer-head { color: var(--term-fg); }
 .sp-drawer-item:not(.collapsed) > .sp-drawer-head:hover { background: transparent; }

@@ -54,6 +54,7 @@ export class SidePanel {
   private position: "left" | "right" = "left";
   private width = 0.20;
   private opacity = 0.5;
+  private drawerTitleSize = 13;
 
   constructor(host: SidePanelHost) {
     this.host = host;
@@ -104,6 +105,7 @@ export class SidePanel {
     this.position = s.position === "right" ? "right" : "left";
     this.width = Math.min(0.35, Math.max(0.10, Number.isFinite(s.width) ? s.width : 0.20));
     this.opacity = Math.min(1, Math.max(0, Number.isFinite(s.opacity) ? s.opacity : 0));
+    this.drawerTitleSize = Math.min(20, Math.max(10, Number.isFinite(s.drawerTitleSize) ? Math.round(s.drawerTitleSize) : 13));
     const nextBlocks = sanitizeLayout(s.blocks);
     const blocksChanged = JSON.stringify(nextBlocks) !== JSON.stringify(this.blocks);
 
@@ -112,6 +114,7 @@ export class SidePanel {
     this.divider.hidden = !this.enabled;
     this.root.style.setProperty("--side-w", `${(this.width * 100).toFixed(2)}%`);
     this.root.style.setProperty("--side-opacity", String(this.opacity));
+    this.root.style.setProperty("--sp-drawer-title-size", `${this.drawerTitleSize}px`);
     // ⚠ 只在内容真的变化时才替换 JSON 引用并重建：
     //   组件（抽屉折叠等）原地改的是 this.blocks 里的对象，若每次 apply 都换成新克隆，
     //   下一次 persist 又会把旧克隆写回去 → 折叠态来回丢。
