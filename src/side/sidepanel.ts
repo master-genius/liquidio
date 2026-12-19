@@ -119,6 +119,10 @@ export class SidePanel {
     this.root.style.setProperty("--side-w", `${(this.width * 100).toFixed(2)}%`);
     this.root.style.setProperty("--side-opacity", String(this.opacity));
     this.root.style.setProperty("--sp-widget-title-size", `${this.widgetTitleSize}px`);
+    // 辅助字号阶梯（编辑态按钮 / 第二行辅助信息 / 块头）：
+    // 标题字号 >14 → 12px；>16（不含 16）→ 13px（上限）；否则 11px。
+    const auxSize = this.widgetTitleSize > 16 ? 13 : this.widgetTitleSize > 14 ? 12 : 11;
+    this.root.style.setProperty("--sp-aux-size", `${auxSize}px`);
     // 抽屉组件标题颜色：有值 → 覆盖；无值 → 移除变量回落到跟随主题的默认色
     if (this.widgetTitleColor) {
       this.root.style.setProperty("--sp-widget-title-color", this.widgetTitleColor);

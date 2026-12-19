@@ -6,7 +6,7 @@
 //!   · dirs          —— 图片目录列表（去空白/去重）
 //!   · intervalSec   —— 停留时长（秒，≥1，默认 5，无上限）
 //!   · transition    —— 切换方式："fade"（淡入淡出）| "slide"（滑入）
-//!   · kenBurns      —— 缓慢放大动态特效（仅 intervalSec < 7 时允许，归一化强制关）
+//!   · kenBurns      —— 缓慢放大动态特效（任意停留时长都允许；播放最多 5 秒后停在最终状态）
 //!   · scanSubdirs   —— 是否扫描目录的一层子目录（默认 true）
 //!   · heightPct     —— 占侧面板高度百分比（5–50，默认 20）
 //!
@@ -26,9 +26,6 @@ use crate::settings;
 /// 图片总数上限
 pub const MAX_PHOTOS: usize = 500;
 
-/// 动态特效（缓慢放大）允许的最大停留时长（秒）：必须低于 7 秒
-pub const KEN_BURNS_LIMIT_SEC: u32 = 7;
-
 /// 组件高度百分比范围
 pub const MIN_HEIGHT_PCT: u32 = 5;
 pub const MAX_HEIGHT_PCT: u32 = 50;
@@ -47,7 +44,7 @@ pub struct PhotoConfig {
     /// 切换方式："fade" | "slide"
     #[serde(default = "default_transition")]
     pub transition: String,
-    /// 缓慢放大（仅停留时长 < 7 秒时有效）
+    /// 缓慢放大（任意停留时长都有效；动画最多 5 秒后停在最终状态）
     #[serde(default)]
     pub ken_burns: bool,
     /// 是否扫描目录的一层子目录（默认 true）
@@ -86,7 +83,7 @@ impl Default for PhotoConfig {
 
 impl PhotoConfig {
     /// 归一：目录去空白/去重；停留时长 ≥1；切换方式非法回 fade；
-    /// 高度夹到 [5, 50]；停留时长 ≥7 时强制关闭 kenBurns。
+    /// 高度夹到 [5, 50]；kenBurns 不再受停留时长限制（前端动画最多播放 5 秒）。
     pub fn normalize(&mut self) {
         let mut seen = HashSet::new();
         self.dirs = self
@@ -102,9 +99,6 @@ impl PhotoConfig {
         self.height_pct = self
             .height_pct
             .clamp(MIN_HEIGHT_PCT, MAX_HEIGHT_PCT);
-        if self.interval_sec >= KEN_BURNS_LIMIT_SEC {
-            self.ken_burns = false;
-        }
     }
 }
 
@@ -295,7 +289,7 @@ mod tests {
         assert_eq!(c.dirs, vec!["/a".to_string(), "/b".to_string()]);
         assert_eq!(c.interval_sec, 1);
         assert_eq!(c.transition, "fade");
-        assert!(c.ken_burns, "1 秒 < 7，kenBurns 允许");
+        assert!(c.ken_burns, "1 秒，kenBurns 允许");
         assert_eq!(c.height_pct, 50);
 
         let mut c2 = PhotoConfig {
@@ -306,7 +300,15 @@ mod tests {
         };
         c2.normalize();
         assert_eq!(c2.height_pct, 5);
-        assert!(!c2.ken_burns, "停留 >=7 秒必须关闭动态特效");
+        assert!(c2.ken_burns, "任意停留时长都允许动态特效（动画最多 5 秒后停住）");
+
+        let mut c3 = PhotoConfig {
+            ken_burns: true,
+            interval_sec: 60,
+            ..PhotoConfig::default()
+        };
+        c3.normalize();
+        assert!(c3.ken_burns, "60 秒也不再强制关闭 kenBurns");
     }
 
     #[test]
@@ -384,7 +386,7 @@ mod tests {
         assert_eq!(back.dirs, vec!["/x".to_string()]);
         assert_eq!(back.interval_sec, 9);
         assert_eq!(back.transition, "slide");
-        assert!(!back.ken_burns, "9 秒 >=7 必须落盘为 false");
+        assert!(back.ken_burns, "9 秒也保留 kenBurns（不再按停留时长强制关闭）");
         assert!(!back.scan_subdirs);
         assert_eq!(back.height_pct, 33);
 

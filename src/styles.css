@@ -3761,7 +3761,9 @@ input[type="checkbox"] {
   justify-content: space-between;
   gap: 6px;
   padding: 4px 8px 2px;
-  font-size: 11px;
+  /* 辅助字号阶梯：--sp-aux-size 由 SidePanel.apply 按 widgetTitleSize 计算
+     （≤14 → 11px；15–16 → 12px；>16 → 13px 上限） */
+  font-size: var(--sp-aux-size, 11px);
   color: color-mix(in srgb, var(--term-fg) 55%, transparent);
 }
 .side-block-head[hidden] {
@@ -3793,7 +3795,8 @@ input[type="checkbox"] {
   border: 1px solid color-mix(in srgb, var(--term-fg) 22%, transparent);
   background: none;
   color: color-mix(in srgb, var(--term-fg) 78%, transparent);
-  font-size: 10.5px;
+  /* 编辑态按钮基准 11px，随组件标题字号阶梯（--sp-aux-size：11/12/13） */
+  font-size: var(--sp-aux-size, 11px);
   line-height: 1;
   padding: 2px 5px;
   border-radius: 4px;
@@ -3831,7 +3834,7 @@ input[type="checkbox"] {
   border: 1px dashed color-mix(in srgb, var(--term-fg) 25%, transparent);
   background: none;
   color: color-mix(in srgb, var(--term-fg) 70%, transparent);
-  font-size: 12px;
+  font-size: var(--sp-aux-size, 11px);
   padding: 5px 8px;
   border-radius: 6px;
   cursor: pointer;
@@ -3876,7 +3879,7 @@ input[type="checkbox"] {
 .sp-tab-title {
   font-family: var(--tab-font);
   /* 首行（标题）跟随「组件标题字号」（sidepanel 配置 widgetTitleSize，默认 13px）；
-     第二行辅助信息（.sp-tab-meta-line）保持固定 11px，不跟随。 */
+     第二行辅助信息（.sp-tab-meta-line）跟随辅助字号阶梯 --sp-aux-size（11/12/13）。 */
   font-size: var(--sp-widget-title-size, 13px);
   color: var(--term-fg);
   white-space: nowrap;
@@ -3890,7 +3893,8 @@ input[type="checkbox"] {
   justify-content: space-between;
   gap: 8px;
   margin-top: 2px;
-  font-size: 11px;
+  /* 辅助字号阶梯：标题字号 ≤14 → 11px；15–16 → 12px；>16 → 13px 上限 */
+  font-size: var(--sp-aux-size, 11px);
   color: color-mix(in srgb, var(--term-fg) 58%, transparent);
 }
 .sp-tab-meta {
@@ -3981,7 +3985,8 @@ input[type="checkbox"] {
 .sp-drawer-add {
   margin: 2px 0 0;
   padding: 6px 10px;
-  font-size: 12.5px;
+  /* 编辑态按钮：随辅助字号阶梯（11/12/13），覆盖 .side-edit-btn 的基础值 */
+  font-size: var(--sp-aux-size, 11px);
   border-radius: 6px;
 }
 
@@ -4019,7 +4024,8 @@ input[type="checkbox"] {
   border: none;
   background: transparent;
   color: color-mix(in srgb, var(--term-fg) 60%, transparent);
-  font-size: 14px;
+  /* 编辑态按钮：随辅助字号阶梯（11/12/13），与同页签栏的 .fc-page 字号协调 */
+  font-size: var(--sp-aux-size, 11px);
   padding: 0 6px;
   cursor: pointer;
 }
@@ -5316,13 +5322,21 @@ input[type="checkbox"] {
   z-index: 1;
 }
 
-/* 动态特效：缓慢放大（仅停留时长 < 7 秒时 data-kb=1） */
+/* 动态特效：缓慢放大（任意停留时长可用；--ph-kb-dur 固定 5s，由 photos.ts 写入，
+   forwards 使动画播完停在最终状态，直到切到下一张） */
 .sp-photos[data-kb="1"] .sp-photo-layer.active .sp-photo-img {
   animation: sp-photo-zoom var(--ph-kb-dur, 5s) linear forwards;
 }
 @keyframes sp-photo-zoom {
   from { transform: scale(1); }
   to { transform: scale(1.08); }
+}
+
+/* 单张图片（data-single="1"）：不轮播，也不体现切换过渡（含首次显出的淡入/滑入） */
+.sp-photos[data-single="1"] .sp-photo-layer,
+.sp-photos[data-single="1"] .sp-photo-layer.active,
+.sp-photos[data-single="1"] .sp-photo-layer.leaving {
+  transition: none;
 }
 
 .sp-photo-empty {

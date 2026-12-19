@@ -10,12 +10,15 @@
  *
  * 关键设计：
  *   · 配置全局一份（后端 photos.json，不进侧栏分片）：目录列表、停留时长、切换方式、
- *     动态特效（缓慢放大，仅停留 <7 秒时允许）、是否扫描一层子目录、占据高度（5–50%）。
+ *     动态特效（缓慢放大，任意停留时长可用，最多播放 5 秒后停在最终状态）、是否扫描一层
+ *     子目录、占据高度（5–50%）。
  *   · 图片经 read_file_base64（api.imagePreview）读成 data URL；只驻留少量 LRU（4 张），
  *     避免 500 张原图解压驻留吃内存。
  *   · 双层缓冲：新图先放进离屏层（.prep 作为过渡起点）→ load 完成后切 .active，
  *     旧层降为 .leaving（滑入）或去掉 .active（淡出）；过渡由 CSS 完成。
- *   · 动态特效是 .active 层 img 上的 CSS 动画（scale 1 → 1.08，时长 = 停留时长）。
+ *   · 动态特效是 .active 层 img 上的 CSS 动画（scale 1 → 1.08，固定 5 秒，
+ *     结束后 forwards 停在最终状态直到切换）。
+ *   · 列表只有一张图片时不轮播、不排下一次切换，并禁用切换过渡（data-single="1"）。
  *   · 不可见（侧栏隐藏 / 抽屉折叠）时用 IntersectionObserver 停表，重新可见恢复。
  *   · 配置变更经模块级 listeners 广播给所有已挂载实例（多个侧栏块各自同步）。
  */
@@ -38,6 +41,9 @@ const DEFAULT_CONFIG: PhotoConfig = {
 /** 过渡时长（必须与 styles.css 中的 transition 时长一致）：淡入淡出 0.9s / 滑入 0.7s */
 const FADE_MS = 900;
 const SLIDE_MS = 700;
+
+/** 动态特效（缓慢放大）播放时长：固定 5 秒，之后停在最终状态直到切换 */
+const KB_MS = 5000;
 
 /** data URL 缓存容量：当前 + 下一张 + 上两张，500 张也只需少量常驻 */
 const CACHE_MAX = 4;
@@ -187,7 +193,8 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
    */
   function scheduleNext(waitMs?: number): void {
     clearTimer();
-    if (disposed || !visible || !cfg || files.length === 0) return;
+    // 只有一张图片不轮播（没有「下一张」可切）：不排计时器
+    if (disposed || !visible || !cfg || files.length <= 1) return;
     const ms = waitMs ?? Math.max(1, cfg.intervalSec) * 1000;
     timer = window.setTimeout(() => {
       timer = null;
@@ -304,8 +311,12 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
     cfg = c;
     files = f;
     root.dataset.transition = c.transition === "slide" ? "slide" : "fade";
-    root.dataset.kb = c.kenBurns && c.intervalSec < 7 ? "1" : "0";
-    root.style.setProperty("--ph-kb-dur", `${Math.max(1, c.intervalSec)}s`);
+    // 动态特效：任意停留时长都允许；固定播放 5 秒后停在最终状态（forwards），
+    // 直到切换（停留更短的图片会在动画中途切走，属正常）。
+    root.dataset.kb = c.kenBurns ? "1" : "0";
+    root.style.setProperty("--ph-kb-dur", `${KB_MS / 1000}s`);
+    // 只有一张图片：不轮播、不体现切换过渡（CSS 按 data-single 关掉 transition）
+    root.dataset.single = f.length <= 1 ? "1" : "0";
     applyHeight();
     restart();
   }
@@ -492,17 +503,9 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
     kbChk.checked = startCfg.kenBurns;
     heightInput.value = String(startCfg.heightPct);
 
-    const syncKb = (): void => {
-      const v = parseInt(intervalInput.value, 10);
-      const allowed = !Number.isFinite(v) || v < 7;
-      if (!allowed) kbChk.checked = false;
-      kbChk.disabled = !allowed;
-      kbHint.textContent = allowed
-        ? "停留时长低于 7 秒时可用"
-        : "停留时长达到 7 秒，动态特效不可用";
-    };
-    intervalInput.addEventListener("input", syncKb);
-    syncKb();
+    // 动态特效不再受停留时长限制：任意时长可用，动画最多播放 5 秒后停在最终状态
+    kbHint.textContent = "任意停留时长可用；动画最多播放 5 秒后停在最终状态，直到切换";
+    kbChk.disabled = false;
     scanChk.addEventListener("change", () => void refreshCount());
     void refreshCount();
 
@@ -519,7 +522,7 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
         dirs: readDirs(),
         intervalSec,
         transition,
-        kenBurns: kbChk.checked && intervalSec < 7,
+        kenBurns: kbChk.checked,
         scanSubdirs: scanChk.checked,
         heightPct,
       };

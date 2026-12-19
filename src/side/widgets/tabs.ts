@@ -140,11 +140,31 @@ export function mountTabsList(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   // 用 ResizeObserver 在尺寸真正变化时重新量一次上限。
   const ro = new ResizeObserver(() => remeasureCap());
   ro.observe(list);
-  // 字号设置（侧栏组件标题字号 widgetTitleSize / 标签字号 --tab-font-size）变化时行高变，
-  // 若 list 已被 max-height 钳住，其高度不变 → ResizeObserver 不触发；监听根元素
-  // style 属性变化补一次重测，避免 max-height 按旧行高算导致行被截断。
-  const mo = new MutationObserver(() => remeasureCap());
+  // 字号设置（侧栏组件标题字号 widgetTitleSize / 辅助字号 --sp-aux-size / 标签字号
+  // --tab-font-size）变化时行高变，若 list 已被 max-height 钳住，其高度不变 →
+  // ResizeObserver 不触发；监听根元素与 #side-panel 的 style 变化补一次重测，
+  // 避免 max-height 按旧行高算导致行被截断（标题字号变量挂在 #side-panel 上）。
+  // ⚠ 根元素 style 每帧都可能被写（main.ts 的 pointermove 光标、主题变量等），
+  //   不能每次 mutation 都去读 offsetHeight（强制布局）。只在与行高有关的
+  //   字号/字体变量真的变了才重测；其余 style 变更（如 cursor）直接跳过。
+  const panelRoot = root.closest("#side-panel") as HTMLElement | null;
+  const fontKey = (): string => {
+    const r = document.documentElement.style;
+    const p = panelRoot?.style;
+    return (
+      `${r.getPropertyValue("--tab-font-size")}|${r.getPropertyValue("--tab-font")}|` +
+      `${p?.getPropertyValue("--sp-widget-title-size") ?? ""}|${p?.getPropertyValue("--sp-aux-size") ?? ""}`
+    );
+  };
+  let lastFontKey = fontKey();
+  const mo = new MutationObserver(() => {
+    const k = fontKey();
+    if (k === lastFontKey) return;
+    lastFontKey = k;
+    remeasureCap();
+  });
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+  if (panelRoot) mo.observe(panelRoot, { attributes: true, attributeFilter: ["style"] });
 
   return {
     dispose() {

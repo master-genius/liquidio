@@ -229,7 +229,7 @@ export const api = {
 
   // ---------- 图片轮播（src-tauri/src/photos.rs） ----------
   photosGet: () => invoke<PhotoConfig>("photos_get"),
-  /** 保存配置（后端归一：去重/钳制/停留≥7 秒强制关动态特效），返回归一后的配置 */
+  /** 保存配置（后端归一：目录去重/时长≥1/方式非法回 fade/高度 5–50），返回归一后的配置 */
   photosSet: (config: PhotoConfig) => invoke<PhotoConfig>("photos_set", { config }),
   /** 扫描目录收集图片（去重、全局排序、上限 500、多目录均分配额） */
   photosList: (dirs: string[], scanSubdirs: boolean) =>
