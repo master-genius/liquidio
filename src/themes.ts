@@ -445,13 +445,12 @@ function applyOverlayMaterial(
     root.style.setProperty("--titlebar-backdrop", "none");
     root.style.setProperty("--mat-tint", hexToRgba(bg, tint(0)));
   } else if (mat === "liquid") {
-    // 液态玻璃：真模糊 + 饱和度增益（质感靠高光与厚度撑起）。
+    // 液态玻璃：真模糊（质感靠高光与厚度撑起）。
     //
     // 刻意不加 brightness()：它会把「背后透出的内容」整体提亮，视觉上与
     // 「玻璃更亮」无法区分，实测让面板亮度从 10 涨到 37（3.6×）——那主要是
     // 背景内容被提亮，而不是玻璃质感。亮度交由边缘光路（--mat-hi）表达。
-    // 这也是「色透上来、亮不透上来」的分界线：saturate 增益让背后的颜色更鲜，
-    // 但底色与边缘光都不去抬升整体亮度。
+    // 同样刻意不加 saturate：它会把中性纯色底染蓝（见下方 --mat-backdrop 处注释）。
     //
     // 底色走**独立公式**，语义是「比基准更通透的玻璃」：
     // 基准偏移 -0.07（玻璃比实心面板透），再额外 -0.02（液态玻璃比毛玻璃更透），
@@ -481,18 +480,19 @@ function applyOverlayMaterial(
       liftToward(bg, LIQUID_LIFT, theme.base === "light" ? "light" : "dark")
         .replace(/^rgb\((.+)\)$/, `rgba($1, ${liquidTint})`),
     );
-    // 模糊与饱和：半径取「模糊程度」滑杆（与毛玻璃共用），
-    // saturate 1.9 是液态玻璃的专属特性 —— 背后 ANSI 彩色文字透过来的颜色
-    // 更鲜，与抬亮的底色形成「有色无亮」的分离感。
-    root.style.setProperty("--mat-backdrop", `blur(${px}px) saturate(1.9)`);
-    // 顶栏只模糊不饱和：理由见 none 分支同处注释。
+    // 模糊半径取「模糊程度」滑杆（与毛玻璃共用）。
+    // ⚠ 不带 saturate（2026-12-20 用户裁定「文件/设置等面板偏蓝，去掉」）：
+    // saturate 会把纯色底也「加饱和」出蓝偏 —— 主题底 #0b1017 的 B/R 是 2.09，
+    // saturate(1.9) 把面板合成色的 B/R 推到 2.93（设置弹窗 2.86），蓝得明显。
+    // 之前 saturate 用于让背后 ANSI 彩色文字更鲜，代价是中性底色被染蓝，不值。
+    root.style.setProperty("--mat-backdrop", `blur(${px}px)`);
     root.style.setProperty("--titlebar-backdrop", `blur(${px}px)`);
   } else {
     // 毛玻璃：底色取面板不透明度基准，模糊负责消除鬼影：
     // 实测 blur=0 时面板内残留 8.6 的高频方差（背后终端文字锐利透出），
     // blur=24 时降到 1.9（消除约 78%），这是旧「背景虚化」从未提供的能力。
-    root.style.setProperty("--mat-backdrop", `blur(${px}px) saturate(1.55)`);
-    // 顶栏只模糊不饱和：理由见 none 分支同处注释。
+    // 同样不带 saturate：理由见 liquid 分支同处注释。
+    root.style.setProperty("--mat-backdrop", `blur(${px}px)`);
     root.style.setProperty("--titlebar-backdrop", `blur(${px}px)`);
     root.style.setProperty("--mat-tint", hexToRgba(bg, tint(0)));
   }
