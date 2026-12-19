@@ -4884,7 +4884,6 @@ input[type="checkbox"] {
   gap: var(--mb-dial-gap);
   justify-content: center;
   align-content: start;
-  align-items: start; /* 逐格按自身高度（截图格 ~16:10 矮于方格的图标格），不互相拉伸 */
   flex: 0 0 auto;
 }
 .mb-dial-cell {
@@ -4939,11 +4938,9 @@ input[type="checkbox"] {
   height: auto;
   display: block;
 }
-/* 有页面首屏截图（.thumb）：截图占满整个格子（宽=列宽、高按图比例），标题与域名
-   作为浮层固定在格子底部（渐变遮罩 + 文字阴影保证任何截图上都可读）。 */
-.mb-dial-cell.has-thumb {
-  aspect-ratio: auto;
-}
+/* 有页面首屏截图（.thumb）：格子尺寸与其他格完全一致（1:1 方格，不缩小也不撑高）；
+   截图 cover 铺满整个格子（裁掉左右多余留白），标题与域名作为浮层固定在格子底部
+   （渐变遮罩 + 文字阴影保证任何截图上都可读）。 */
 .mb-dial-cell.has-thumb .mb-dial-goto {
   position: relative;
   display: block;
@@ -4952,9 +4949,15 @@ input[type="checkbox"] {
 }
 .mb-dial-visual.thumb {
   width: 100%;
+  height: 100%;
   aspect-ratio: auto;
   border-radius: 0;
   background: color-mix(in srgb, var(--term-fg) 4%, transparent);
+}
+.mb-dial-visual.thumb .mb-dial-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 /* 底部浮层：上缘全透明→底部压暗的渐变遮罩（不用 backdrop-filter：侧栏性能预算禁模糊，
    且 9 格同屏模糊开销大）；文字阴影兜底。渐变随 --mb-dial-size 缩放（放大浮层自动适配）。 */
