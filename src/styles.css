@@ -4926,9 +4926,31 @@ input[type="checkbox"] {
 }
 .mb-dial-thumb {
   width: 100%;
-  height: 100%;
-  object-fit: cover;
+  height: auto;
   display: block;
+}
+/* 有页面首屏截图（.thumb）：图占满格子整宽，高度按图自身比例（480×301 ≈ 16:10）自然撑开，
+   不裁切、不收缩成小方块；标题与域名留在图下方。格子不再强求正方形（列宽仍由 --mb-dial-size 约束）。 */
+.mb-dial-cell.has-thumb {
+  aspect-ratio: auto;
+}
+.mb-dial-cell.has-thumb .mb-dial-goto {
+  justify-content: flex-start;
+  align-items: stretch;
+  padding: 0 0 4px;
+  gap: 2px;
+  text-align: left;
+}
+.mb-dial-visual.thumb {
+  width: 100%;
+  aspect-ratio: auto;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--term-fg) 4%, transparent);
+}
+.mb-dial-cell.has-thumb .mb-dial-title,
+.mb-dial-cell.has-thumb .mb-dial-host {
+  padding: 0 4px;
+  box-sizing: border-box;
 }
 .mb-dial-icon {
   width: 22px;
@@ -4953,11 +4975,11 @@ input[type="checkbox"] {
   background: hsl(var(--hue, 210) 45% 30% / 0.75);
 }
 /* 有缩略图时：缩小文字给图让位（格子只有 84px） */
-.mb-dial-cell.has-visual .mb-dial-title { font-size: 10.5px; }
+.mb-dial-cell.has-visual .mb-dial-title { font-size: 9.5px; }
 .mb-dial-cell.has-visual .mb-dial-host { font-size: 8.5px; }
 .mb-dial-title {
   max-width: 100%;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5148,14 +5170,14 @@ input[type="checkbox"] {
   border-radius: clamp(10px, calc(var(--mb-dial-size) * 0.11), 18px);
 }
 .mb-expand-stage .mb-dial-title {
-  font-size: clamp(12px, calc(var(--mb-dial-size) * 0.1), 16px);
+  font-size: clamp(11px, calc(var(--mb-dial-size) * 0.1), 15px);
 }
 .mb-expand-stage .mb-dial-host {
   font-size: clamp(10px, calc(var(--mb-dial-size) * 0.075), 12px);
 }
 /* 放大态下带缩略图的格子：字号仍随格子缩放（覆盖 .has-visual 的固定小号） */
 .mb-expand-stage .mb-dial-cell.has-visual .mb-dial-title {
-  font-size: clamp(10.5px, calc(var(--mb-dial-size) * 0.085), 14px);
+  font-size: clamp(9.5px, calc(var(--mb-dial-size) * 0.085), 13px);
 }
 .mb-expand-stage .mb-dial-cell.has-visual .mb-dial-host {
   font-size: clamp(9px, calc(var(--mb-dial-size) * 0.062), 11px);

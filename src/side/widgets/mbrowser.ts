@@ -430,19 +430,21 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     reloadBtn.disabled = !t || !t.url;
   }
 
-  /** 九宫格格子的站点视觉：优先页面首屏截图（object-fit:cover），无图用 favicon，再退回首字圆标 */
+  /** 九宫格格子的站点视觉：优先页面首屏截图（占满整宽、高度按图比例），无图用 favicon，再退回首字圆标 */
   function buildDialVisual(it: MbSpeedDialItem, meta: MbSiteMeta | undefined): HTMLElement {
     // 注意：icon 模式下调用方已把 thumb 清空，这里只看 meta.thumb 是否存在即可。
     const box = document.createElement("div");
     box.className = "mb-dial-visual";
     if (meta?.thumb) {
+      box.classList.add("thumb");
       const im = document.createElement("img");
       im.className = "mb-dial-thumb";
       im.src = meta.thumb;
       im.alt = "";
       im.draggable = false;
       im.addEventListener("error", () => {
-        // 图片解码失败 → 回退 favicon/首字
+        // 图片解码失败 → 回退 favicon/首字（清掉 has-thumb，否则格子仍是「图占满整宽」的布局）
+        box.closest(".mb-dial-cell")?.classList.remove("has-thumb");
         box.replaceWith(buildDialIcon(it, meta));
       });
       box.appendChild(im);
@@ -533,6 +535,10 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
         }
         if ((mode === "page" && (meta?.thumb || meta?.icon)) || (mode === "icon" && meta?.icon)) {
           cell.classList.add("has-visual");
+        }
+        // 有页面缩略图：图占满整宽、高度按图比例自然撑开（布局与 favicon/首字不同）
+        if (mode === "page" && meta?.thumb) {
+          cell.classList.add("has-thumb");
         }
         const go = document.createElement("button");
         go.type = "button";

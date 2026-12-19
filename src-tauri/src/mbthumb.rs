@@ -1,13 +1,21 @@
-//! 迷你浏览器「页面缩略图」：隐藏 GTK 窗口 + WebKitGTK 视图加载 URL，截取首屏并压缩成
-//! data URL（JPEG，宽 480px）。仅 Linux（WebKitGTK）可用；其它平台由调用方降级为空。
+//! 迷你浏览器「页面缩略图」：离屏 GTK 窗口（GtkOffscreenWindow）+ WebKitGTK 视图加载 URL，
+//! 截取首屏并压缩成 data URL（JPEG，宽 480px）。仅 Linux（WebKitGTK）可用；其它平台由调用方降级为空。
 //!
 //! 为什么不再是 og:image：og:image 多是横幅 logo（如 deepmice.png 1306×360），
 //! 不是九宫格要的「页面预览」。这里用真实渲染的首屏截图。
 //!
+//! 为什么用 OffscreenWindow 而不是不可见 Toplevel：
+//!   · Toplevel 即使 opacity 0 + skip_taskbar + accept_focus(false)，仍会向 Wayland 合成器
+//!     注册 xdg_toplevel；KDE 等合成器不一定采纳这些提示，启动时多个九宫格同时抓图就在
+//!     桌面上闪出多个窗口（用户实测）。
+//!   · GtkOffscreenWindow 不创建任何 xdg_toplevel（Wayland 协议层实测零 toplevel 请求），
+//!     用户完全看不到；WebKitGTK 照常渲染并可 get_snapshot 截首屏。
+//!   · OffscreenWindow 无 GL 表面：必须把 WebKit 的硬件加速策略设为 NEVER，否则 WebKit
+//!     创建 GL 上下文失败（GDK error: 当前后端不支持 OpenGL）→ 进程崩溃。
+//!
 //! 约束：
 //!   · 只能在 GTK 主线程调用（调用方经 `AppHandle::run_on_main_thread` 调度）；
 //!   · 每次截图用独立 ephemeral WebContext：不读写用户标签页的 cookie / localStorage / 缓存；
-//!   · 窗口透明不可见（opacity 0 + 跳过任务栏 / 不接受焦点），不打扰用户；
 //!   · 加载 FINISHED 后再等 SETTLE_MS 让首屏绘制稳定再截；总超时 TOTAL_TIMEOUT_SECS，
 //!     失败或超时回调 `None`（调用方回退图标）；
 //!   · 所有权限请求一律拒绝、只允许 http/https/about 导航、禁止弹新窗。
@@ -20,9 +28,9 @@ use base64::Engine as _;
 use glib::prelude::*;
 use gtk::prelude::*;
 use webkit2gtk::{
-    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt,
-    PolicyDecisionExt, PolicyDecisionType, SettingsExt, SnapshotOptions, SnapshotRegion, URIRequestExt,
-    WebContext, WebView, WebViewExt,
+    HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt, SnapshotOptions,
+    SnapshotRegion, URIRequestExt, WebContext, WebView, WebViewExt,
 };
 
 /// 缩略图输出宽度（px）：九宫格格子最大 ~180px（放大浮层），480 足够清晰且体积小。
@@ -31,7 +39,7 @@ const SHOT_W: i32 = 480;
 const SETTLE_MS: u64 = 900;
 /// 整体超时（秒）：从加载开始算，超时放弃并回调 None
 const TOTAL_TIMEOUT_SECS: u64 = 12;
-/// 离屏视口逻辑尺寸（与桌面浏览器常见首屏一致）
+/// 离屏视口逻辑尺寸（与桌面浏览器常见首屏一致，宽高比 16:10）
 const VIEW_W: i32 = 1280;
 const VIEW_H: i32 = 800;
 
@@ -41,6 +49,8 @@ pub fn start_shot(url: &str, done: impl FnOnce(Option<String>) + 'static) {
     let wv = WebView::with_context(&ctx);
 
     if let Some(s) = WebViewExt::settings(&wv) {
+        // OffscreenWindow 没有 GL 表面：WebKit 必须走软件渲染，否则 GL 上下文创建失败直接崩溃。
+        s.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
         // 截图只要首屏版式与文字，不需要重型能力（省 CPU / 避免自动播放/弹权限）
         s.set_enable_webgl(false);
         s.set_enable_webaudio(false);
@@ -74,19 +84,13 @@ pub fn start_shot(url: &str, done: impl FnOnce(Option<String>) + 'static) {
         false
     });
 
-    let win = gtk::Window::new(gtk::WindowType::Toplevel);
-    win.set_decorated(false);
+    // OffscreenWindow：不创建任何桌面窗口（Wayland 协议层零 xdg_toplevel），用户完全看不见。
+    let win = gtk::OffscreenWindow::new();
     win.set_default_size(VIEW_W, VIEW_H);
-    win.set_skip_taskbar_hint(true);
-    win.set_skip_pager_hint(true);
-    win.set_accept_focus(false);
-    win.set_focus_on_map(false);
-    win.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
-    win.set_opacity(0.0);
     wv.set_size_request(VIEW_W, VIEW_H);
     win.add(&wv);
 
-    // 一次性收口：无论成功 / 失败 / 超时，只回调一次、关闭窗口（销毁子 WebView）
+    // 一次性收口：无论成功 / 失败 / 超时，只回调一次、销毁窗口（连同子 WebView）
     let slot: Rc<RefCell<Option<Box<dyn FnOnce(Option<String>)>>>> =
         Rc::new(RefCell::new(Some(Box::new(done))));
     let finished = Rc::new(Cell::new(false));
@@ -98,6 +102,7 @@ pub fn start_shot(url: &str, done: impl FnOnce(Option<String>) + 'static) {
             if finished.replace(true) {
                 return;
             }
+            // OffscreenWindow 无真实窗口：用 close() 触发 destroy（实测 destroy 信号照常到达）
             win.close();
             if let Some(cb) = slot.borrow_mut().take() {
                 cb(res);
@@ -149,6 +154,7 @@ pub fn start_shot(url: &str, done: impl FnOnce(Option<String>) + 'static) {
         });
     }
 
+    // OffscreenWindow 也需要 show_all 让子控件（WebView）被分配尺寸；它不会出现在任何屏幕上。
     win.show_all();
     wv.load_uri(url);
 }

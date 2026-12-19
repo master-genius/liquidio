@@ -1184,6 +1184,8 @@ async fn update_lists_impl(app: &tauri::AppHandle, force: bool) {
 pub async fn mb_boot(app: tauri::AppHandle) -> Result<MbSnapshot> {
     let _g = update_lock().lock().await;
     ensure_seeded()?;
+    // 启动即清一次：清掉 og:image 时代的 *-page.json 残留，并把缓存文件数钳回上限
+    prune_meta_cache();
     let cfg = load_config();
     let compiled = rt().status.lock().unwrap().compiled;
     if cfg.adblock_enabled && !compiled {
@@ -1446,6 +1448,48 @@ fn load_cached_meta(url: &str, mode: &str) -> Option<MbSiteMeta> {
     if meta_ok(&m, mode) { Some(m) } else { None }
 }
 
+/// 站点元信息缓存的文件数上限。九宫格最多 9 个站点 × 2 文件（shot/icon）= 18，
+/// 余量留给换站点；上限把 icons/ 的总体积钉死（每文件约 10–90KB，64 个 ≤ ~6MB）。
+const META_CACHE_MAX_FILES: usize = 64;
+
+/// 清理 icons/ 目录：① 删除已废弃的 `*-page.json`（og:image 时代产物，已无读取方）；
+/// ② 文件数超上限时按 mtime 从旧到新删除，保留最新 `META_CACHE_MAX_FILES` 个。
+fn prune_meta_cache() {
+    if let Ok(dir) = icons_dir() {
+        prune_meta_cache_in(&dir, META_CACHE_MAX_FILES);
+    }
+}
+
+/// `prune_meta_cache` 的实际逻辑（目录作参数，供单测注入临时目录）。
+fn prune_meta_cache_in(dir: &Path, max: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        if name.ends_with("-page.json") {
+            let _ = std::fs::remove_file(&p);
+            continue;
+        }
+        let mt = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        kept.push((mt, p));
+    }
+    if kept.len() <= max {
+        return;
+    }
+    // 新 → 旧，超出上限的旧文件删掉
+    kept.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in kept.into_iter().skip(max) {
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
 /// 只把「有效结果」落盘：抓取失败（内容为空）不写盘，下次还有机会重试。
 /// page 模式另有门槛：首屏截图（thumb）没截到就不落盘 —— 否则一次超时会把
 /// 「无图」钉死在缓存里，连重启都不再重试；本次仍照常返回 title/icon 供 UI 回退。
@@ -1457,7 +1501,10 @@ fn save_cached_meta(url: &str, mode: &str, meta: &MbSiteMeta) {
         return;
     }
     if let Ok(p) = meta_cache_path(url, mode) {
-        let _ = write_json_atomic(&p, meta);
+        if write_json_atomic(&p, meta).is_ok() {
+            // 每次写入后清一次：废弃 page 缓存 + 超上限的旧文件，缓存体积有界
+            prune_meta_cache();
+        }
     }
 }
 
@@ -1740,10 +1787,19 @@ fn fetch_site_meta_blocking(url: &str) -> MbSiteMeta {
     meta
 }
 
-/// Linux：在主线程用隐藏 WebKitGTK 页面截取首屏，异步回调 data URL（失败 = None）。
+/// 页面截图并发上限：九宫格 9 个站点同时触发时，最多 2 个隐藏 WebView 同时渲染
+/// （每个 WebView 都有自己的 WebProcess，并发太多瞬时内存/CPU 尖峰明显）。
+fn shot_slots() -> &'static tokio::sync::Semaphore {
+    static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    S.get_or_init(|| tokio::sync::Semaphore::const_new(2))
+}
+
+/// Linux：在主线程用离屏（OffscreenWindow）WebKitGTK 页面截取首屏，异步回调 data URL。
 /// 非 Linux：直接回调 None（`mbthumb` 仅 Linux 编译）。
 #[cfg(target_os = "linux")]
 async fn capture_page_thumb(app: &tauri::AppHandle, url: String) -> Option<String> {
+    // 并发闸门：排队等一个截图名额（持到截图完成）
+    let _permit = shot_slots().acquire().await.ok()?;
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
     let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
     let dispatch = app.run_on_main_thread(move || {
@@ -2207,6 +2263,31 @@ mod tests {
         // page 模式的 thumb 从 og:image 换成真实首屏截图 → 缓存分片必须换名（旧 page 缓存失效）
         assert_eq!(meta_cache_tag("page"), "shot");
         assert_eq!(meta_cache_tag("icon"), "icon");
+    }
+
+    #[test]
+    fn prune_meta_cache_removes_legacy_page_and_caps_files() {
+        let dir = std::env::temp_dir().join(format!("lio-prune-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 旧 og:image 时代残留 + 6 个 shot/icon 文件
+        std::fs::write(dir.join("aaaa-page.json"), "{}").unwrap();
+        for i in 0..6 {
+            std::fs::write(dir.join(format!("k{i}-shot.json")), "{}").unwrap();
+        }
+        std::fs::write(dir.join("note.txt"), "keep").unwrap();
+        prune_meta_cache_in(&dir, 4);
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert!(!names.contains(&"aaaa-page.json".to_string()), "旧 -page 缓存必须被清掉");
+        assert!(names.contains(&"note.txt".to_string()), "非 json 文件不动");
+        let json_cnt = names.iter().filter(|n| n.ends_with(".json")).count();
+        assert_eq!(json_cnt, 4, "超过上限的旧文件被裁剪，剩 {json_cnt}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
