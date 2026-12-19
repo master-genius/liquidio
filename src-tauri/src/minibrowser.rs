@@ -10,14 +10,16 @@
 //!   · 规则源为 ABP 语法列表，由 `convert_list` 转成 WebKit Content Blocker JSON，
 //!     交给 `WebKitUserContentFilterStore.save` 编译缓存；每个 `mb-*` 子 webview 的
 //!     UserContentManager 上按固定 id（"combined"）挂同一份编译结果。
-//!   · 更新策略：手动触发，或在「组件展示时」检查超过 30 天未检查的启用列表；
+//!   · 启动只从 filters/ 的编译缓存加载（`load`，毫秒级），**不自动重编译**；
+//!     列表更新与重新编译全是手动操作（设置面板按钮/开关），且都在后台任务里跑：
+//!     命令立刻返回快照（compiling=true），编译完 emit `mb-updated` 通知前端；
 //!     任何网络/解析失败只记 `error` 字段，不抛给 UI，不影响既有过滤。
 //!
 //! 安全默认：子 webview 只允许 http/https 导航、拒绝所有权限请求、不接管拖放、
 //! 远程 Origin 不持有任何 Tauri capability（ACL 默认拒绝 remote）。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,8 +31,6 @@ use crate::settings;
 
 /// 内建 EasyList 快照（首次运行 / 无网络时可用；可被更新覆盖）。
 const BUNDLED_EASYLIST: &str = include_str!("../resources/easylist.txt");
-/// 自动检查更新的间隔：30 天（用户裁定：手动触发，或超过 30 天且组件展示时检查）。
-const UPDATE_INTERVAL_SECS: i64 = 30 * 24 * 3600;
 /// 单份列表大小上限。
 const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 /// 固定 filter 标识：所有启用列表合并成一份规则集，挂到每个 mb-* webview。
@@ -193,11 +193,14 @@ pub struct MbFilterStatus {
     pub rules: u32,
     pub skipped: u32,
     pub error: Option<String>,
+    /// 后台正在编译（不阻塞 UI；完成后经 mb-updated 事件刷新为 compiled=true）
+    #[serde(default)]
+    pub compiling: bool,
 }
 
 impl Default for MbFilterStatus {
     fn default() -> Self {
-        Self { enabled: true, compiled: false, rules: 0, skipped: 0, error: None }
+        Self { enabled: true, compiled: false, rules: 0, skipped: 0, error: None, compiling: false }
     }
 }
 
@@ -349,6 +352,8 @@ struct MbRuntime {
     /// 当前挂在各 webview 上的 WebKitUserContentFilter*（0 = 无）；仅主线程操作
     filter_ptr: AtomicUsize,
     status: Mutex<MbFilterStatus>,
+    /// 后台过滤任务（编译 / 列表更新）在飞标记：去重，防止并发重入
+    compiling: AtomicBool,
 }
 
 fn rt() -> &'static MbRuntime {
@@ -356,6 +361,7 @@ fn rt() -> &'static MbRuntime {
     R.get_or_init(|| MbRuntime {
         filter_ptr: AtomicUsize::new(0),
         status: Mutex::new(MbFilterStatus::default()),
+        compiling: AtomicBool::new(false),
     })
 }
 
@@ -916,6 +922,64 @@ mod wk {
         cb(out);
     }
 
+    type LoadCb = Box<dyn FnOnce(Result<usize, String>) + Send>;
+
+    unsafe extern "C" fn on_loaded(
+        store: *mut std::ffi::c_void,
+        res: *mut std::ffi::c_void,
+        user_data: *mut std::ffi::c_void,
+    ) {
+        let cb: LoadCb = Box::from_raw(user_data as *mut LoadCb);
+        let mut err: *mut glib::ffi::GError = std::ptr::null_mut();
+        let filter = wkf::webkit_user_content_filter_store_load_finish(
+            store as *mut wkf::WebKitUserContentFilterStore,
+            res as *mut _,
+            &mut err,
+        );
+        let out = if !err.is_null() {
+            let msg = std::ffi::CStr::from_ptr((*err).message).to_string_lossy().into_owned();
+            glib::ffi::g_error_free(err);
+            Err(msg)
+        } else if filter.is_null() {
+            Err("过滤器缓存缺失".into())
+        } else {
+            Ok(filter as usize)
+        };
+        cb(out);
+    }
+
+    /// 必须在主线程调用。从 WebKitUserContentFilterStore 的磁盘缓存加载已编译过滤器
+    /// （毫秒级；不重新编译）。返回的 usize 是 WebKitUserContentFilter*（调用方持有一个引用）。
+    pub fn load_filter_async(
+        store_dir: &str,
+        identifier: &str,
+        cb: impl FnOnce(Result<usize, String>) + Send + 'static,
+    ) {
+        let Ok(dir_c) = CString::new(store_dir) else { cb(Err("存储路径非法".into())); return };
+        let Ok(id_c) = CString::new(identifier) else { cb(Err("标识非法".into())); return };
+        let user = Box::into_raw(Box::new(Box::new(cb) as LoadCb)) as *mut std::ffi::c_void;
+        unsafe {
+            let store = wkf::webkit_user_content_filter_store_new(dir_c.as_ptr());
+            if store.is_null() {
+                let cb: LoadCb = Box::from_raw(user as *mut LoadCb);
+                cb(Err("创建过滤器存储失败".into()));
+                return;
+            }
+            let tramp: unsafe extern "C" fn(
+                *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+            ) = on_loaded;
+            let f = std::mem::transmute::<
+                unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void, *mut std::ffi::c_void),
+                _,
+            >(tramp);
+            wkf::webkit_user_content_filter_store_load(store, id_c.as_ptr(), std::ptr::null_mut(), f, user);
+            // 异步操作自己持有 store 引用
+            glib::gobject_ffi::g_object_unref(store as *mut _);
+        }
+    }
+
     /// 必须在主线程调用。异步编译 `json` 为内容过滤器；完成后在主线程回调。
     /// 返回的 usize 是 WebKitUserContentFilter*（调用方持有一个引用）。
     pub fn save_filter_async(
@@ -1015,11 +1079,106 @@ fn clear_filter_on_all(app: &tauri::AppHandle) {
     });
 }
 
+/// 广播「过滤/列表状态变了」给前端（后台任务完成时用）。
+fn emit_updated(app: &tauri::AppHandle) {
+    let _ = app.emit("mb-updated", snapshot());
+}
+
+/// 从 filters/ 的编译缓存加载已编译过滤器（毫秒级，不重新编译），并挂到所有 mb-* webview。
+/// 成功 = 设置 status(compiled=true) 并返回 Ok；缓存缺失/损坏 = Err（调用方决定是否后台重编译）。
+#[cfg(target_os = "linux")]
+async fn load_cached_filter(app: &tauri::AppHandle) -> std::result::Result<(), String> {
+    let dir = filters_dir().map(|d| d.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<std::result::Result<usize, String>>();
+    let call = app.run_on_main_thread(move || {
+        wk::load_filter_async(&dir, FILTER_ID, move |r| {
+            let _ = tx.send(r);
+        });
+    });
+    if let Err(e) = call {
+        return Err(format!("调度加载失败: {e}"));
+    }
+    let ptr = rx.await.map_err(|_| "加载回调丢失".to_string())??;
+    let labels: Vec<String> = app
+        .webviews()
+        .into_keys()
+        .filter(|l| l.starts_with(VIEW_PREFIX))
+        .collect();
+    for l in labels {
+        apply_filter_to_webview(app, &l, ptr);
+    }
+    let old = rt().filter_ptr.swap(ptr, Ordering::SeqCst);
+    unsafe {
+        if old != 0 {
+            wk::unref_filter(old);
+        }
+    }
+    // 规则统计从注册表汇总（上次编译成功时已回写）
+    let reg = load_registry();
+    let rules: u32 = reg.iter().filter(|l| l.enabled).map(|l| l.rules).sum();
+    let skipped: u32 = reg.iter().filter(|l| l.enabled).map(|l| l.skipped).sum();
+    *rt().status.lock().unwrap() = MbFilterStatus {
+        enabled: true,
+        compiled: true,
+        rules,
+        skipped,
+        error: None,
+        compiling: false,
+    };
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn load_cached_filter(_app: &tauri::AppHandle) -> std::result::Result<(), String> {
+    Err("仅 Linux / WebKitGTK 支持广告过滤".into())
+}
+
+/// 后台过滤任务类型。
+#[derive(Clone, Copy, PartialEq)]
+enum FilterWork {
+    /// 只从编译缓存加载（毫秒级，不重新编译）；缓存缺失/损坏 = 保持「尚未编译」，等用户手动重编译。
+    /// 用于：启动（mb_boot）、开关重新打开。
+    LoadCacheOnly,
+    /// 完整重编译（读列表 → 转 JSON → WebKit 编译 → 落盘 + 挂载）。
+    /// 用于：用户手动「重新编译」、列表增删/开关后。
+    Rebuild,
+}
+
+/// 在后台启动一次过滤任务（**不阻塞调用方/UI**，完成经 mb-updated 通知）。
+/// 同一时刻只允许一个后台过滤任务（`rt().compiling` 去重）。
+fn spawn_filter_work(app: &tauri::AppHandle, mode: FilterWork) {
+    if rt().compiling.swap(true, Ordering::SeqCst) {
+        return; // 已有后台任务在跑
+    }
+    {
+        let mut st = rt().status.lock().unwrap();
+        st.compiling = true;
+    }
+    emit_updated(app);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        {
+            let _g = update_lock().lock().await;
+            match mode {
+                FilterWork::LoadCacheOnly => {
+                    let _ = load_cached_filter(&app).await;
+                }
+                FilterWork::Rebuild => {
+                    let _ = rebuild_filter_impl(&app).await;
+                }
+            }
+        }
+        rt().compiling.store(false, Ordering::SeqCst);
+        rt().status.lock().unwrap().compiling = false;
+        emit_updated(&app);
+    });
+}
+
 async fn rebuild_filter_impl(app: &tauri::AppHandle) -> MbFilterStatus {
     let cfg = load_config();
     if !cfg.adblock_enabled {
         clear_filter_on_all(app);
-        let st = MbFilterStatus { enabled: false, compiled: false, rules: 0, skipped: 0, error: None };
+        let st = MbFilterStatus { enabled: false, compiled: false, rules: 0, skipped: 0, error: None, compiling: false };
         *rt().status.lock().unwrap() = st.clone();
         return st;
     }
@@ -1027,7 +1186,7 @@ async fn rebuild_filter_impl(app: &tauri::AppHandle) -> MbFilterStatus {
     let (json, total, skipped, per_list) = match build_combined(&reg) {
         Ok(v) => v,
         Err(e) => {
-            let st = MbFilterStatus { enabled: true, compiled: false, rules: 0, skipped: 0, error: Some(e) };
+            let st = MbFilterStatus { enabled: true, compiled: false, rules: 0, skipped: 0, error: Some(e), compiling: false };
             *rt().status.lock().unwrap() = st.clone();
             return st;
         }
@@ -1040,6 +1199,7 @@ async fn rebuild_filter_impl(app: &tauri::AppHandle) -> MbFilterStatus {
             rules: 0,
             skipped,
             error: Some("没有可用的过滤规则".into()),
+            compiling: false,
         };
         *rt().status.lock().unwrap() = st.clone();
         return st;
@@ -1103,28 +1263,26 @@ async fn rebuild_filter_impl(app: &tauri::AppHandle) -> MbFilterStatus {
 
 fn finish_status(res: std::result::Result<(), String>, total: u32, skipped: u32) -> MbFilterStatus {
     let st = match res {
-        Ok(()) => MbFilterStatus { enabled: true, compiled: true, rules: total, skipped, error: None },
-        Err(e) => MbFilterStatus { enabled: true, compiled: false, rules: 0, skipped, error: Some(e) },
+        Ok(()) => MbFilterStatus { enabled: true, compiled: true, rules: total, skipped, error: None, compiling: false },
+        Err(e) => MbFilterStatus { enabled: true, compiled: false, rules: 0, skipped, error: Some(e), compiling: false },
     };
     *rt().status.lock().unwrap() = st.clone();
     st
 }
 
 /* =========================================================================
- * 列表更新（仅手动 / 组件展示时超 30 天）
+ * 列表更新（仅手动：设置面板「立即更新」）
  * ========================================================================= */
 
-async fn update_lists_impl(app: &tauri::AppHandle, force: bool) {
+/// 手动更新全部启用的列表（由 `mb_lists_update` 在后台调起）。
+/// 拉取成功且内容变化时才重编译；没有变化则不动编译缓存。
+async fn update_lists_impl(app: &tauri::AppHandle, _force: bool) {
     let mut reg = load_registry();
     let now = now_secs();
     let mut any_checked = false;
     let mut content_changed = false;
     for entry in reg.iter_mut() {
         if !entry.enabled {
-            continue;
-        }
-        let due = force || entry.last_checked == 0 || now - entry.last_checked >= UPDATE_INTERVAL_SECS;
-        if !due {
             continue;
         }
         any_checked = true;
@@ -1171,7 +1329,7 @@ async fn update_lists_impl(app: &tauri::AppHandle, force: bool) {
     if any_checked {
         let _ = save_registry(&reg);
     }
-    if content_changed || force || !rt().status.lock().unwrap().compiled {
+    if content_changed {
         let _ = rebuild_filter_impl(app).await;
     }
 }
@@ -1186,26 +1344,14 @@ pub async fn mb_boot(app: tauri::AppHandle) -> Result<MbSnapshot> {
     ensure_seeded()?;
     // 启动即清一次：清掉 og:image 时代的 *-page.json 残留，并把缓存文件数钳回上限
     prune_meta_cache();
+    // 广告过滤：**只从编译缓存加载（毫秒级），绝不阻塞、也绝不自动重编译**。
+    // ① 已加载过（本进程）直接返回；② 有缓存 → 后台 load（2ms 级，完成后 emit mb-updated）；
+    // ③ 缓存缺失/损坏 → 保持「尚未编译」，由用户手动点「重新编译」。
     let cfg = load_config();
-    let compiled = rt().status.lock().unwrap().compiled;
-    if cfg.adblock_enabled && !compiled {
-        rebuild_filter_impl(&app).await;
+    let loaded = rt().status.lock().unwrap().compiled;
+    if cfg.adblock_enabled && !loaded {
+        spawn_filter_work(&app, FilterWork::LoadCacheOnly);
     }
-    // 后台：组件展示时检查超过 30 天未检查的启用列表；结果以事件通知
-    let app_bg = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let reg = load_registry();
-        let now = now_secs();
-        let stale = reg
-            .iter()
-            .any(|l| l.enabled && (l.last_checked == 0 || now - l.last_checked >= UPDATE_INTERVAL_SECS));
-        if !stale {
-            return;
-        }
-        let _g = update_lock().lock().await;
-        update_lists_impl(&app_bg, false).await;
-        let _ = app_bg.emit("mb-updated", snapshot());
-    });
     Ok(snapshot())
 }
 
@@ -1242,7 +1388,15 @@ pub async fn mb_config_set(app: tauri::AppHandle, mut config: MbConfig) -> Resul
     let prev = load_config();
     save_config(&config)?;
     if prev.adblock_enabled != config.adblock_enabled {
-        rebuild_filter_impl(&app).await;
+        if config.adblock_enabled {
+            // 重新打开：只从编译缓存加载（毫秒级，不重编译、不阻塞）
+            spawn_filter_work(&app, FilterWork::LoadCacheOnly);
+        } else {
+            // 关闭：立刻摘掉过滤器（廉价），状态直接置为未启用
+            clear_filter_on_all(&app);
+            let st = MbFilterStatus { enabled: false, compiled: false, rules: 0, skipped: 0, error: None, compiling: false };
+            *rt().status.lock().unwrap() = st;
+        }
     }
     if prev.device_mode != config.device_mode {
         apply_ua_to_views(&app, ua_for(&config.device_mode));
@@ -1286,7 +1440,8 @@ pub async fn mb_list_add(app: tauri::AppHandle, source: String) -> Result<MbSnap
         error: None,
     });
     save_registry(&reg)?;
-    rebuild_filter_impl(&app).await;
+    // 列表变了 → 后台重编译（不阻塞 UI；完成经 mb-updated 通知）
+    spawn_filter_work(&app, FilterWork::Rebuild);
     Ok(snapshot())
 }
 
@@ -1305,7 +1460,7 @@ pub async fn mb_list_remove(app: tauri::AppHandle, id: String) -> Result<MbSnaps
         let _ = std::fs::remove_file(p);
     }
     save_registry(&reg)?;
-    rebuild_filter_impl(&app).await;
+    spawn_filter_work(&app, FilterWork::Rebuild);
     Ok(snapshot())
 }
 
@@ -1318,21 +1473,35 @@ pub async fn mb_list_toggle(app: tauri::AppHandle, id: String, enabled: bool) ->
     };
     e.enabled = enabled;
     save_registry(&reg)?;
-    rebuild_filter_impl(&app).await;
+    spawn_filter_work(&app, FilterWork::Rebuild);
     Ok(snapshot())
 }
 
 #[tauri::command]
 pub async fn mb_lists_update(app: tauri::AppHandle, force: bool) -> Result<MbSnapshot> {
-    let _g = update_lock().lock().await;
-    update_lists_impl(&app, force).await;
+    // 手动「立即更新」：后台拉取+必要时重编译，命令立刻返回（不阻塞 UI）
+    if rt().compiling.swap(true, Ordering::SeqCst) {
+        return Ok(snapshot()); // 已有后台任务在跑
+    }
+    rt().status.lock().unwrap().compiling = true;
+    emit_updated(&app);
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn(async move {
+        {
+            let _g = update_lock().lock().await;
+            update_lists_impl(&app_bg, force).await;
+        }
+        rt().compiling.store(false, Ordering::SeqCst);
+        rt().status.lock().unwrap().compiling = false;
+        emit_updated(&app_bg);
+    });
     Ok(snapshot())
 }
 
 #[tauri::command]
 pub async fn mb_filter_rebuild(app: tauri::AppHandle) -> Result<MbSnapshot> {
-    let _g = update_lock().lock().await;
-    rebuild_filter_impl(&app).await;
+    // 手动「重新编译」：后台完整编译，立刻返回
+    spawn_filter_work(&app, FilterWork::Rebuild);
     Ok(snapshot())
 }
 

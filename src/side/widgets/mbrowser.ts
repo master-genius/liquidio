@@ -148,6 +148,8 @@ function dialLetter(it: MbSpeedDialItem): string {
 
 /** 模块级事件订阅只装一次（多实例共享同一批 webview）；处理器随实例替换 */
 let evReady = false;
+/** 打开的设置弹窗的实时刷新回调（后台过滤任务完成时由 onUpdated 调用；弹窗关闭置 null） */
+let settingsRefresh: (() => void) | null = null;
 let currentHandlers: {
   onState: (p: MbStateEvent) => void;
   onNewTab: (url: string) => void;
@@ -732,8 +734,9 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
             <input class="mb-set-input mb-list-src" type="text" spellcheck="false" placeholder="列表地址（URL 或本地文件路径）" />
             <button type="button" class="btn tiny mb-list-add">添加</button>
             <button type="button" class="btn tiny mb-lists-update">立即更新</button>
+            <button type="button" class="btn tiny mb-filter-rebuild" title="按当前启用的列表重新编译规则集（后台执行，不阻塞界面）">重新编译</button>
           </div>
-          <div class="mb-hint">更新策略：仅手动触发，或在打开组件时自动检查超过 30 天未检查的列表</div>
+          <div class="mb-hint">更新与重编译均为手动：点「立即更新」拉取列表、点「重新编译」重建规则集（后台执行，完成后自动生效）。启动只从编译缓存加载，不自动联网更新</div>
         </section>
         <div class="modal-actions">
           <button class="btn primary" data-act="close">关闭</button>
@@ -769,12 +772,14 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       const f = s.filter;
       filterStatus.textContent = !c.adblockEnabled
         ? "已关闭"
-        : f.error
-          ? `编译失败：${f.error}`
-          : f.compiled
-            ? `已生效：${f.rules} 条规则（跳过 ${f.skipped} 条不支持的语法）`
-            : "尚未编译";
-      filterStatus.classList.toggle("error", !!f.error);
+        : f.compiling
+          ? "正在后台编译规则集…（不阻塞界面，完成后自动生效）"
+          : f.error
+            ? `编译失败：${f.error}`
+            : f.compiled
+              ? `已生效：${f.rules} 条规则（跳过 ${f.skipped} 条不支持的语法）`
+              : "尚未编译（点「重新编译」手动编译）";
+      filterStatus.classList.toggle("error", !f.compiling && !!f.error);
       listsBox.textContent = "";
       for (const l of s.lists) renderList(l);
     };
@@ -819,6 +824,10 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       }
     };
 
+    // 后台过滤任务（编译/更新）完成时后端会 emit mb-updated → 若设置弹窗开着就实时刷新状态。
+    // 用模块级回调挂接（弹窗关闭时在关闭动作里清掉），避免依赖 DOM 观察。
+    settingsRefresh = fill;
+
     overlay.querySelectorAll<HTMLInputElement>('input[name="mb-home"]').forEach((r) =>
       r.addEventListener("change", () => {
         homeUrl.disabled = r.value !== "url" || !r.checked;
@@ -837,6 +846,9 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     overlay.querySelector(".mb-lists-update")!.addEventListener("click", () =>
       void mutate(() => api.mbListsUpdate(true)),
     );
+    overlay.querySelector(".mb-filter-rebuild")!.addEventListener("click", () =>
+      void mutate(() => api.mbFilterRebuild()),
+    );
     overlay.querySelector('[data-act="close"]')!.addEventListener("click", () => {
       const chosen = (overlay.querySelector('input[name="mb-home"]:checked') as HTMLInputElement)?.value;
       const device = (overlay.querySelector('input[name="mb-device"]:checked') as HTMLInputElement)?.value;
@@ -852,6 +864,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
         dialVisual: dialVisual === "icon" ? "icon" : "page",
       };
       overlay.remove();
+      settingsRefresh = null;
       refreshViews();
       void mutate(() => api.mbConfigSet(cfg2));
     });
@@ -1142,6 +1155,8 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     onUpdated: (snap: MbSnapshot) => {
       store.snapshot = snap;
       renderHome();
+      // 设置弹窗开着时同步刷新过滤状态/列表（后台编译完成后自动更新文案）
+      settingsRefresh?.();
     },
   };
   currentHandlers = mine;

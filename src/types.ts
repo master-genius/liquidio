@@ -260,6 +260,8 @@ export interface MbFilterStatus {
   rules: number;
   skipped: number;
   error: string | null;
+  /** 后台正在编译（不阻塞 UI，完成后经 mb-updated 刷新） */
+  compiling: boolean;
 }
 
 export interface MbSnapshot {
