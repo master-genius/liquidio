@@ -1789,6 +1789,8 @@ fn fetch_site_meta_blocking(url: &str) -> MbSiteMeta {
 
 /// 页面截图并发上限：九宫格 9 个站点同时触发时，最多 2 个隐藏 WebView 同时渲染
 /// （每个 WebView 都有自己的 WebProcess，并发太多瞬时内存/CPU 尖峰明显）。
+/// 仅 Linux 用到（capture_page_thumb 的 Linux 分支），非 Linux 加门控避免 dead_code 警告。
+#[cfg(target_os = "linux")]
 fn shot_slots() -> &'static tokio::sync::Semaphore {
     static S: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     S.get_or_init(|| tokio::sync::Semaphore::const_new(2))

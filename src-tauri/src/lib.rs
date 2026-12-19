@@ -10,6 +10,9 @@ pub mod settings;
 pub mod ssh;
 mod cache;
 mod local;
+// 页面缩略图截图（OffscreenWindow + WebKitGTK）：依赖 Linux 专属 crate（gtk/webkit2gtk/glib），
+// 非 Linux 目标上这些 crate 不存在 —— 必须整体 cfg 门控，否则 Windows / macOS 构建失败。
+#[cfg(target_os = "linux")]
 mod mbthumb;
 mod slot;
 mod sshcfg;
