@@ -390,8 +390,9 @@ body {
      ⚠ 这里曾叠一层 linear-gradient(rgba(0,0,0,.42)) 暗罩来「突出暗色」——
        那层罩子**不受设置控制**，等于给不透明度设了 42% 的地板：
        用户拖到 5% 实际仍有 ~45% 遮光，表现为「设了 5% 却不怎么透明」。
-       已移除。顶栏压暗靠主题基色本身（暗色主题天然暗），不靠额外罩子；
-       若将来还要压暗，必须让它随 --titlebar-alpha 一起缩放，不得设地板。
+       已移除。顶栏的压暗改由 themes.ts 在 --titlebar-base 里朝黑压一档
+       （暗色 0.3 / 亮色 0.06，2026-12-20 用户裁定「顶栏更深一点」）：
+       它作用在基色上，随 --titlebar-alpha 一起缩放，不设地板。
      底色取 --titlebar-base（不含 alpha），由 themes.ts 按
      「标题栏颜色跟随主题 / 自定义取色」下发 —— 两者相乘，
      让「颜色」与「不透明度」各管一事，互不覆写。 */
@@ -400,8 +401,11 @@ body {
     var(--titlebar-base, var(--term-bg)) calc(var(--titlebar-alpha, 0.95) * 100%),
     transparent
   );
-  backdrop-filter: var(--mat-backdrop);
-  -webkit-backdrop-filter: var(--mat-backdrop);
+  /* ⚠ 顶栏用自己的 --titlebar-backdrop（blur 不带 saturate），不用 --mat-backdrop：
+     saturate 会把纯色底也「加饱和」出蓝偏（2026-12-20 用户裁定「顶栏不能偏蓝」）。
+     漏写兜底会让整条声明被引擎静默丢弃（WebKitGTK 实测），故 :root 里有默认值。 */
+  backdrop-filter: var(--titlebar-backdrop, none);
+  -webkit-backdrop-filter: var(--titlebar-backdrop, none);
   border-bottom: 1px solid rgba(255, 255, 255, 0.10);
   height: var(--titlebar-h, 36px);
   position: relative;
@@ -621,6 +625,9 @@ body {
      更糟：不模糊却透出 28% 背景，正是本次要消灭的鬼影。
      正常情况下 applyThemeToUI 会在 settings 加载后立刻覆写这五个令牌。 */
   --mat-backdrop: none;
+  /* 顶栏专用 backdrop：只模糊、不带 saturate（saturate 会让深色主题的顶栏偏蓝，
+     见 themes.ts::applyOverlayMaterial）。兜底与 --mat-backdrop 同档。 */
+  --titlebar-backdrop: none;
   /* 兜底 alpha 0.35 = 面板不透明度默认值（settings.rs 的 default_overlay_alpha）。
      两处必须一致，否则文件加载到 settings 就绪之间会闪一帧不同厚度。 */
   --mat-tint: rgba(16, 21, 28, 0.35);

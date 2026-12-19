@@ -373,7 +373,15 @@ export function applyThemeToUI(
   //
   // chromeAlpha 与 opacity 的耦合在此一并去掉：顶栏不再从终端不透明度推导，
   // 它有自己的独立滑杆（settings.rs::default_titlebar_alpha）。
-  root.style.setProperty("--titlebar-base", titlebarColor || bg);
+  //
+  // 压暗：跟随主题时把底色朝黑压暗一档，让顶栏比终端底色更深、拉开层次
+  // （2026-12-20 用户裁定「顶栏更深一点」）。用户自定义取色（titlebarColor
+  // 非空）按原色下发，不替用户改写所选颜色。亮色主题压暗幅度小得多 ——
+  // 白底大幅压暗会发灰。
+  const tbBase = titlebarColor
+    ? titlebarColor
+    : darken(bg, theme.base === "light" ? 0.06 : 0.3);
+  root.style.setProperty("--titlebar-base", tbBase);
   // 磨砂质感由 settings.ts 独立下发（frosted / frostStrength），此处不参与。
   //
   // 终端主体不做任何背景模糊：它的背后是窗口外桌面，不在本窗口合成上下文内，
@@ -431,6 +439,10 @@ function applyOverlayMaterial(
     // 无材质：不做模糊，底色即面板不透明度本身（不再额外 +0.15 加实）。
     // 三档统一跟随 --mat-alpha，避免用户切材质时看到透明度突变。
     root.style.setProperty("--mat-backdrop", "none");
+    // 顶栏用独立令牌：只模糊、不带 saturate —— saturate 会把纯色底也「加饱和」
+    // 出蓝偏（背后只是主题底色时，saturate(1.9) 让 B/R 从 2.1 变 3.0，顶栏
+    // 看着比终端蓝）。2026-12-20 用户裁定「顶部菜单不能偏向蓝色」。
+    root.style.setProperty("--titlebar-backdrop", "none");
     root.style.setProperty("--mat-tint", hexToRgba(bg, tint(0)));
   } else if (mat === "liquid") {
     // 液态玻璃：真模糊 + 饱和度增益（质感靠高光与厚度撑起）。
@@ -455,7 +467,11 @@ function applyOverlayMaterial(
     // liftToward 的实测数据：用背景色会让面板在终端空白区完全隐形（差 0.2/255），
     // 「色透上来、亮不透上来」说的是**背景内容**不要被提亮，不是材料本身
     // 不能比背景亮。材料必须有亮度差才成其为材料。
-    const LIQUID_LIFT = 0.06;
+    //
+    // 0.06 → 0.02（2026-12-20 用户裁定）：深底色下 6% 的线性抬升经 gamma 放大
+    // 后是 1.4~1.5× 的合成亮度，面板比终端明显浅；0.02 只保留极轻的亮度差
+    // （#0b1017 → #0e141c），材料感主要交给切边与投影。
+    const LIQUID_LIFT = 0.02;
     // ⚠ liftToward 返回的是 `rgb(r, g, b)`（无 alpha），不能塞进 hexToRgba ——
     // 后者按 #rrggbb 解析，收到 rgb(...) 会算出 rgba(NaN, ...) 这种非法颜色，
     // 浏览器直接丢弃整条声明，结果玻璃底色变成全透明（表现为「没有材料、只有模糊」）。
@@ -469,11 +485,15 @@ function applyOverlayMaterial(
     // saturate 1.9 是液态玻璃的专属特性 —— 背后 ANSI 彩色文字透过来的颜色
     // 更鲜，与抬亮的底色形成「有色无亮」的分离感。
     root.style.setProperty("--mat-backdrop", `blur(${px}px) saturate(1.9)`);
+    // 顶栏只模糊不饱和：理由见 none 分支同处注释。
+    root.style.setProperty("--titlebar-backdrop", `blur(${px}px)`);
   } else {
     // 毛玻璃：底色取面板不透明度基准，模糊负责消除鬼影：
     // 实测 blur=0 时面板内残留 8.6 的高频方差（背后终端文字锐利透出），
     // blur=24 时降到 1.9（消除约 78%），这是旧「背景虚化」从未提供的能力。
     root.style.setProperty("--mat-backdrop", `blur(${px}px) saturate(1.55)`);
+    // 顶栏只模糊不饱和：理由见 none 分支同处注释。
+    root.style.setProperty("--titlebar-backdrop", `blur(${px}px)`);
     root.style.setProperty("--mat-tint", hexToRgba(bg, tint(0)));
   }
   // 边缘光路强度基准。**已无消费者**：styles.css 里面板与终端玻璃都改为
