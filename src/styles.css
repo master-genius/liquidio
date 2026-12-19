@@ -3954,7 +3954,15 @@ input[type="checkbox"] {
   background: color-mix(in srgb, var(--term-fg) 6%, transparent);
   color: color-mix(in srgb, var(--term-fg) 92%, transparent);
 }
-.sp-drawer-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-drawer-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 抽屉标题颜色：sidepanel 配置 widgetTitleColor（#rrggbb）经 --sp-widget-title-color 下发；
+     未设置时回落 inherit（跟随折叠头/主题默认色） */
+  color: var(--sp-widget-title-color, inherit);
+}
 /* 展开态：整项一层极淡底色把折叠头与内容圈在一起，标题加粗，chevron 染强调色 */
 .sp-drawer-item:not(.collapsed) {
   background: color-mix(in srgb, var(--term-fg) 3.6%, transparent);

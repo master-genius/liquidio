@@ -157,6 +157,8 @@ export interface SidePanelConfig {
   blocks: SideBlock[];
   /** 抽屉组件标题字号（px，10–20，默认 13 = 比正文大一号以突出标题） */
   widgetTitleSize: number;
+  /** 抽屉组件标题颜色（#rrggbb；null = 跟随主题） */
+  widgetTitleColor: string | null;
 }
 
 /** 侧面板配置增量补丁：只发要改的字段（undefined = 不改） */
@@ -167,6 +169,8 @@ export interface SidePanelPatch {
   opacity?: number;
   blocks?: SideBlock[];
   widgetTitleSize?: number;
+  /** #rrggbb；空串 "" = 重置为跟随主题 */
+  widgetTitleColor?: string;
 }
 
 /** 微记录提醒状态。有效时间 = snoozeUntil ?? dueAt；

@@ -511,6 +511,9 @@ pub struct SidePanelConfig {
     /// 作用于抽屉折叠头标题与「标签页列表」块的每行标题首行。
     #[serde(default = "default_side_panel_widget_title_size")]
     pub widget_title_size: u16,
+    /// 抽屉组件标题颜色（`#rrggbb`；None = 跟随主题，默认）。
+    #[serde(default)]
+    pub widget_title_color: Option<String>,
 }
 
 impl Default for SidePanelConfig {
@@ -522,18 +525,20 @@ impl Default for SidePanelConfig {
             opacity: default_side_panel_opacity(),
             blocks: default_side_panel_blocks(),
             widget_title_size: default_side_panel_widget_title_size(),
+            widget_title_color: None,
         }
     }
 }
 
 impl SidePanelConfig {
     /// 归一：位置非法→left；宽度夹到 [0.10, 0.35]；不透明度夹到 [0, 1]（非有限值回默认）；
-    /// 组件标题字号夹到 [10, 20]。
+    /// 组件标题字号夹到 [10, 20]；标题颜色非法（不是 `#rrggbb`）→ None（跟随主题）。
     pub fn normalize(&mut self) {
         self.position = normalize_side_panel_position(&self.position);
         self.width = clamp_side_panel_width(self.width);
         self.opacity = clamp_side_panel_opacity(self.opacity);
         self.widget_title_size = clamp_side_panel_widget_title_size(self.widget_title_size);
+        self.widget_title_color = self.widget_title_color.take().and_then(|c| normalize_hex_color(&c));
     }
 }
 
@@ -548,6 +553,7 @@ pub struct SidePanelPatch {
     pub opacity: Option<f64>,
     pub blocks: Option<serde_json::Value>,
     pub widget_title_size: Option<u16>,
+    pub widget_title_color: Option<String>,
 }
 
 impl SidePanelConfig {
@@ -569,6 +575,9 @@ impl SidePanelConfig {
         }
         if let Some(v) = p.widget_title_size {
             self.widget_title_size = v;
+        }
+        if let Some(v) = &p.widget_title_color {
+            self.widget_title_color = Some(v.clone());
         }
         self.normalize();
     }
@@ -1289,6 +1298,17 @@ pub(crate) fn normalize_side_panel_position(v: &str) -> String {
     match v {
         "right" => "right".into(),
         _ => "left".into(),
+    }
+}
+
+/// 合法十六进制颜色 `#rrggbb`（大小写均可）：通过则原样返回（转小写），否则 None（= 跟随主题）。
+pub(crate) fn normalize_hex_color(v: &str) -> Option<String> {
+    let s = v.trim();
+    let hex = s.strip_prefix('#')?;
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{}", hex.to_ascii_lowercase()))
+    } else {
+        None
     }
 }
 
@@ -2296,20 +2316,24 @@ pub(crate) mod tests {
         assert_eq!(d.opacity, 0.0, "默认 0 = 不叠底色、与终端完全一致");
         assert_eq!(d.blocks, serde_json::json!([{ "kind": "tabs" }]));
         assert_eq!(d.widget_title_size, 13, "组件标题字号默认 13（比正文大一号）");
+        assert!(d.widget_title_color.is_none(), "默认标题颜色 = 跟随主题（None）");
 
         let mut c = SidePanelConfig::default();
         c.enabled = false;
         c.position = "right".into();
         c.width = 0.33;
         c.opacity = 0.8;
+        c.widget_title_color = Some("#aabbcc".into());
         let json = serde_json::to_string(&c).expect("序列化失败");
         assert!(json.contains("\"enabled\":false"), "实际 JSON: {json}");
         assert!(json.contains("\"position\":\"right\""));
+        assert!(json.contains("\"widgetTitleColor\":\"#aabbcc\""), "实际 JSON: {json}");
         let back: SidePanelConfig = serde_json::from_str(&json).expect("反序列化失败");
         assert!(!back.enabled);
         assert_eq!(back.position, "right");
         assert_eq!(back.width, 0.33);
         assert_eq!(back.opacity, 0.8);
+        assert_eq!(back.widget_title_color.as_deref(), Some("#aabbcc"));
 
         // 缺字段 → serde default
         let old: SidePanelConfig = serde_json::from_str(r#"{}"#).expect("空配置应能解析");
@@ -2318,6 +2342,32 @@ pub(crate) mod tests {
         assert_eq!(old.width, 0.20);
         assert_eq!(old.opacity, 0.0);
         assert_eq!(old.widget_title_size, 13, "缺字段的旧配置回退默认字号 13");
+        assert!(old.widget_title_color.is_none(), "缺字段回退跟随主题");
+    }
+
+    /// 抽屉标题颜色归一：合法 #rrggbb 保留（小写），其它一律 None（跟随主题）。
+    #[test]
+    fn side_panel_widget_title_color_normalizes() {
+        assert_eq!(normalize_hex_color("#AABBCC").as_deref(), Some("#aabbcc"), "大写归一为小写");
+        assert_eq!(normalize_hex_color("#88c0d0").as_deref(), Some("#88c0d0"));
+        assert_eq!(normalize_hex_color(" #123456 ").as_deref(), Some("#123456"), "容忍首尾空格");
+        assert_eq!(normalize_hex_color("#abc"), None, "三位短码不接受");
+        assert_eq!(normalize_hex_color("88c0d0"), None, "缺 # 不接受");
+        assert_eq!(normalize_hex_color("#zzzzzz"), None, "非十六进制不接受");
+        assert_eq!(normalize_hex_color(""), None);
+        // normalize 后非法颜色变 None；补丁里传非法色 → 回到跟随主题
+        let mut c = SidePanelConfig::default();
+        c.widget_title_color = Some("red".into());
+        c.normalize();
+        assert!(c.widget_title_color.is_none());
+        let p: SidePanelPatch =
+            serde_json::from_str(r##"{"widgetTitleColor":"#ffcc00"}"##).expect("补丁应能解析");
+        c.apply_patch(&p);
+        assert_eq!(c.widget_title_color.as_deref(), Some("#ffcc00"));
+        let p: SidePanelPatch =
+            serde_json::from_str(r#"{"widgetTitleColor":"bogus"}"#).expect("补丁应能解析");
+        c.apply_patch(&p);
+        assert!(c.widget_title_color.is_none(), "非法颜色归一为 None（跟随主题）");
     }
 
     /// 侧面板归一化：位置非法→left；宽度夹到 [0.10, 0.35]；非有限值回默认。

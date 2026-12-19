@@ -22,7 +22,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type MbStateEvent } from "../../ipc";
 import type { MbConfig, MbList, MbSiteMeta, MbSnapshot, MbSpeedDialItem } from "../../types";
 import type { SideWidgetCtx, SideWidgetHandle } from "../registry";
-import { toast } from "../../ui";
+import { confirmDialog, toast } from "../../ui";
 
 /* ---------------- 模块级 store（跨重建保留） ---------------- */
 
@@ -940,6 +940,25 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
 
   let expandOverlay: HTMLElement | null = null;
 
+  /** 是否有任何标签页已打开页面（有 URL —— 含后台标签页；主页/新标签页不算） */
+  function hasOpenPage(): boolean {
+    return store.tabs.some((t) => !!t.url);
+  }
+
+  /** 放大态还原（「关闭」放大）的入口：已打开页面时先确认，未打开页面直接还原。
+   *  所有还原路径（放大按钮、点遮罩、Esc）都走这里，保证判据只在一处。 */
+  async function requestCollapse(): Promise<void> {
+    if (!store.expanded) return;
+    if (hasOpenPage()) {
+      const ok = await confirmDialog(
+        "还原迷你浏览器",
+        "当前已打开页面，还原后页面会回到侧栏的小窗口。确定还原吗？",
+      );
+      if (!ok) return;
+    }
+    setExpanded(false);
+  }
+
   function setExpanded(on: boolean): void {
     if (store.expanded === on) return;
     store.expanded = on;
@@ -951,13 +970,14 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       stage.className = "mb-expand-stage";
       ov.appendChild(stage);
       ov.addEventListener("mousedown", (e) => {
-        if (e.target === ov) setExpanded(false);
+        // 点遮罩空白还原：与放大按钮同一判据（已打开页面要确认）
+        if (e.target === ov) void requestCollapse();
       });
       ov.addEventListener("keydown", (e) => {
         const el = e.target as HTMLElement | null;
         if (e.key === "Escape" && !el?.closest?.("input")) {
           e.preventDefault();
-          setExpanded(false);
+          void requestCollapse();
         }
       });
       // 把整棵组件 DOM 搬进舞台：所有事件、状态、已建好的子 webview 引用原样有效
@@ -1157,7 +1177,14 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   });
   addr.addEventListener("focus", () => addr.select());
 
-  expandBtn.addEventListener("click", () => setExpanded(!store.expanded));
+  expandBtn.addEventListener("click", () => {
+    if (!store.expanded) {
+      setExpanded(true);
+      return;
+    }
+    // 还原（「关闭」放大）：已打开页面先确认，未打开页面直接还原
+    void requestCollapse();
+  });
 
   backBtn.addEventListener("click", () => {
     const t = activeTab();

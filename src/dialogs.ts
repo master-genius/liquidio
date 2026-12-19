@@ -576,6 +576,11 @@ export function showSettingsDialog() {
             <input name="sidePanelOpacity" type="range" min="0" max="1" step="0.01"></label>
           <label>组件标题字号 <span class="side-widget-title-size-val"></span>
             <input name="sidePanelWidgetTitleSize" type="range" min="10" max="20" step="1"></label>
+          <div class="cursor-field-row">
+            <span class="cursor-sub-label">抽屉标题颜色</span>
+            <input name="sidePanelWidgetTitleColor" type="color" class="color-input">
+            <button type="button" class="btn cursor-reset side-widget-title-color-reset" title="重置为跟随主题">重置</button>
+          </div>
           <p class="section-desc">背景与配色跟随终端主题（统一设置，不再单独区分）。不透明度 0 = 侧栏不铺自己的底色、与终端完全一致；调高会在侧栏上再叠一层主题底色，使侧栏比终端更实。组件组合在侧栏底部的锁按钮解锁后编辑，随本实例配置一起保存。</p>
         </section>
         <section data-pane="terminal">
@@ -1106,6 +1111,12 @@ export function showSettingsDialog() {
   const sp = getSidePanelConfig();
   let sidePanelPosition: "left" | "right" = sp.position === "right" ? "right" : "left";
   const sidePosPicker = q<HTMLElement>(".side-pos-picker");
+  // 抽屉标题颜色：null = 跟随主题；有值 = 自定义 #rrggbb。重置按钮清回跟随主题。
+  const sideTitleColorInput = input("sidePanelWidgetTitleColor") as HTMLInputElement;
+  const sideTitleColorReset = q<HTMLElement>(".side-widget-title-color-reset");
+  let sideTitleColor: string | null =
+    sp.widgetTitleColor && /^#[0-9a-fA-F]{6}$/.test(sp.widgetTitleColor) ? sp.widgetTitleColor : null;
+  sideTitleColorInput.value = sideTitleColor ?? "#d8dee9"; // 无自定义时显示占位色（实际跟随主题）
   const commitSidePanel = () => {
     void patchSidePanelConfig({
       enabled: input("sidePanelEnabled").checked,
@@ -1113,6 +1124,8 @@ export function showSettingsDialog() {
       width: Math.max(0.10, Math.min(0.35, parseFloat(input("sidePanelWidth").value) || 0.20)),
       opacity: Math.max(0, Math.min(1, parseFloat(input("sidePanelOpacity").value) || 0)),
       widgetTitleSize: Math.max(10, Math.min(20, Math.round(parseFloat(input("sidePanelWidgetTitleSize").value) || 13))),
+      // 空串 = 重置为跟随主题（后端 normalize：非法/空 → None）
+      widgetTitleColor: sideTitleColor ?? "",
     });
   };
   let sideCommitTimer: number | undefined;
@@ -1164,6 +1177,17 @@ export function showSettingsDialog() {
     q<HTMLElement>(".side-widget-title-size-val").textContent =
       `${input("sidePanelWidgetTitleSize").value}px`;
     debouncedSideCommit();
+  });
+  // 抽屉标题颜色：选色即时生效（input 事件去抖提交），重置按钮清回跟随主题
+  sideTitleColorInput.addEventListener("input", () => {
+    sideTitleColor = /^#[0-9a-fA-F]{6}$/.test(sideTitleColorInput.value) ? sideTitleColorInput.value : null;
+    debouncedSideCommit();
+  });
+  sideTitleColorInput.addEventListener("change", commitSidePanel);
+  sideTitleColorReset.addEventListener("click", () => {
+    sideTitleColor = null;
+    sideTitleColorInput.value = "#d8dee9";
+    commitSidePanel();
   });
   // 这两个控件的 change 事件不广播到 settings 的 commit（它们不在 settings 里）
   input("sidePanelEnabled").addEventListener("change", commitSidePanel);

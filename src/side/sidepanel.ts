@@ -56,6 +56,7 @@ export class SidePanel {
   private width = 0.20;
   private opacity = 0.5;
   private widgetTitleSize = 13;
+  private widgetTitleColor: string | null = null;
 
   constructor(host: SidePanelHost) {
     this.host = host;
@@ -108,6 +109,7 @@ export class SidePanel {
     this.width = Math.min(0.35, Math.max(0.10, Number.isFinite(s.width) ? s.width : 0.20));
     this.opacity = Math.min(1, Math.max(0, Number.isFinite(s.opacity) ? s.opacity : 0));
     this.widgetTitleSize = Math.min(20, Math.max(10, Number.isFinite(s.widgetTitleSize) ? Math.round(s.widgetTitleSize) : 13));
+    this.widgetTitleColor = s.widgetTitleColor && /^#[0-9a-fA-F]{6}$/.test(s.widgetTitleColor) ? s.widgetTitleColor : null;
     const nextBlocks = sanitizeLayout(s.blocks);
     const blocksChanged = JSON.stringify(nextBlocks) !== JSON.stringify(this.blocks);
 
@@ -117,6 +119,12 @@ export class SidePanel {
     this.root.style.setProperty("--side-w", `${(this.width * 100).toFixed(2)}%`);
     this.root.style.setProperty("--side-opacity", String(this.opacity));
     this.root.style.setProperty("--sp-widget-title-size", `${this.widgetTitleSize}px`);
+    // 抽屉组件标题颜色：有值 → 覆盖；无值 → 移除变量回落到跟随主题的默认色
+    if (this.widgetTitleColor) {
+      this.root.style.setProperty("--sp-widget-title-color", this.widgetTitleColor);
+    } else {
+      this.root.style.removeProperty("--sp-widget-title-color");
+    }
     // ⚠ 只在内容真的变化时才替换 JSON 引用并重建：
     //   组件（抽屉折叠等）原地改的是 this.blocks 里的对象，若每次 apply 都换成新克隆，
     //   下一次 persist 又会把旧克隆写回去 → 折叠态来回丢。
