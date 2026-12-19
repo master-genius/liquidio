@@ -14,6 +14,9 @@ mod local;
 // 非 Linux 目标上这些 crate 不存在 —— 必须整体 cfg 门控，否则 Windows / macOS 构建失败。
 #[cfg(target_os = "linux")]
 mod mbthumb;
+// Channel 消息投递修复（Linux/WebKitGTK：固定脚本 + 参数化数据，避免唯一 eval 源驻留）。
+// 模块本身跨平台可编译：非 Linux 上 intercept 直接返回 false（走 tauri 默认投递）。
+mod chan;
 mod slot;
 mod sshcfg;
 mod sysstat;
@@ -2949,6 +2952,12 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     std::env::set_var("WEBKIT_DISABLE_MEMORY_PRESSURE_MONITOR", "1");
     tauri::Builder::default()
+        // Channel 消息投递修复（Linux/WebKitGTK）：tauri 默认把每条 Channel 消息拼成
+        // 唯一的 JS 源码 eval，WebKitGTK 对唯一 eval 源的代码块不回收 → 长期会话
+        // 堆膨胀卡死（实测 4 小时 40 万条、RSS 数 GB）。这里改用固定脚本 + GVariant
+        // 参数（call_async_javascript_function）投递，脚本文本恒定、数据走参数。
+        // 非 Linux 上 chan::intercept 恒返回 false，走 tauri 默认投递，行为不变。
+        .channel_interceptor(chan::intercept)
         // wallpaper:// 协议：把配置域 wallpapers/ 映射为同源资源。
         //
         // 为什么必须自定义协议而不是 file://：
