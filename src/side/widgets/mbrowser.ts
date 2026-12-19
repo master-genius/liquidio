@@ -552,7 +552,11 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
         const hostLine = document.createElement("span");
         hostLine.className = "mb-dial-host";
         hostLine.textContent = hostOf(it.url);
-        go.append(ttl, hostLine);
+        // 文字放进统一容器：图标/首字态居中排布；截图态（.has-thumb）整块绝对定位成底部浮层
+        const metaBox = document.createElement("div");
+        metaBox.className = "mb-dial-meta";
+        metaBox.append(ttl, hostLine);
+        go.append(metaBox);
         go.addEventListener("click", () => {
           if (store.dialEditing) {
             openDialEditor(i, it);

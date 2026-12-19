@@ -4884,6 +4884,7 @@ input[type="checkbox"] {
   gap: var(--mb-dial-gap);
   justify-content: center;
   align-content: start;
+  align-items: start; /* 逐格按自身高度（截图格 ~16:10 矮于方格的图标格），不互相拉伸 */
   flex: 0 0 auto;
 }
 .mb-dial-cell {
@@ -4913,6 +4914,15 @@ input[type="checkbox"] {
   font-family: var(--ui-font);
 }
 .mb-dial-goto:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+/* 标题 + 域名包进统一容器：图标/首字态居中列排；截图态（.has-thumb 下）改绝对定位浮层 */
+.mb-dial-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
 /* 站点视觉：页面首屏截图缩略图优先；无缩略图时用 favicon 居中；再退回首字圆标 */
 .mb-dial-visual {
   flex: 0 0 auto;
@@ -4929,16 +4939,15 @@ input[type="checkbox"] {
   height: auto;
   display: block;
 }
-/* 有页面首屏截图（.thumb）：图占满格子整宽，高度按图自身比例（480×301 ≈ 16:10）自然撑开，
-   不裁切、不收缩成小方块；标题与域名留在图下方。格子不再强求正方形（列宽仍由 --mb-dial-size 约束）。 */
+/* 有页面首屏截图（.thumb）：截图占满整个格子（宽=列宽、高按图比例），标题与域名
+   作为浮层固定在格子底部（渐变遮罩 + 文字阴影保证任何截图上都可读）。 */
 .mb-dial-cell.has-thumb {
   aspect-ratio: auto;
 }
 .mb-dial-cell.has-thumb .mb-dial-goto {
-  justify-content: flex-start;
-  align-items: stretch;
-  padding: 0 0 4px;
-  gap: 2px;
+  position: relative;
+  display: block;
+  padding: 0;
   text-align: left;
 }
 .mb-dial-visual.thumb {
@@ -4947,10 +4956,33 @@ input[type="checkbox"] {
   border-radius: 0;
   background: color-mix(in srgb, var(--term-fg) 4%, transparent);
 }
-.mb-dial-cell.has-thumb .mb-dial-title,
-.mb-dial-cell.has-thumb .mb-dial-host {
-  padding: 0 4px;
+/* 底部浮层：上缘全透明→底部压暗的渐变遮罩（不用 backdrop-filter：侧栏性能预算禁模糊，
+   且 9 格同屏模糊开销大）；文字阴影兜底。渐变随 --mb-dial-size 缩放（放大浮层自动适配）。 */
+.mb-dial-cell.has-thumb .mb-dial-meta {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  align-items: stretch;
+  gap: 0;
+  line-height: 1.2;
   box-sizing: border-box;
+  padding: clamp(4px, calc(var(--mb-dial-size) * 0.08), 14px) 4px 3px;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.72) 0%,
+    rgba(0, 0, 0, 0.42) 60%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+.mb-dial-cell.has-thumb .mb-dial-meta .mb-dial-title,
+.mb-dial-cell.has-thumb .mb-dial-meta .mb-dial-host {
+  max-width: 100%;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.55);
+}
+.mb-dial-cell.has-thumb .mb-dial-meta .mb-dial-host {
+  color: rgba(255, 255, 255, 0.82);
 }
 .mb-dial-icon {
   width: 22px;
