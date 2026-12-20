@@ -4726,9 +4726,9 @@ input[type="checkbox"] {
   border: 1px solid var(--mat-rim);
   border-radius: 6px;
   box-shadow: var(--mat-shadow);
-  background: color-mix(in srgb, var(--term-bg) 88%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  /* 同上：放大态下是 .mb-expand-overlay（backdrop-filter）的后代，不能再挂 blur，
+     否则会把外层放大浮层的背景合成打穿；改高不透明度底色。 */
+  background: color-mix(in srgb, var(--term-bg) 96%, transparent);
 }
 .mb-tablist-row {
   display: flex;
@@ -5436,9 +5436,12 @@ input[type="checkbox"] {
   border: 1px solid var(--mat-rim);
   border-radius: 8px;
   box-shadow: var(--mat-shadow);
-  background: color-mix(in srgb, var(--term-bg) 90%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  /* ⚠ 这里不能用 backdrop-filter：放大态下本层是 .mb-expand-overlay（自身有
+     backdrop-filter: blur(18px)）的后代。WebKitGTK 的 backdrop-filter 元素自成
+     backdrop root，「玻璃里嵌玻璃」做不出来（见本文件覆盖层材质段的同一结论）——
+     内层一挂模糊，整个放大浮层的背景合成会被打穿，表现为整片背景透明、透出后面的
+     终端文字。用高不透明度底色保证可读；侧栏性能预算同样禁模糊。 */
+  background: color-mix(in srgb, var(--term-bg) 96%, transparent);
   padding: 8px 10px;
   box-sizing: border-box;
   font-family: var(--ui-font);
