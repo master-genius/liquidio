@@ -5485,11 +5485,15 @@ input[type="checkbox"] {
 .mb-clear-pop-select {
   flex: 1 1 auto;
   min-width: 0;
-  height: 22px;
+  /* ⚠ 不用固定 height：WebKitGTK 的 <select> 走原生 GTK 控件绘制，强压固定高度会把
+     文字裁成一半（22px 时的实测症状）。用 min-height + padding 让它按原生最小高度
+     自然撑开，既够高也不会裁字。字号比全局 select(13px) 收小一档。 */
+  min-height: 26px;
   box-sizing: border-box;
   font-family: var(--ui-font);
-  font-size: 11px;
-  padding: 0 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 3px 4px;
   border-radius: 5px;
   background: color-mix(in srgb, var(--term-fg) 7%, transparent);
   border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
