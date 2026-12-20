@@ -5075,6 +5075,49 @@ input[type="checkbox"] {
 }
 .mb-dial-add:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 
+/* 九宫格底部：分页数字（点击切换）+ 末尾加号（新建一页，满 9 页后不出现） */
+.mb-dial-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.mb-dial-pagebtn,
+.mb-dial-pagenew {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--term-fg) 16%, transparent);
+  background: transparent;
+  color: color-mix(in srgb, var(--term-fg) 62%, transparent);
+  font-family: var(--ui-font);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.mb-dial-pagebtn:hover,
+.mb-dial-pagenew:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.mb-dial-pagebtn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.mb-dial-pagenew:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.mb-expand-stage .mb-dial-pagebtn,
+.mb-expand-stage .mb-dial-pagenew {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 15px;
+  font-size: 13.5px;
+}
+
 /* ---------- 拨号编辑 / 设置弹窗 ---------- */
 .mb-dial-modal { width: 360px; max-width: 90vw; }
 .mb-field {
@@ -5166,7 +5209,7 @@ input[type="checkbox"] {
   flex-direction: column;
 }
 
-/* ---------- 迷你浏览器：放大浮层（玻璃背景 + 75vw×80vh 舞台） ---------- */
+/* ---------- 迷你浏览器：放大浮层（玻璃背景 + 82vw×86vh 舞台） ---------- */
 .side-block[data-kind="mbrowser"][hidden] { display: none; }
 .mb-nav-btn.active {
   color: var(--accent);
@@ -5187,8 +5230,8 @@ input[type="checkbox"] {
   animation: overlay-in 0.16s ease;
 }
 .mb-expand-stage {
-  width: 75vw;
-  height: 80vh;
+  width: 82vw;
+  height: 86vh;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -5204,18 +5247,18 @@ input[type="checkbox"] {
   width: 100%;
   min-height: 0;
 }
-/* 放大态九宫格自适应：宽 / 高双约束取小（格子不超过 80vh 可容纳的 3 行，也不超出
-   75vw 可容纳的 3 列），上限 180px（侧栏态 84px 的 2.1 倍）；间隙、字号、圆角随
+/* 放大态九宫格自适应：宽 / 高双约束取小（格子不超过 86vh 可容纳的 3 行，也不超出
+   82vw 可容纳的 3 列），上限 180px（侧栏态 84px 的 2.1 倍）；间隙、字号、圆角随
    --mb-dial-size 同步缩放。.mb-home 里的 --mb-dial-col / padding 自动跟随新尺寸。
-   高度项扣 150px = 标签条 29 + 导航条 35 + 上下 padding 36 + 编辑行 36 + 余量 14，
+   高度项扣 190px = 标签条 29 + 导航条 35 + 上下 padding 36 + 编辑行 36 + 分页行 30 + 余量 24，
    保证 flex 居中时不因溢出把顶部内容挤出可视区。 */
 .mb-expand-stage .mb-home {
   --mb-dial-gap: clamp(6px, 1.4vh, 14px);
   --mb-dial-size: clamp(
     84px,
     min(
-      calc((75vw - 40px - 2 * var(--mb-dial-gap)) / 3),
-      calc((80vh - 150px - 2 * var(--mb-dial-gap)) / 3)
+      calc((82vw - 40px - 2 * var(--mb-dial-gap)) / 3),
+      calc((86vh - 190px - 2 * var(--mb-dial-gap)) / 3)
     ),
     180px
   );

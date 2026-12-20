@@ -15,7 +15,9 @@
 //!
 //! 约束：
 //!   · 只能在 GTK 主线程调用（调用方经 `AppHandle::run_on_main_thread` 调度）；
-//!   · 每次截图用独立 ephemeral WebContext：不读写用户标签页的 cookie / localStorage / 缓存；
+//!   · 复用调用方传入的 WebContext（主 WebView 的上下文：与所有 mb-* 浏览 WebView 共用同一
+//!     data_directory，共享 cookie / localStorage / 站点存储 —— 截图才有「已登录」的会话）；
+//!     仅当拿不到共享上下文时才退回 ephemeral 空白上下文；
 //!   · 加载 FINISHED 后再等 SETTLE_MS 让首屏绘制稳定再截；总超时 TOTAL_TIMEOUT_SECS，
 //!     失败或超时回调 `None`（调用方回退图标）；
 //!   · 所有权限请求一律拒绝、只允许 http/https/about 导航、禁止弹新窗。
@@ -44,9 +46,25 @@ const VIEW_W: i32 = 1280;
 const VIEW_H: i32 = 800;
 
 /// 在当前（GTK 主）线程启动一次截图任务；完成后在主线程回调 `done`（成功 = data URL）。
-pub fn start_shot(url: &str, done: impl FnOnce(Option<String>) + 'static) {
-    let ctx = WebContext::new_ephemeral();
-    let wv = WebView::with_context(&ctx);
+///
+/// `ua`：User-Agent（调用方按设备模式取，截图页与用户实际浏览的一致）。
+/// `ctx`：复用调用方的 WebContext（主 WebView 上下文 = 与 mb-* 浏览 WebView 共享
+/// cookie / localStorage 的已登录会话）；`None` 时退回临时 ephemeral 空白上下文。
+pub fn start_shot(
+    url: &str,
+    ua: &str,
+    ctx: Option<&WebContext>,
+    done: impl FnOnce(Option<String>) + 'static,
+) {
+    // 共享上下文由调用方持有并存活；拿不到时才新建 ephemeral（空白会话，无登录态）。
+    let eph;
+    let wv = match ctx {
+        Some(c) => WebView::with_context(c),
+        None => {
+            eph = WebContext::new_ephemeral();
+            WebView::with_context(&eph)
+        }
+    };
 
     if let Some(s) = WebViewExt::settings(&wv) {
         // OffscreenWindow 没有 GL 表面：WebKit 必须走软件渲染，否则 GL 上下文创建失败直接崩溃。
@@ -56,7 +74,7 @@ pub fn start_shot(url: &str, done: impl FnOnce(Option<String>) + 'static) {
         s.set_enable_webaudio(false);
         s.set_enable_media_stream(false);
         s.set_enable_webrtc(false);
-        s.set_user_agent(Some(crate::minibrowser::UA));
+        s.set_user_agent(Some(ua));
     }
     wv.set_is_muted(true);
     wv.connect_permission_request(|_wv, req| {

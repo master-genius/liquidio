@@ -232,7 +232,8 @@ export interface MbConfig {
   searchEngine: "bing" | "baidu" | "google" | "ddg" | "custom";
   searchTemplate: string;
   adblockEnabled: boolean;
-  speedDial: MbSpeedDialItem[];
+  /** 九宫格分页：每页最多 9 个站点、最多 9 页；第 1 页固定存在，其余空页由后端 normalize 去掉 */
+  dialGroups: MbSpeedDialItem[][];
   /** 设备模式：pc | mobile（只影响 User-Agent，让站点下发 PC 版或手机版页面） */
   deviceMode: "pc" | "mobile";
   /** 九宫格视觉来源：page = 页面首屏截图缩略图（隐藏浏览器截取，缓存；无则回退图标）；icon = 只抓站点图标 */

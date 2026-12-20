@@ -45,9 +45,13 @@ interface MbTab {
 const store = {
   tabs: [] as MbTab[],
   activeId: null as string | null,
-  /** 主页编辑态（显示删除按钮） */
+  /** 九宫格当前页（0-based，真实页下标） */
+  dialPage: 0,
+  /** 当前是否停在「尚未落盘的草稿新页」上（点 + 新建但还没添加任何站点） */
+  dialDraft: false,
+  /** 主页编辑态（显示删除按钮，编辑的是当前页） */
   dialEditing: false,
-  /** 放大浮层（透明玻璃背景 + 75vw × 80vh 舞台） */
+  /** 放大浮层（透明玻璃背景 + 82vw × 86vh 舞台） */
   expanded: false,
   /** 最近一次拉到的后端快照（配置 + 列表 + 过滤状态） */
   snapshot: null as MbSnapshot | null,
@@ -257,7 +261,10 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   homeHead.append(refreshAllBtn, editBtn);
   const grid = document.createElement("div");
   grid.className = "mb-dial-grid";
-  home.append(homeHead, grid);
+  // 九宫格底部：分页数字（点击切换） + 末尾加号（新建一页，满 9 页后不显示）
+  const pager = document.createElement("div");
+  pager.className = "mb-dial-pager";
+  home.append(homeHead, grid, pager);
   viewport.appendChild(home);
 
   root.append(tabbar, navbar, viewport);
@@ -497,10 +504,10 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     }
   }
 
-  /** 强制刷新全部九宫格（顶部左侧总刷新按钮） */
+  /** 强制刷新全部九宫格（顶部左侧总刷新按钮）：覆盖全部分页的所有站点 */
   async function refreshAllDials(): Promise<void> {
-    const items = store.snapshot?.config.speedDial ?? [];
-    const urls = items.map((it) => it.url).filter((u) => !!u);
+    const pages = dialPages();
+    const urls = pages.flat().map((it) => it.url).filter((u) => !!u);
     if (urls.length === 0) return;
     refreshAllBtn.classList.add("spin");
     const mode = dialVisualMode();
@@ -512,20 +519,94 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     }
   }
 
+  /* ---------------- 九宫格分页 ---------------- */
+
+  /** 全部分页（无快照时兜底一页空页）：第 1 页固定存在，空页由后端 normalize 去掉 */
+  function dialPages(): MbSpeedDialItem[][] {
+    const g = store.snapshot?.config.dialGroups;
+    return g && g.length > 0 ? g : [[]];
+  }
+
+  /** 页内容是否「有已保存的站点」：至少一个带网址的条目（占位空条目不算） */
+  function pageHasSite(items: MbSpeedDialItem[]): boolean {
+    return items.some((it) => !!it.url);
+  }
+
+  /** 当前页的 9 格数据（草稿页 = 空数组） */
+  function currentDialItems(): MbSpeedDialItem[] {
+    if (store.dialDraft) return [];
+    return dialPages()[store.dialPage] ?? [];
+  }
+
+  /** 把页码状态钳回合法范围（配置页数变化 / 空页被后端去掉后调用） */
+  function normalizePageState(): void {
+    const n = dialPages().length;
+    if (store.dialDraft) {
+      // 草稿页永远挂在最后一个真实页之后（下标 n）；页数变了则草稿作废
+      if (store.dialPage === n) return;
+      store.dialDraft = false;
+    }
+    if (store.dialPage >= n) store.dialPage = n - 1;
+    if (store.dialPage < 0) store.dialPage = 0;
+  }
+
+  /**
+   * 底部页码：数字点击直达对应页；未满 9 页时末尾显示 + 新建一页。
+   * 新建页要求「当前页已有保存的站点」——空页不能凭空再开一页；最多 9 页。
+   */
+  function renderPager(): void {
+    pager.textContent = "";
+    const n = dialPages().length;
+    const shown = n + (store.dialDraft ? 1 : 0);
+    for (let i = 0; i < shown; i++) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mb-dial-pagebtn" + (i === store.dialPage ? " active" : "");
+      b.textContent = String(i + 1);
+      b.title = `第 ${i + 1} 页`;
+      b.addEventListener("click", () => {
+        if (i === store.dialPage) return; // 已在当前页（含草稿页）→ 无动作
+        store.dialDraft = false;
+        store.dialPage = i;
+        renderHome();
+      });
+      pager.appendChild(b);
+    }
+    // 未满 9 页：末尾 + 新建一页（草稿页已打开时不重复给 +）
+    if (n < 9 && !store.dialDraft) {
+      const canNew = pageHasSite(currentDialItems());
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "mb-dial-pagenew";
+      add.textContent = "+";
+      add.title = canNew ? "新建一页" : "当前页还没有保存的站点，先添加一个";
+      add.disabled = !canNew;
+      add.addEventListener("click", () => {
+        if (!canNew) return;
+        store.dialDraft = true;
+        store.dialPage = dialPages().length; // 草稿页：首次保存站点时才真正落盘
+        renderHome();
+      });
+      pager.appendChild(add);
+    }
+  }
+
   function renderHome(): void {
     const t = activeTab();
     const onHome = !t || !t.url;
     home.hidden = !onHome;
     if (!onHome) return;
+    normalizePageState();
     editBtn.textContent = store.dialEditing ? "完成" : "编辑";
-    const items = store.snapshot?.config.speedDial ?? [];
+    const items = currentDialItems();
     const mode = dialVisualMode();
     grid.textContent = "";
     for (let i = 0; i < 9; i++) {
       const it = items[i];
+      const has = !!it && !!it.url;
       const cell = document.createElement("div");
-      cell.className = "mb-dial-cell" + (it ? "" : " empty");
-      if (it) {
+      cell.className = "mb-dial-cell" + (has ? "" : " empty");
+      if (it && has) {
         const key = metaKey(it.url, mode);
         const meta = metaCache.get(key);
         // 仅当没有有效缓存、且不在失败闸门/在途请求里时，才自动拉取一次（拿到后重绘）。
@@ -607,23 +688,32 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       }
       grid.appendChild(cell);
     }
+    renderPager();
   }
 
   /* ---------------- 拨号编辑 ---------------- */
 
+  /** 保存/删除当前页第 index 格的站点；草稿新页在首次保存成功后才真正落盘 */
   async function saveDial(index: number, item: MbSpeedDialItem | null): Promise<void> {
     const snap = store.snapshot;
     if (!snap) return;
-    const cfg: MbConfig = { ...snap.config, speedDial: [...snap.config.speedDial] };
+    const wasDraft = store.dialDraft;
+    const pages: MbSpeedDialItem[][] = dialPages().map((g) => [...g]);
+    if (item && wasDraft) pages.push([]); // 草稿页首次落库：追加到最后一页之后
+    const page = pages[store.dialPage];
+    if (!page) return;
     if (item) {
-      while (cfg.speedDial.length <= index) cfg.speedDial.push({ title: "", url: "" });
-      cfg.speedDial[index] = item;
-      cfg.speedDial = cfg.speedDial.slice(0, 9);
+      while (page.length <= index) page.push({ title: "", url: "" });
+      page[index] = item;
+      page.length = Math.min(page.length, 9);
     } else {
-      cfg.speedDial.splice(index, 1);
+      page.splice(index, 1);
     }
+    const cfg: MbConfig = { ...snap.config, dialGroups: pages };
     try {
       store.snapshot = await api.mbConfigSet(cfg);
+      if (item && wasDraft) store.dialDraft = false; // 落盘成功才离开草稿态（失败可重试）
+      // 后端 normalize 会去掉空页（第 1 页除外）→ 页码可能越界，renderHome 内会钳回
       renderHome();
     } catch (e) {
       toast(`保存失败: ${e}`, true);
@@ -949,7 +1039,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     if (want) syncBounds();
   }
 
-  /* ---------------- 放大浮层（透明玻璃背景 + 75vw × 80vh 舞台） ---------------- */
+  /* ---------------- 放大浮层（透明玻璃背景 + 82vw × 86vh 舞台） ---------------- */
 
   let expandOverlay: HTMLElement | null = null;
 

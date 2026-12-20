@@ -59,6 +59,16 @@ pub struct SpeedDialItem {
     pub url: String,
 }
 
+/// 每页九宫格的格子数。
+const DIAL_PAGE_SIZE: usize = 9;
+/// 九宫格最多几页（用户裁定）。
+const MAX_DIAL_PAGES: usize = 9;
+
+/// 一组九宫格是否为空页：没有任何带网址的站点（占位/仅标题不算内容）。
+fn dial_group_empty(g: &[SpeedDialItem]) -> bool {
+    !g.iter().any(|it| !it.url.is_empty())
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct MbConfig {
@@ -74,8 +84,13 @@ pub struct MbConfig {
     pub search_template: String,
     #[serde(default = "default_true")]
     pub adblock_enabled: bool,
+    /// 九宫格分页：每页最多 9 个站点、最多 9 页；第一页固定存在，其余空页由 normalize 去掉。
     #[serde(default)]
-    pub speed_dial: Vec<SpeedDialItem>,
+    pub dial_groups: Vec<Vec<SpeedDialItem>>,
+    /// 旧版单页九宫格字段（只读兼容）：旧 minibrowser.json 只有 speedDial，
+    /// 载入时由 normalize 迁移进 dial_groups 的第一页，此后不再写回磁盘。
+    #[serde(rename = "speedDial", default, skip_serializing)]
+    pub legacy_speed_dial: Vec<SpeedDialItem>,
     /// 设备模式："pc" | "mobile"（仅影响 User-Agent：手机端让站点下发移动版页面）
     #[serde(default = "default_device_mode")]
     pub device_mode: String,
@@ -114,7 +129,8 @@ impl Default for MbConfig {
             search_engine: default_search_engine(),
             search_template: default_search_template(),
             adblock_enabled: true,
-            speed_dial: Vec::new(),
+            dial_groups: Vec::new(),
+            legacy_speed_dial: Vec::new(),
             device_mode: default_device_mode(),
             dial_visual: default_dial_visual(),
         }
@@ -143,10 +159,30 @@ impl MbConfig {
         if !matches!(self.dial_visual.as_str(), "page" | "icon") {
             self.dial_visual = default_dial_visual();
         }
-        self.speed_dial.truncate(9);
-        for it in &mut self.speed_dial {
-            it.title = it.title.trim().to_string();
-            it.url = it.url.trim().to_string();
+        // 九宫格分页：旧版单页 speedDial 迁移为 dialGroups 第 1 页（只迁一次，之后该字段恒空）
+        if self.dial_groups.is_empty() && !self.legacy_speed_dial.is_empty() {
+            self.dial_groups.push(std::mem::take(&mut self.legacy_speed_dial));
+        }
+        self.legacy_speed_dial.clear();
+        self.dial_groups.truncate(MAX_DIAL_PAGES);
+        for g in &mut self.dial_groups {
+            g.truncate(DIAL_PAGE_SIZE);
+            for it in g.iter_mut() {
+                it.title = it.title.trim().to_string();
+                it.url = it.url.trim().to_string();
+            }
+        }
+        // 空页裁剪：第一页永远保留；其余页面只要没有带网址的站点就自动去掉（保序）
+        let mut i = 1;
+        while i < self.dial_groups.len() {
+            if dial_group_empty(&self.dial_groups[i]) {
+                self.dial_groups.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if self.dial_groups.is_empty() {
+            self.dial_groups.push(Vec::new());
         }
     }
 }
@@ -1973,13 +2009,31 @@ async fn capture_page_thumb(app: &tauri::AppHandle, url: String) -> Option<Strin
     let _permit = shot_slots().acquire().await.ok()?;
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
     let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
-    let dispatch = app.run_on_main_thread(move || {
-        crate::mbthumb::start_shot(&url, move |res| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(res);
-            }
-        });
-    });
+    let ua = ua_for(&load_config().device_mode);
+    // 共享上下文：主 WebView 的 WebContext 与所有 mb-* 浏览 WebView 是同一个
+    // （共用 data_directory = 应用数据目录），cookie / localStorage / 站点存储共享。
+    // 截图 WebView 挂在同一上下文上 → 截到的是用户已登录的页面，而不是空白会话的登录页。
+    // WebContext 是 !Send 的 GTK 对象，取用与建视图必须在同一次主线程回调里完成：
+    // with_webview 本身就是把闭包投递到 GTK 主线程执行。
+    let dispatch = match app.get_webview("main") {
+        Some(mwv) => mwv.with_webview(move |pw| {
+            use webkit2gtk::WebViewExt;
+            let ctx = pw.inner().context();
+            crate::mbthumb::start_shot(&url, &ua, ctx.as_ref(), move |res| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(res);
+                }
+            });
+        }),
+        None => app.run_on_main_thread(move || {
+            // 拿不到主 WebView（异常路径）：退回 ephemeral 空白上下文，照常截但不带登录态
+            crate::mbthumb::start_shot(&url, &ua, None, move |res| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(res);
+                }
+            });
+        }),
+    };
     if dispatch.is_err() {
         return None;
     }
@@ -2400,7 +2454,8 @@ mod tests {
             search_engine: "nope".into(),
             search_template: "https://e.com/?q={q}".into(),
             adblock_enabled: true,
-            speed_dial: (0..12).map(|i| SpeedDialItem { title: format!(" t{i} "), url: " u ".into() }).collect(),
+            dial_groups: Vec::new(),
+            legacy_speed_dial: (0..12).map(|i| SpeedDialItem { title: format!(" t{i} "), url: " u ".into() }).collect(),
             device_mode: "tablet".into(),
             dial_visual: "video".into(),
         };
@@ -2408,12 +2463,59 @@ mod tests {
         assert_eq!(c.home_mode, "speedDial");
         assert_eq!(c.home_url, "https://x.com");
         assert_eq!(c.search_engine, "bing");
-        assert_eq!(c.speed_dial.len(), 9);
-        assert_eq!(c.speed_dial[0].title, "t0");
+        assert_eq!(c.dial_groups.len(), 1);
+        assert_eq!(c.dial_groups[0].len(), 9);
+        assert_eq!(c.dial_groups[0][0].title, "t0");
+        assert!(c.legacy_speed_dial.is_empty());
         assert_eq!(c.device_mode, "pc", "非法设备模式回退 pc");
         assert_eq!(c.dial_visual, "page", "非法九宫格视觉来源回退 page");
         assert_eq!(ua_for("mobile"), UA_MOBILE);
         assert_eq!(ua_for("pc"), UA);
+    }
+
+    #[test]
+    fn dial_groups_normalize_pages() {
+        let item = |u: &str| SpeedDialItem { title: String::new(), url: u.into() };
+        // 10 页 → 截到 9 页；第 2 页整体超 9 → 截到 9；空页（无任一有效网址）在该页之后被去掉
+        let mut groups: Vec<Vec<SpeedDialItem>> = (0..10)
+            .map(|p| (0..10).map(|i| item(&format!("https://p{p}.x/{i}"))).collect())
+            .collect();
+        groups[2] = vec![SpeedDialItem { title: " 只填标题 ".into(), url: "  ".into() }];
+        let mut c = MbConfig { dial_groups: groups, ..MbConfig::default() };
+        c.normalize();
+        assert_eq!(c.dial_groups.len(), 8, "空页去掉 + 超 9 页被截断: {}", c.dial_groups.len());
+        assert_eq!(c.dial_groups[0].len(), 9);
+        assert_eq!(c.dial_groups[1].len(), 9);
+        assert_eq!(c.dial_groups[1][3].url, "https://p1.x/3");
+        // 原第 3 页（占位空页）被删 → 原第 4 页顺位到下标 2
+        assert_eq!(c.dial_groups[2][0].url, "https://p3.x/0");
+
+        // 第一页固定存在：全空配置 normalize 后留下一个空页（不是 0 页）
+        let mut empty = MbConfig { dial_groups: vec![Vec::new(), Vec::new()], ..MbConfig::default() };
+        empty.normalize();
+        assert_eq!(empty.dial_groups.len(), 1);
+        assert!(empty.dial_groups[0].is_empty());
+    }
+
+    #[test]
+    fn legacy_speed_dial_migrates_into_first_group_and_is_not_rewritten() {
+        // 旧版 minibrowser.json：只有 speedDial 字段，没有 dialGroups
+        let old = r#"{"homeMode":"speedDial","speedDial":[{"title":"A","url":"https://a.com"}],"dialVisual":"page"}"#;
+        let mut c: MbConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(c.dial_groups.len(), 0);
+        assert_eq!(c.legacy_speed_dial.len(), 1);
+        c.normalize();
+        assert_eq!(c.dial_groups.len(), 1);
+        assert_eq!(c.dial_groups[0][0].url, "https://a.com");
+        // 写回格式：只有 dialGroups，不再输出旧 speedDial 字段
+        let out = serde_json::to_string(&c).unwrap();
+        assert!(out.contains("\"dialGroups\""));
+        assert!(!out.contains("\"speedDial\":"), "旧字段不应再写回: {out}");
+        // 再读一次（round-trip）：不会再被当旧数据
+        let mut c2: MbConfig = serde_json::from_str(&out).unwrap();
+        c2.normalize();
+        assert_eq!(c2.dial_groups.len(), 1);
+        assert_eq!(c2.dial_groups[0][0].title, "A");
     }
 
     #[test]
