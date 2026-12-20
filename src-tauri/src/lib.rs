@@ -3060,8 +3060,12 @@ pub fn run() {
                     }
                 }
             }
-            // 原生毛玻璃：macOS vibrancy / Windows acrylic；Linux 依赖合成器(KDE 等)对
-            // 透明窗口的模糊规则，应用内另有 CSS backdrop 层保证可读性。
+            // 原生毛玻璃：macOS vibrancy；Linux 依赖合成器(KDE 等)对透明窗口的模糊规则，
+            // 应用内另有 CSS backdrop 层保证可读性。
+            // Windows 刻意不启用原生 acrylic：系统背景铺在整个 HWND 矩形上、不理解
+            // 应用内 CSS 圆角 —— Win10（SWCA 丙烯酸）四角露出方形灰底，Win11（DWM
+            // system backdrop）圆角半径与 CSS 不一致、留下一圈细灰边；且壁纸档的
+            // 液态玻璃全部由 CSS backdrop-filter 在应用内采样，不依赖它。
             #[cfg(target_os = "macos")]
             let _ = window_vibrancy::apply_vibrancy(
                 &window,
@@ -3069,8 +3073,6 @@ pub fn run() {
                 None,
                 None,
             );
-            #[cfg(target_os = "windows")]
-            let _ = window_vibrancy::apply_acrylic(&window, Some((18, 18, 18, 120)));
 
             // 恢复窗口尺寸/位置（自研，尺寸钳制到显示器并集内）；需要最大化时（上次退出为
             // 最大化，或全新安装无历史状态）在窗口几何稳定后探测恢复最大化——避免 WM 把
