@@ -5188,6 +5188,110 @@ input[type="checkbox"] {
 .mb-list-addrow { margin-top: 6px; }
 .mb-list-del { flex: 0 0 auto; }
 
+/* 清除浏览数据（设置弹窗内）：常规路径 = 时间范围 + 清除缓存；details 展开深度清理 */
+.mb-data-summary {
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--term-fg) 65%, transparent);
+  margin-bottom: 6px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.mb-data-summary.error { color: #e06c75; }
+.mb-data-simple {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.mb-data-simple .mb-data-range { flex: 0 1 132px; }
+.mb-data-more {
+  margin-top: 4px;
+  border-top: 1px dashed color-mix(in srgb, var(--term-fg) 14%, transparent);
+  padding-top: 6px;
+}
+.mb-data-more > summary {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--term-fg) 62%, transparent);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  padding: 2px 0;
+}
+.mb-data-more > summary:hover { color: var(--accent); }
+.mb-data-kinds { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.mb-data-kind {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 1px;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--term-fg) 4%, transparent);
+  cursor: pointer;
+}
+.mb-data-kind.danger .mb-data-kind-name { color: #e0a070; }
+.mb-data-kind-size {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--term-fg) 55%, transparent);
+}
+.mb-data-kind-hint {
+  grid-column: 2 / -1;
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--term-fg) 45%, transparent);
+  line-height: 1.4;
+}
+.mb-idb-block { margin: 4px 0 6px; }
+.mb-idb-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+.mb-idb-title {
+  flex: 1 1 auto;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--term-fg) 70%, transparent);
+}
+.mb-idb-sites {
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--term-fg) 12%, transparent);
+  border-radius: 6px;
+  padding: 2px 4px;
+}
+.mb-idb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 2px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.mb-idb-row:hover { background: color-mix(in srgb, var(--term-fg) 5%, transparent); }
+.mb-idb-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mb-idb-size {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--term-fg) 50%, transparent);
+}
+.mb-data-warn {
+  font-size: 10.5px;
+  color: #e0a070;
+  line-height: 1.5;
+  margin: 2px 0 6px;
+}
+.mb-data-runrow { display: flex; justify-content: flex-end; }
+.mb-data-fallback .mb-set-row { margin-bottom: 4px; }
+.mb-data-fallback .btn.danger { border-color: #e06c75; color: #e06c75; }
+
 /* 迷你浏览器块：唯一视口型组件（主页九宫格 / 子 webview 区域需要确定高度；
    .side-block 默认 flex:0 0 auto 会塌成 0），默认占侧栏 55%（用户裁定）。
    ⚠ 高度必须用「定高」而不是 flex:1 1 auto + max-height： #side-body 是可滚动的
@@ -5295,6 +5399,136 @@ input[type="checkbox"] {
 .mb-expand-stage .mb-dial-add {
   font-size: clamp(22px, calc(var(--mb-dial-size) * 0.24), 38px);
 }
+
+/* 新标签页（九宫格）右下角：清除浏览数据入口 + 弹出的快速清除组件。
+   按钮挂在 .mb-viewport 上（不是九宫格内部），位置在整块页面的右下角。 */
+.mb-clear-fab {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 12;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--term-fg) 16%, transparent);
+  background: color-mix(in srgb, var(--term-bg) 72%, transparent);
+  color: color-mix(in srgb, var(--term-fg) 62%, transparent);
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.mb-clear-fab[hidden] { display: none; }
+.mb-clear-fab:hover,
+.mb-clear-fab.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.mb-clear-pop {
+  position: absolute;
+  right: 8px;
+  bottom: 38px;
+  z-index: 13;
+  width: min(230px, calc(100% - 16px));
+  border: 1px solid var(--mat-rim);
+  border-radius: 8px;
+  box-shadow: var(--mat-shadow);
+  background: color-mix(in srgb, var(--term-bg) 90%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  padding: 8px 10px;
+  box-sizing: border-box;
+  font-family: var(--ui-font);
+  font-size: 11.5px;
+  color: var(--term-fg);
+  outline: none;
+}
+.mb-clear-pop[hidden] { display: none; }
+.mb-clear-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.mb-clear-pop-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--term-fg) 88%, transparent);
+}
+.mb-clear-pop-close {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: color-mix(in srgb, var(--term-fg) 55%, transparent);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mb-clear-pop-close:hover { color: var(--term-fg); background: color-mix(in srgb, var(--term-fg) 10%, transparent); }
+.mb-clear-pop-body[hidden] { display: none; }
+.mb-clear-pop-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--term-fg) 65%, transparent);
+}
+.mb-clear-pop-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  box-sizing: border-box;
+  font-family: var(--ui-font);
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--term-fg) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--term-fg) 18%, transparent);
+  color: var(--term-fg);
+  outline: none;
+}
+.mb-clear-pop-select:focus { border-color: var(--accent); }
+.mb-clear-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.mb-clear-opt input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  cursor: pointer;
+}
+.mb-clear-pop-note {
+  font-size: 10px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--term-fg) 45%, transparent);
+  margin: 4px 0 0;
+}
+.mb-clear-unsupported {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #e0a070;
+}
+.mb-clear-unsupported[hidden] { display: none; }
+.mb-clear-pop-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.mb-clear-pop-foot[hidden] { display: none; }
 
 /* ==========================================================================
    图片轮播（侧栏叶子组件）—— 舞台 / 双层缓冲 / 切换方式 / 动态特效 / 设置弹窗

@@ -288,6 +288,51 @@ export interface MbSiteMeta {
   fetchedAt: number;
 }
 
+/** 清除浏览数据：可选类别（后端 DataKind） */
+export type MbDataKind = "cache" | "cookies" | "localstorage" | "indexeddb" | "other";
+
+/** 清除浏览数据：按站点的数据明细（来自 WebKit WebsiteDataManager.fetch） */
+export interface MbDataSite {
+  site: string;
+  cache: number;
+  localStorage: number;
+  indexedDb: number;
+  cookies: number;
+  /** WebKit 对 COOKIES 的 size 恒为 0 → 用该标记表示此站点有 Cookie */
+  hasCookies: boolean;
+  other: number;
+}
+
+/** 清除浏览数据：概览 */
+export interface MbDataOverview {
+  cacheBytes: number;
+  cookieBytes: number;
+  /** 含 Cookie 的站点数（WebKit 不提供 Cookie 字节数） */
+  cookieSites: number;
+  localStorageBytes: number;
+  indexedDbBytes: number;
+  otherBytes: number;
+  sites: MbDataSite[];
+  /** true = 支持按类型/时间/站点精细清理（Linux WebKitGTK）；false = 只支持整体清理 */
+  granular: boolean;
+}
+
+/** 清除浏览数据：请求 */
+export interface MbClearRequest {
+  kinds: MbDataKind[];
+  /** 时间范围（小时，0 = 全部；仅对缓存/其他类型生效） */
+  hours: number;
+  /** IndexedDB 深度清理勾选的站点（空 = 全部） */
+  idbSites: string[];
+}
+
+/** 清除浏览数据：结果 */
+export interface MbClearResult {
+  freedBytes: number;
+  clearedSites: string[];
+  notes: string[];
+}
+
 /** 抽屉容器子项：叶子组件 + 折叠态（仅 side/funcpage 槽位） */
 export interface SideDrawerChild {
   kind: SideLeafKind;

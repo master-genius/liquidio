@@ -4,6 +4,7 @@ pub mod diag;
 pub mod error;
 pub mod fs;
 pub mod minibrowser;
+pub mod mbdata;
 pub mod notes;
 pub mod photos;
 pub mod settings;
@@ -3172,6 +3173,8 @@ pub fn run() {
             minibrowser::mb_view_close,
             minibrowser::mb_view_state,
             minibrowser::mb_site_meta,
+            mbdata::mb_data_overview,
+            mbdata::mb_data_clear,
             ssh_connect,
             ssh_disconnect,
             conn_has_transfers,

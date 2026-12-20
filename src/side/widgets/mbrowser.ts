@@ -20,9 +20,18 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { api, type MbStateEvent } from "../../ipc";
-import type { MbConfig, MbList, MbSiteMeta, MbSnapshot, MbSpeedDialItem } from "../../types";
+import type {
+  MbConfig,
+  MbDataKind,
+  MbDataOverview,
+  MbDataSite,
+  MbList,
+  MbSiteMeta,
+  MbSnapshot,
+  MbSpeedDialItem,
+} from "../../types";
 import type { SideWidgetCtx, SideWidgetHandle } from "../registry";
-import { confirmDialog, toast } from "../../ui";
+import { confirmDialog, formatSize, toast } from "../../ui";
 
 /* ---------------- 模块级 store（跨重建保留） ---------------- */
 
@@ -266,6 +275,137 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
   pager.className = "mb-dial-pager";
   home.append(homeHead, grid, pager);
   viewport.appendChild(home);
+
+  /* ---- 新标签页右下角：清除浏览数据（图标按钮 → 弹出快速清除选项组件） ---- */
+  const clearFab = document.createElement("button");
+  clearFab.type = "button";
+  clearFab.className = "mb-clear-fab";
+  clearFab.title = "清除浏览数据";
+  clearFab.hidden = true;
+  clearFab.innerHTML =
+    '<svg viewBox="0 0 14 14" width="13" height="13">' +
+    '<path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" d="M2.6 3.7h8.8M5.4 3.7V2.4h3.2v1.3M3.9 3.7l.45 7.7a.7.7 0 00.7.65h3.9a.7.7 0 00.7-.65l.45-7.7"/>' +
+    '<path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" d="M5.9 5.9v4.2M8.1 5.9v4.2"/></svg>';
+  const clearPop = document.createElement("div");
+  clearPop.className = "mb-clear-pop";
+  clearPop.tabIndex = -1; // 可聚焦：打开时聚焦，保证 Esc 能关闭（焦点不在子元素时也能收到 keydown）
+  clearPop.hidden = true;
+  clearPop.innerHTML = `
+    <div class="mb-clear-pop-head">
+      <span class="mb-clear-pop-title">清除浏览数据</span>
+      <button type="button" class="mb-clear-pop-close" title="关闭">×</button>
+    </div>
+    <div class="mb-clear-pop-body">
+      <div class="mb-clear-pop-range">
+        <span>时间范围</span>
+        <select class="mb-clear-pop-select">
+          <option value="0">全部时间</option>
+          <option value="1">最近 1 小时</option>
+          <option value="24">最近 24 小时</option>
+          <option value="168">最近 7 天</option>
+          <option value="672">最近 4 周</option>
+        </select>
+      </div>
+      <label class="mb-clear-opt"><input type="checkbox" value="cache" checked> 缓存的图片和文件</label>
+      <label class="mb-clear-opt"><input type="checkbox" value="cookies"> Cookie</label>
+      <label class="mb-clear-opt"><input type="checkbox" value="localstorage"> localStorage</label>
+      <label class="mb-clear-opt"><input type="checkbox" value="indexeddb"> IndexedDB</label>
+      <div class="mb-clear-pop-note">Cookie、localStorage、IndexedDB 可能保存登录态与 token，默认不勾选。</div>
+      <div class="mb-clear-unsupported" hidden>当前平台只支持在「设置 → 清除浏览数据」中整体清理。</div>
+    </div>
+    <div class="mb-clear-pop-foot">
+      <button type="button" class="btn tiny primary mb-clear-do">清除数据</button>
+    </div>`;
+  viewport.append(clearFab, clearPop);
+
+  const clearOpts = Array.from(clearPop.querySelectorAll<HTMLInputElement>(".mb-clear-opt input"));
+  const clearRange = clearPop.querySelector(".mb-clear-pop-select") as HTMLSelectElement;
+  const clearDo = clearPop.querySelector(".mb-clear-do") as HTMLButtonElement;
+  const clearClose = clearPop.querySelector(".mb-clear-pop-close") as HTMLButtonElement;
+  const clearBody = clearPop.querySelector(".mb-clear-pop-body") as HTMLElement;
+  const clearFoot = clearPop.querySelector(".mb-clear-pop-foot") as HTMLElement;
+  const clearUnsupported = clearPop.querySelector(".mb-clear-unsupported") as HTMLElement;
+  let clearPopOpen = false;
+  /** 平台清理能力缓存：null = 尚未确认（首次打开时问后端 overview.granular） */
+  let clearGranular: boolean | null = null;
+
+  function onClearOutside(e: MouseEvent): void {
+    const n = e.target as Node;
+    if (clearPop.contains(n) || clearFab.contains(n)) return;
+    closeClearPop();
+  }
+
+  function closeClearPop(): void {
+    if (!clearPopOpen) return;
+    clearPopOpen = false;
+    clearPop.hidden = true;
+    clearFab.classList.remove("active");
+    document.removeEventListener("mousedown", onClearOutside, true);
+  }
+
+  function applyClearUnsupported(): void {
+    clearBody.hidden = true;
+    clearFoot.hidden = true;
+    clearUnsupported.hidden = false;
+  }
+
+  function openClearPop(): void {
+    clearPopOpen = true;
+    clearPop.hidden = false;
+    clearFab.classList.add("active");
+    // 每次打开重置为默认：只勾「缓存」——Cookie / localStorage / IndexedDB 默认不选
+    clearRange.value = "0";
+    for (const o of clearOpts) o.checked = o.value === "cache";
+    clearBody.hidden = false;
+    clearFoot.hidden = false;
+    clearUnsupported.hidden = true;
+    clearPop.focus();
+    window.setTimeout(() => document.addEventListener("mousedown", onClearOutside, true), 0);
+    // 非 Linux 平台只有「整体清理」能力：quick 组件不可用，提示去设置里操作
+    if (clearGranular === null) {
+      void api
+        .mbDataOverview()
+        .then((ov) => {
+          clearGranular = ov.granular;
+          if (!ov.granular && clearPopOpen) applyClearUnsupported();
+        })
+        .catch(() => {
+          clearGranular = true; // 读概览失败不阻塞快速清理
+        });
+    } else if (!clearGranular) {
+      applyClearUnsupported();
+    }
+  }
+
+  clearFab.addEventListener("click", () => {
+    if (clearPopOpen) closeClearPop();
+    else openClearPop();
+  });
+  clearClose.addEventListener("click", () => closeClearPop());
+  clearPop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeClearPop();
+    }
+  });
+  clearDo.addEventListener("click", () => {
+    const kinds = clearOpts.filter((o) => o.checked).map((o) => o.value as MbDataKind);
+    if (kinds.length === 0) {
+      toast("请至少选择一项要清除的数据", true);
+      return;
+    }
+    const hours = Number(clearRange.value) || 0;
+    // 快速清理的 IndexedDB 语义 = 全部站点（idbSites 传空数组）
+    void api
+      .mbDataClear({ kinds, hours, idbSites: [] })
+      .then((r) => {
+        const parts = [`已清除 ${formatSize(r.freedBytes)}`];
+        for (const n of r.notes) parts.push(n);
+        toast(parts.join("；"));
+        closeClearPop();
+      })
+      .catch((e) => toast(String(e), true));
+  });
 
   root.append(tabbar, navbar, viewport);
   tabbar.append(tablistBtn, tabstrip, newTabBtn);
@@ -595,7 +735,12 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     const t = activeTab();
     const onHome = !t || !t.url;
     home.hidden = !onHome;
-    if (!onHome) return;
+    // 右下角清除按钮只在九宫格（新标签页）上显示；离开主页时同时收起弹层
+    clearFab.hidden = !onHome;
+    if (!onHome) {
+      closeClearPop();
+      return;
+    }
     normalizePageState();
     editBtn.textContent = store.dialEditing ? "完成" : "编辑";
     const items = currentDialItems();
@@ -815,6 +960,44 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
           </div>
           <div class="mb-hint">页面缩略图用隐藏浏览器截取站点真实首屏并缓存（无则回退图标）；站点图标只抓 favicon、更省流量。图标/缩略图只在首次抓取与手动点更新时拉取</div>
         </section>
+        <section class="mb-set-sec mb-data-sec">
+          <h4>清除浏览数据</h4>
+          <div class="mb-data-summary">正在读取数据占用…</div>
+          <div class="mb-data-simple">
+            <select class="mb-set-input mb-data-range" title="时间范围只对缓存生效">
+              <option value="0">全部时间</option>
+              <option value="1">最近 1 小时</option>
+              <option value="24">最近 24 小时</option>
+              <option value="168">最近 7 天</option>
+              <option value="672">最近 4 周</option>
+            </select>
+            <button type="button" class="btn tiny primary mb-data-quick">清除缓存</button>
+          </div>
+          <details class="mb-data-more">
+            <summary>深度清理（Cookie / localStorage / IndexedDB…）</summary>
+            <div class="mb-data-kinds"></div>
+            <div class="mb-idb-block" hidden>
+              <div class="mb-idb-head">
+                <span class="mb-idb-title">IndexedDB 站点</span>
+                <button type="button" class="btn tiny mb-idb-all">全选</button>
+                <button type="button" class="btn tiny mb-idb-none">全不选</button>
+              </div>
+              <div class="mb-idb-sites"></div>
+            </div>
+            <div class="mb-data-warn">Cookie、localStorage、IndexedDB 可能保存登录态与 token，清除后需要重新登录。</div>
+            <div class="mb-data-runrow">
+              <button type="button" class="btn tiny primary mb-data-run">清除所选数据</button>
+            </div>
+          </details>
+          <div class="mb-data-fallback" hidden>
+            <div class="mb-set-row">
+              <button type="button" class="btn tiny mb-data-clear-cookies">清除 Cookie</button>
+              <button type="button" class="btn tiny primary mb-data-clear-all">清除全部浏览数据</button>
+            </div>
+            <div class="mb-hint">当前平台只提供整体清理接口：清除全部会同时清掉 Cookie、localStorage 与 IndexedDB，请谨慎操作。</div>
+          </div>
+          <div class="mb-hint">「清除缓存」只清临时网页缓存（体积最大，不影响登录）。时间范围只对缓存 / 其他站点数据生效；Cookie 与存储类数据总是整体清除。</div>
+        </section>
         <section class="mb-set-sec">
           <h4>广告过滤</h4>
           <label class="mb-check"><input type="checkbox" class="mb-adblock-enabled"> 启用广告过滤</label>
@@ -842,6 +1025,206 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     const filterStatus = q<HTMLElement>(".mb-filter-status");
     const listsBox = q<HTMLElement>(".mb-lists");
     const listSrc = q<HTMLInputElement>(".mb-list-src");
+
+    /* ---- 清除浏览数据 ---- */
+    const dataSummary = q<HTMLElement>(".mb-data-summary");
+    const dataRange = q<HTMLSelectElement>(".mb-data-range");
+    const dataQuick = q<HTMLButtonElement>(".mb-data-quick");
+    const dataMore = q<HTMLDetailsElement>(".mb-data-more");
+    const dataKinds = q<HTMLElement>(".mb-data-kinds");
+    const idbBlock = q<HTMLElement>(".mb-idb-block");
+    const idbSitesBox = q<HTMLElement>(".mb-idb-sites");
+    const idbAll = q<HTMLButtonElement>(".mb-idb-all");
+    const idbNone = q<HTMLButtonElement>(".mb-idb-none");
+    const dataRun = q<HTMLButtonElement>(".mb-data-run");
+    const dataFallback = q<HTMLElement>(".mb-data-fallback");
+    const dataClearCookies = q<HTMLButtonElement>(".mb-data-clear-cookies");
+    const dataClearAll = q<HTMLButtonElement>(".mb-data-clear-all");
+    // 深度清理的勾选状态（overview 返回后重建；只由用户动作改写）
+    const dataSel = {
+      ov: null as MbDataOverview | null,
+      kinds: new Set<MbDataKind>(["cache"]),
+      idbSites: new Set<string>(),
+      sites: [] as MbDataSite[],
+      granular: true,
+    };
+    const KIND_LABEL: { k: MbDataKind; label: string; hint: string; danger?: boolean }[] = [
+      { k: "cache", label: "缓存", hint: "网页资源临时缓存（图片/脚本/样式等），体积最大，不清登录态" },
+      { k: "other", label: "其他站点数据", hint: "sessionStorage、Service Worker、HSTS、DOM 缓存等" },
+      { k: "cookies", label: "Cookie", hint: "登录态常存于此，清除后多数站点需要重新登录", danger: true },
+      { k: "localstorage", label: "localStorage", hint: "站点本地键值存储，常存 token；清除后可能需要重新登录", danger: true },
+      { k: "indexeddb", label: "IndexedDB", hint: "站点本地数据库；可展开按站点逐一选择", danger: true },
+    ];
+    const kindBytes = (k: MbDataKind, ov: MbDataOverview): number => {
+      switch (k) {
+        case "cache": return ov.cacheBytes;
+        case "cookies": return ov.cookieBytes;
+        case "localstorage": return ov.localStorageBytes;
+        case "indexeddb": return ov.indexedDbBytes;
+        case "other": return ov.otherBytes;
+      }
+    };
+    const selectedIdbSites = (): string[] => {
+      // 只返回「仍存在于当前站点列表」的已勾选项
+      return dataSel.sites
+        .filter((s) => s.indexedDb > 0 && dataSel.idbSites.has(s.site))
+        .map((s) => s.site);
+    };
+    const renderIdbSites = () => {
+      idbSitesBox.textContent = "";
+      const sites = dataSel.sites.filter((s) => s.indexedDb > 0).sort((a, b) => b.indexedDb - a.indexedDb);
+      if (sites.length === 0) {
+        const e = document.createElement("div");
+        e.className = "mb-hint";
+        e.textContent = "没有 IndexedDB 数据";
+        idbSitesBox.appendChild(e);
+        return;
+      }
+      for (const s of sites) {
+        const row = document.createElement("label");
+        row.className = "mb-idb-row";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = dataSel.idbSites.has(s.site);
+        chk.addEventListener("change", () => {
+          if (chk.checked) dataSel.idbSites.add(s.site);
+          else dataSel.idbSites.delete(s.site);
+        });
+        const name = document.createElement("span");
+        name.className = "mb-idb-name";
+        name.textContent = s.site;
+        name.title = s.site;
+        const size = document.createElement("span");
+        size.className = "mb-idb-size";
+        size.textContent = formatSize(s.indexedDb);
+        row.append(chk, name, size);
+        idbSitesBox.appendChild(row);
+      }
+    };
+    const renderDataKinds = () => {
+      dataKinds.textContent = "";
+      const ov = dataSel.ov;
+      if (!ov) return;
+      for (const it of KIND_LABEL) {
+        const row = document.createElement("label");
+        row.className = "mb-data-kind" + (it.danger ? " danger" : "");
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = dataSel.kinds.has(it.k);
+        const name = document.createElement("span");
+        name.className = "mb-data-kind-name";
+        name.textContent = it.label;
+        const size = document.createElement("span");
+        size.className = "mb-data-kind-size";
+        size.textContent = it.k === "cookies" ? `${ov.cookieSites} 个站点` : formatSize(kindBytes(it.k, ov));
+        chk.addEventListener("change", () => {
+          if (chk.checked) dataSel.kinds.add(it.k);
+          else dataSel.kinds.delete(it.k);
+          if (it.k === "indexeddb") idbBlock.hidden = !chk.checked;
+        });
+        const hint = document.createElement("div");
+        hint.className = "mb-data-kind-hint";
+        hint.textContent = it.hint;
+        row.append(chk, name, size, hint);
+        dataKinds.appendChild(row);
+      }
+      idbBlock.hidden = !dataSel.kinds.has("indexeddb");
+    };
+    const loadDataOverview = async (keepSel = false) => {
+      try {
+        const ov = await api.mbDataOverview();
+        dataSel.ov = ov;
+        if (!ov.granular) {
+          dataSel.granular = false;
+          dataSummary.textContent = "当前平台只提供整体清理，无法列出各站点占用。";
+          dataMore.hidden = true;
+          dataRange.hidden = true;
+          dataQuick.hidden = true;
+          dataFallback.hidden = false;
+          return;
+        }
+        dataSel.granular = true;
+        dataSummary.textContent =
+          `缓存 ${formatSize(ov.cacheBytes)} · Cookie ${ov.cookieSites} 个站点 · ` +
+          `localStorage ${formatSize(ov.localStorageBytes)} · IndexedDB ${formatSize(ov.indexedDbBytes)}` +
+          (ov.otherBytes > 0 ? ` · 其他 ${formatSize(ov.otherBytes)}` : "");
+        dataSel.sites = ov.sites;
+        if (!keepSel) dataSel.idbSites.clear(); // 默认不勾选任何 IndexedDB 站点（需用户主动勾选才清）
+        // 若之前勾选的站点已不存在（已被清掉），从勾选集里剔除
+        const alive = new Set(ov.sites.filter((s) => s.indexedDb > 0).map((s) => s.site));
+        for (const name of [...dataSel.idbSites]) {
+          if (!alive.has(name)) dataSel.idbSites.delete(name);
+        }
+        renderDataKinds();
+        renderIdbSites();
+      } catch (e) {
+        dataSummary.textContent = `读取数据占用失败: ${e}`;
+        dataSummary.classList.add("error");
+      }
+    };
+    const runClear = async (kinds: MbDataKind[], hours: number, idbSites: string[]) => {
+      try {
+        const r = await api.mbDataClear({ kinds, hours, idbSites });
+        const parts = [`已清除 ${formatSize(r.freedBytes)}`];
+        for (const n of r.notes) parts.push(n);
+        toast(parts.join("；"));
+        await loadDataOverview(true);
+      } catch (e) {
+        toast(String(e), true);
+      }
+    };
+    // 快速清除缓存：默认路径 —— 只清缓存（+ 时间范围），不碰 Cookie/localStorage/IndexedDB
+    dataQuick.addEventListener("click", () => {
+      void runClear(["cache"], Number(dataRange.value) || 0, []);
+    });
+    idbAll.addEventListener("click", () => {
+      for (const s of dataSel.sites) if (s.indexedDb > 0) dataSel.idbSites.add(s.site);
+      renderIdbSites();
+    });
+    idbNone.addEventListener("click", () => {
+      dataSel.idbSites.clear();
+      renderIdbSites();
+    });
+    dataRun.addEventListener("click", () => {
+      const kinds = KIND_LABEL.map((x) => x.k).filter((k) => dataSel.kinds.has(k));
+      if (kinds.length === 0) {
+        toast("请至少选择一项要清理的数据", true);
+        return;
+      }
+      const deep = kinds.some((k) => ["cookies", "localstorage", "indexeddb"].includes(k));
+      let idbSites: string[] = [];
+      if (dataSel.kinds.has("indexeddb")) {
+        idbSites = selectedIdbSites();
+        if (idbSites.length === 0) {
+          toast("已勾选 IndexedDB，但未选择任何站点", true);
+          return;
+        }
+      }
+      const hours = Number(dataRange.value) || 0;
+      const names = kinds.map((k) => KIND_LABEL.find((x) => x.k === k)!.label).join("、");
+      const doRun = async () => {
+        const ok = await confirmDialog(
+          "清除浏览数据",
+          `将清除：${names}${hours > 0 ? `（最近 ${hours} 小时）` : "（全部时间）"}。` +
+            (deep ? "\nCookie / 存储类数据清除后，相关站点可能需要重新登录。" : ""),
+        );
+        if (!ok) return;
+        await runClear(kinds, hours, idbSites);
+      };
+      void doRun();
+    });
+    // 非 Linux 平台兜底按钮：只做 Tauri 跨平台提供的整体清理
+    dataClearCookies.addEventListener("click", async () => {
+      const ok = await confirmDialog("清除 Cookie", "将清除全部 Cookie，相关站点可能需要重新登录。");
+      if (ok) void runClear(["cookies"], 0, []);
+    });
+    dataClearAll.addEventListener("click", async () => {
+      const ok = await confirmDialog(
+        "清除全部浏览数据",
+        "当前平台只提供整体清理：将清除 Cookie、localStorage、IndexedDB 与缓存，所有站点都需要重新登录。确定继续吗？",
+      );
+      if (ok) void runClear(["cache", "cookies", "localstorage", "indexeddb", "other"], 0, []);
+    });
 
     const fill = () => {
       const s = store.snapshot!;
@@ -966,6 +1349,10 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     });
     document.body.appendChild(overlay);
     fill();
+    // 清除浏览数据：打开设置时异步读一次占用概览（不阻塞弹窗显示）
+    dataSel.idbSites.clear(); // 默认不勾选任何 IndexedDB 站点（需用户主动勾选才清）
+    dataSel.kinds = new Set<MbDataKind>(["cache"]);
+    void loadDataOverview(false);
     refreshViews();
   }
 
@@ -1402,6 +1789,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
       }
       lastShown = null;
       if (currentHandlers === mine) currentHandlers = null;
+      closeClearPop();
       store.expanded = false;
       expandOverlay?.remove();
       expandOverlay = null;

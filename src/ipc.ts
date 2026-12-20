@@ -16,6 +16,9 @@ import type {
   SessionSnapshot,
   Settings,
   MbConfig,
+  MbClearRequest,
+  MbClearResult,
+  MbDataOverview,
   PhotoConfig,
   MbSnapshot,
   MbSiteMeta,
@@ -226,6 +229,10 @@ export const api = {
    *  force: true 跳过缓存重新抓取（手动刷新） */
   mbSiteMeta: (url: string, mode: "page" | "icon", force: boolean) =>
     invoke<MbSiteMeta>("mb_site_meta", { url, mode, force }),
+  /** 清除浏览数据：读取按类型汇总 + 按站点明细（Linux 走 WebKitGTK fetch） */
+  mbDataOverview: () => invoke<MbDataOverview>("mb_data_overview"),
+  /** 清除浏览数据：按类别 / 时间范围(小时) / IndexedDB 站点集合清理 */
+  mbDataClear: (req: MbClearRequest) => invoke<MbClearResult>("mb_data_clear", { req }),
 
   // ---------- 图片轮播（src-tauri/src/photos.rs） ----------
   photosGet: () => invoke<PhotoConfig>("photos_get"),
