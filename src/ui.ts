@@ -2,6 +2,7 @@
 
 import type { FileMeta, Preview } from "./types";
 import { followRect, type RectFollower } from "./overlayFollower";
+import { armMarquee } from "./marquee";
 
 // ---------- 自定义下拉（替代原生 select，避免 webkit2gtk 白底弹出列表不跟随主题）----------
 
@@ -654,7 +655,7 @@ export function showHimageViewer(
           ${items.length > 1 ? '<button class="btn iv-thumbs-toggle" data-act="thumbs" title="缩略图列表">▤</button>' : ""}
           ${items.length > 1 ? '<button class="btn iv-play-toggle" data-act="play" title="幻灯片播放">⏯</button>' : ""}
         </div>
-        <span class="preview-title"></span>
+        <span class="preview-title"><span class="iv-title-inner"></span></span>
         <div class="iv-tools">
           <button class="btn" data-act="out" title="缩小">−</button>
           <span class="iv-pct">--</span>
@@ -673,6 +674,30 @@ export function showHimageViewer(
     </div>`;
 
   const titleEl = overlay.querySelector(".preview-title") as HTMLElement;
+  const titleInner = overlay.querySelector(".iv-title-inner") as HTMLElement;
+  /**
+   * 上次量溢出时的 (可用宽度, 内容宽度)。两者都没变就不重装滚动 —— 否则每次回调都会
+   * 把动画重置回起点（停 1.2s 重来），而 ResizeObserver 在 observe 瞬间就会回调一次。
+   */
+  let titleClipW = -1;
+  let titleTextW = -1;
+  const remeasureTitle = (): void => {
+    if (!titleInner.textContent) return;
+    const cw = titleEl.clientWidth;
+    const tw = titleInner.scrollWidth;
+    if (cw === titleClipW && tw === titleTextW) return;
+    titleClipW = cw;
+    titleTextW = tw;
+    armMarquee(titleEl, titleInner);
+  };
+  // 可用宽度（最大化/还原、缩略图侧栏开关、窗口尺寸）与内容宽度（字体就绪/替换 → 字宽变化）
+  // 都可能变；inner 也要观察，否则首次测量落在 fallback 字体上就永远不装了
+  let titleRo: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    titleRo = new ResizeObserver(remeasureTitle);
+    titleRo.observe(titleEl);
+    titleRo.observe(titleInner);
+  }
   const indexEl = overlay.querySelector(".iv-index") as HTMLElement;
   const body = overlay.querySelector(".preview-body") as HTMLElement;
   const pct = overlay.querySelector(".iv-pct") as HTMLElement;
@@ -733,7 +758,12 @@ export function showHimageViewer(
   const loadImage = (i: number) => {
     idx = i;
     updateIndex();
-    titleEl.textContent = items[idx].name;
+    titleEl.title = items[idx].name;
+    titleInner.textContent = items[idx].name;
+    // 文件名带完整路径时远超头部可用宽度：单行裁剪 + 溢出才横向滚动（短名不动）
+    titleClipW = titleEl.clientWidth;
+    titleTextW = titleInner.scrollWidth;
+    armMarquee(titleEl, titleInner);
 
     // 重置变换（保留 bgIdx：用户选定的底色应跨图片保持）
     scale = 1; rot = 0; tx = 0; ty = 0;
@@ -884,6 +914,8 @@ export function showHimageViewer(
     if (closed) return;
     closed = true;
     if (playTimer) clearInterval(playTimer);
+    titleRo?.disconnect();
+    titleRo = null;
     thumbObserver?.disconnect();
     thumbObserver = null;
     // 先解除几何跟随：注册表持有 DOM 节点，不释放会随窗口变化继续操作死节点

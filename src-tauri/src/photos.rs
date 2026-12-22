@@ -6,7 +6,7 @@
 //!   · dirs          —— 图片目录列表（去空白/去重）
 //!   · intervalSec   —— 停留时长（秒，≥1，默认 5，无上限）
 //!   · transition    —— 切换方式："fade"（淡入淡出）| "slide"（滑入）
-//!   · kenBurns      —— 缓慢放大动态特效（任意停留时长都允许；播放最多 5 秒后停在最终状态）
+//!   · kenBurns      —— 缓慢放大后缩回动态特效（任意停留时长都允许；固定 5 秒一轮，播完即停）
 //!   · scanSubdirs   —— 是否扫描目录的一层子目录（默认 true）
 //!   · heightPct     —— 占侧面板高度百分比（5–50，默认 20）
 //!
@@ -44,7 +44,7 @@ pub struct PhotoConfig {
     /// 切换方式："fade" | "slide"
     #[serde(default = "default_transition")]
     pub transition: String,
-    /// 缓慢放大（任意停留时长都有效；动画最多 5 秒后停在最终状态）
+    /// 缓慢放大后缩回（任意停留时长都有效；动画固定 5 秒一轮，播完即停）
     #[serde(default)]
     pub ken_burns: bool,
     /// 是否扫描目录的一层子目录（默认 true）
@@ -83,7 +83,7 @@ impl Default for PhotoConfig {
 
 impl PhotoConfig {
     /// 归一：目录去空白/去重；停留时长 ≥1；切换方式非法回 fade；
-    /// 高度夹到 [5, 50]；kenBurns 不再受停留时长限制（前端动画最多播放 5 秒）。
+    /// 高度夹到 [5, 50]；kenBurns 不再受停留时长限制（前端动画固定 5 秒一轮）。
     pub fn normalize(&mut self) {
         let mut seen = HashSet::new();
         self.dirs = self

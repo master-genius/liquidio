@@ -2883,6 +2883,19 @@ input[type="checkbox"] {
   max-width: 80vw;
 }
 
+/* 文件名：单行裁剪 + 溢出才横向滚动（与传输面板路径同一套 src/marquee.ts）。
+   不能沿用 .preview-title 的 word-break: break-all —— 长路径会把头部撑成多行。
+   .preview-title 在这里只作裁剪容器，内部 .iv-title-inner 承载文本。 */
+.lioimage-viewer .preview-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  word-break: normal;
+  /* 不换行、不抖动：滚动由 inner 的 transform 动画完成 */
+  text-align: left;
+}
+
 .lioimage-content {
   display: flex;
   flex: 1;
@@ -3341,7 +3354,9 @@ input[type="checkbox"] {
   opacity: 0.75;
 }
 
-.t-path-inner {
+/* 滚动文本的内层：传输路径与 lioimage 文件名共用同一套（src/marquee.ts） */
+.t-path-inner,
+.iv-title-inner {
   display: inline-block;
   white-space: nowrap;
   will-change: transform;
@@ -3354,8 +3369,8 @@ input[type="checkbox"] {
 }
 
 /* 横向往返滚动：停 1.2s → 匀速到末尾 → 停 1.2s → 回起点。
-   距离与时长由 armMarquee 按实际溢出量注入，短路径不产生动画。 */
-@keyframes t-marquee {
+   距离与时长由 armMarquee 按实际溢出量注入，短文本不产生动画。 */
+@keyframes text-marquee {
   from {
     transform: translateX(0);
   }
@@ -3366,7 +3381,8 @@ input[type="checkbox"] {
 
 /* 尊重系统「减少动态效果」偏好：直接静止 */
 @media (prefers-reduced-motion: reduce) {
-  .t-path-inner {
+  .t-path-inner,
+  .iv-title-inner {
     animation: none !important;
   }
 }
@@ -5653,14 +5669,16 @@ input[type="checkbox"] {
   z-index: 1;
 }
 
-/* 动态特效：缓慢放大（任意停留时长可用；--ph-kb-dur 固定 5s，由 photos.ts 写入，
-   forwards 使动画播完停在最终状态，直到切到下一张） */
+/* 动态特效：缓慢放大后缓慢缩回原比例（任意停留时长可用；--ph-kb-dur 固定 5s，
+   由 photos.ts 写入：前 50% 放大到 1.08、后 50% 缩回 1，播完即停）。
+   ease-in-out 按 keyframe 区间生效：起步、顶点折返、收尾都平滑，不在 1.08 处速度突变。 */
 .sp-photos[data-kb="1"] .sp-photo-layer.active .sp-photo-img {
-  animation: sp-photo-zoom var(--ph-kb-dur, 5s) linear forwards;
+  animation: sp-photo-zoom var(--ph-kb-dur, 5s) ease-in-out forwards;
 }
 @keyframes sp-photo-zoom {
-  from { transform: scale(1); }
-  to { transform: scale(1.08); }
+  0% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+  100% { transform: scale(1); }
 }
 
 /* 单张图片（data-single="1"）：不轮播，也不体现切换过渡（含首次显出的淡入/滑入） */

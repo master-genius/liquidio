@@ -18,6 +18,7 @@
 import { api } from "./ipc";
 import type { TransferProgressEvent } from "./types";
 import { formatSize } from "./ui";
+import { armMarquee, stopMarquee } from "./marquee";
 
 type TState = "active" | "paused" | "done" | "failed" | "cancelled";
 
@@ -73,11 +74,6 @@ interface Row {
 
 /** 新行详情默认展开状态：记住用户上次的折叠选择，本次会话内有效（纯 UI 偏好，不落盘） */
 let detailDefaultOpen = false;
-
-/** 横向滚动的像素速度（px/s）与时长上下限：兼顾短路径不闪烁、超长路径不至于爬到天荒地老 */
-const MARQUEE_SPEED = 45;
-const MARQUEE_MIN_SECS = 3;
-const MARQUEE_MAX_SECS = 20;
 
 const ICON = {
   pause: `<svg viewBox="0 0 16 16" width="13" height="13"><path fill="currentColor" d="M4.5 3h2.2v10H4.5V3zm4.8 0h2.2v10H9.3V3z"/></svg>`,
@@ -267,31 +263,6 @@ function renderEndpoints(row: Row): void {
   if (row.open) remeasureRoutes(row);
 }
 
-/**
- * 给超宽路径装横向滚动。
- *
- * 需求是「一行显示、自动横向滚动、不出现滚动条」，因此：
- * - `.t-path` 用 `overflow: hidden` 彻底掐掉滚动条，而不是靠 `scrollbar-width: none`
- *   （后者在 WebKitGTK 上对横向滚动支持不一致，仍可能露出细条）；
- * - 只有真正溢出时才滚动（`scrollWidth > clientWidth`），短路径完全静止不闪；
- * - 用 CSS 自定义属性把距离与时长交给 CSS 动画，JS 只测量一次，不在进度事件里反复算。
- *
- * 滚动采用「先停 1.2s → 匀速走到末尾 → 停 1.2s → 回到起点」的往返式（alternate），
- * 这样既不会让用户追不上起点，也能读到结尾那段。
- */
-function armMarquee(clip: HTMLElement, inner: HTMLElement): void {
-  // 先清掉上一次动画与其位移，避免快速回填时叠加上一轮的 transform
-  stopMarquee(inner);
-  // 测量必须在「无动画、已渲染」的状态下做；强制读一次布局即可（每次回填只发生一次）
-  // clip 必须是真正 overflow:hidden 的容器，否则算出的距离与实际可见宽度不符
-  const overflow = inner.scrollWidth - clip.clientWidth;
-  if (overflow <= 0) return;
-  const secs = Math.min(MARQUEE_MAX_SECS, Math.max(MARQUEE_MIN_SECS, overflow / MARQUEE_SPEED));
-  inner.style.setProperty("--mq-distance", `-${overflow}px`);
-  inner.style.setProperty("--mq-duration", `${secs.toFixed(2)}s`);
-  inner.style.animation = "t-marquee var(--mq-duration) ease-in-out 1.2s infinite alternate";
-}
-
 /** 切换详情展开；同时记住偏好供后续新行沿用 */
 function toggleDetail(row: Row): void {
   row.open = !row.open;
@@ -325,14 +296,6 @@ function remeasureRoutes(row: Row): void {
     }
     armMarquee(clip, inner);
   }
-}
-
-/** 停掉滚动并清干净上一轮注入的距离，回到静止的起点状态 */
-function stopMarquee(inner: HTMLElement): void {
-  inner.style.animation = "none";
-  inner.style.transform = "";
-  inner.style.removeProperty("--mq-distance");
-  inner.style.removeProperty("--mq-duration");
 }
 
 /**
