@@ -513,12 +513,15 @@ export class Pane {
     });
 
     // RIS（ESC c，即 `reset`）在 xterm 里只复位它自己那部分状态，不恢复 OSC 10/11/12
-    // 改过的特殊色 / convertEol / cursorBlink。这里在 xterm 的 fullReset 之后补刀
-    // （queueMicrotask 排在其同步复位之后；返回 false 不阻止 xterm 默认处理）。
+    // 改过的特殊色 / convertEol / cursorBlink。这里补刀恢复三项到设置值。
+    //
+    // 时序：ESC handler 按「后注册先执行」LIFO，本 handler 在 xterm 自带的
+    // fullReset（InputHandler 构造时注册）之前运行；返回 false 让默认处理继续。
+    // 之所以同步改而不排队到微任务：fullReset 全程不碰这三个字段（reset() 只复位
+    // buffer/charset/core/coreMouse），先设与后设结果相同；而若延到微任务，
+    // 同一 chunk 中紧随 ESC c 的 CSI 20 h / CSI ?12 l 会被它覆盖掉（顺序错乱）。
     this.term.parser.registerEscHandler({ final: "c" }, () => {
-      queueMicrotask(() => {
-        if (!this.disposed) this.restoreAfterReset();
-      });
+      this.restoreAfterReset();
       return false;
     });
 
