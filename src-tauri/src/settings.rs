@@ -101,7 +101,7 @@ pub struct Settings {
     /// 「无」材质不做模糊，该档下滑杆隐藏。
     #[serde(default = "default_overlay_blur")]
     pub overlay_blur: f64,
-    /// 面板不透明度 0.0–1.0（默认 0.35）。
+    /// 面板不透明度 0.0–1.0（默认 0.25）。
     ///
     /// 独立于 `opacity`（背景不透明度，只作用于终端底色）：此项只决定覆盖层
     /// （面板/菜单/弹窗/弹出层）底色的 alpha，三档材质（无/毛玻璃/液态玻璃）都跟随。
@@ -112,7 +112,7 @@ pub struct Settings {
     pub overlay_alpha: f64,
     /// 圆角级别："square" | "xs" | "sm" | "md" | "lg"
     pub corner_radius: String,
-    /// 分屏分割线样式："default"（淡灰细线）| "transparent"（绝对透明，仅保留拖拽命中区）
+    /// 分屏分割线样式："faint"（高透明，默认）| "default"（淡灰细线）| "transparent"（绝对透明，仅保留拖拽命中区）
     #[serde(default = "default_divider_style")]
     pub divider_style: String,
     /// 标签页平分横向宽度
@@ -238,7 +238,7 @@ fn default_true() -> bool {
 ///
 /// 内置 SVG 档已于 1.1.4 退役（用户裁定）：含 SMIL 的矢量壁纸每帧整图重栅格化，
 /// 代价随 path 数放大（P39 实测 lit-mountain p95 119ms vs 位图 23ms）。
-/// 旧配置里的 "builtinSvg" 由下方 TryFrom 的 `_ =>` 兜底收敛为内置图片，
+/// 旧配置里的 "builtinSvg" 由下方 TryFrom 的 `_ =>` 兜底收敛为默认档（关闭），
 /// 用户自选目录里的 .svg 仍然支持（护栏见 lib.rs 的 is_wallpaper_file）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "String", into = "String")]
@@ -261,10 +261,9 @@ pub enum WallpaperSource {
 
 impl Default for WallpaperSource {
     fn default() -> Self {
-        // 内置图片（用户裁定 2026-12-05）：位图只栅格化一次，
-        // 而含 SMIL 的 SVG 每帧整图重栅格化，代价随 path 数放大
-        // （P39 实测 lit-mountain p95 119ms vs 位图 23ms）。
-        Self::BuiltinImage
+        // 关闭（用户裁定 2026-12-22）：新装默认不显示壁纸，回到纯色背景，
+        // 背景不透明度与磨砂质感直接生效，且不再有任何壁纸开销。
+        Self::Off
     }
 }
 
@@ -288,16 +287,19 @@ impl From<WallpaperSource> for String {
 
 impl TryFrom<String> for WallpaperSource {
     type Error = std::convert::Infallible;
-    /// 非法值不报错，降级为**默认档**（内置图片：位图一定有，且渲染开销最低）。
+    /// 非法值不报错，降级为**默认档**（关闭：新装默认不显示壁纸）。
     /// 用 Infallible 保证损坏的 settings.json 不会让整份配置反序列化失败。
     ///
     /// ⚠ "off" 必须**显式**匹配：下面有 `_ =>` 兜底，漏写会让用户选了「关闭」
     ///    重启后静默变回内置档 —— 表现为「关闭不生效」，且极难归因。
-    /// 已退役的 "builtinSvg" 刻意不写分支：落到 `_ =>` 收敛为内置图片，
-    /// 这正是老配置升级时的期望行为（该档的素材已不再随包分发）。
+    /// 已退役的 "builtinSvg" 刻意不写分支：落到 `_ =>` 收敛为默认档（关闭），
+    /// 不与 "builtinImage" 匹配（该档的素材已不再随包分发）。
     fn try_from(s: String) -> std::result::Result<Self, Self::Error> {
         Ok(match s.as_str() {
             "off" => Self::Off,
+            // ⚠ "builtinImage" 必须显式匹配：默认档是 Off 后，漏写会落到 `_ =>`
+            //    被静默收敛成「关闭」—— 表现为「选了内置图片、重启后壁纸没了」。
+            "builtinImage" => Self::BuiltinImage,
             "builtinHtml" => Self::BuiltinHtml,
             "directory" => Self::Directory,
             "combo" => Self::Combo,
@@ -402,18 +404,19 @@ impl TryFrom<String> for OverlayMaterial {
 }
 
 fn default_overlay_blur() -> f64 {
-    24.0
+    // 9px（用户裁定 2026-12-22）：覆盖层默认模糊半径。
+    9.0
 }
 
 fn default_overlay_alpha() -> f64 {
-    // 0.35：用户裁定（2026-12-06）—— 面板要明显透出背后的模糊，而不是一块实板。
+    // 0.25（用户裁定 2026-12-22）：面板要明显透出背后的模糊，而不是一块实板。
     // 该值只决定覆盖层底色 alpha，终端底色由 `opacity` 独立控制。
-    0.35
+    0.25
 }
 
-/// 分割线默认样式：淡灰细线（既有观感）。非法值在读取路径收敛到此。
+/// 分割线默认样式：高透明（用户裁定 2026-12-22）。非法值在读取路径收敛到此。
 fn default_divider_style() -> String {
-    "default".into()
+    "faint".into()
 }
 
 impl Default for Settings {
@@ -426,15 +429,15 @@ impl Default for Settings {
             font_size: 16,
             // 保留字段仅为兼容；终端一律用 normal，字重由所选字体名承载
             font_weight: "normal".into(),
-            // 默认：暗色主题 + 半透明毛玻璃背景
+            // 默认：暗色主题 + 不透明背景
             theme: "dark".into(),
             titlebar_color: None,
             custom_themes: Vec::new(),
-            opacity: 0.85,
+            opacity: 1.0,
             frosted: true,
             frost_strength: 20,
             overlay_material: OverlayMaterial::Liquid,
-            overlay_blur: 24.0,
+            overlay_blur: default_overlay_blur(),
             overlay_alpha: default_overlay_alpha(),
             corner_radius: "md".into(),
             divider_style: default_divider_style(),
@@ -1287,6 +1290,7 @@ fn migrate_legacy_blur(s: &mut Settings, raw: &serde_json::Value) -> bool {
 /// 分割线样式白名单：非法值收敛为默认，避免 CSS 拿到未知 data 值后静默无样式。
 pub(crate) fn normalize_divider_style(v: &str) -> String {
     match v {
+        "default" => "default".into(),
         "faint" => "faint".into(),
         "transparent" => "transparent".into(),
         _ => default_divider_style(),
@@ -1333,7 +1337,7 @@ pub(crate) fn clamp_side_panel_widget_title_size(v: u16) -> u16 {
     v.clamp(10, 20)
 }
 
-/// 覆盖层模糊半径合法范围 [0, 60]，非法回退默认 24
+/// 覆盖层模糊半径合法范围 [0, 60]，非法回退默认 9
 pub(crate) fn clamp_overlay_blur(v: f64) -> f64 {
     if !v.is_finite() {
         return default_overlay_blur();
@@ -1341,7 +1345,7 @@ pub(crate) fn clamp_overlay_blur(v: f64) -> f64 {
     v.clamp(0.0, 60.0)
 }
 
-/// 面板不透明度合法范围 [0, 1]，非法（NaN/±Inf）回退默认 0.35。
+/// 面板不透明度合法范围 [0, 1]，非法（NaN/±Inf）回退默认 0.25。
 ///
 /// 与 `clamp_overlay_blur` 同一套语义：区间钳制 + 非有限值回默认。
 /// 负数必须收敛到 0 而不是透传 —— 否则 rgba(...,-0.3) 是非法颜色，
@@ -1426,11 +1430,11 @@ pub(crate) mod tests {
         assert!(d.wallpaper_dirs.len() <= 1);
     }
 
-    /// 新装默认来源 = 内置图片（用户裁定 2026-12-05：位图渲染开销最低）
+    /// 新装默认来源 = 关闭（用户裁定 2026-12-22：默认不显示壁纸）
     #[test]
-    fn defaults_to_builtin_image() {
+    fn defaults_to_wallpaper_off() {
         let d = Settings::default();
-        assert_eq!(d.wallpaper_source, WallpaperSource::BuiltinImage);
+        assert_eq!(d.wallpaper_source, WallpaperSource::Off);
         assert!(d.wallpaper_combo_image);
     }
 
@@ -1443,13 +1447,13 @@ pub(crate) mod tests {
         assert_eq!(s.wallpaper_source, WallpaperSource::Directory);
     }
 
-    /// 从未配过目录 → 保持默认内置档（新装语义，不该被拽到目录档）
+    /// 从未配过目录 → 保持默认档（新装语义，不该被拽到目录档）
     #[test]
-    fn no_dirs_keeps_builtin_source() {
+    fn no_dirs_keeps_default_source() {
         let mut s = Settings::default();
         let raw = json(r#"{"opacity":0.8}"#);
         assert!(!migrate_wallpaper_source(&mut s, &raw));
-        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinImage);
+        assert_eq!(s.wallpaper_source, WallpaperSource::Off);
     }
 
     /// 铁律：原始 JSON 已有 wallpaperSource 就绝不覆写。
@@ -1466,12 +1470,12 @@ pub(crate) mod tests {
         assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinHtml, "用户选择必须保留");
     }
 
-    /// 非法来源字符串不得让整份配置反序列化失败，降级为默认档（内置图片）
+    /// 非法来源字符串不得让整份配置反序列化失败，降级为默认档（关闭）
     #[test]
     fn invalid_source_degrades_not_fails() {
         let s: Settings =
             serde_json::from_str(r#"{"wallpaperSource":"no-such-source"}"#).unwrap();
-        assert_eq!(s.wallpaper_source, WallpaperSource::BuiltinImage);
+        assert_eq!(s.wallpaper_source, WallpaperSource::Off);
     }
 
     /// 序列化用 camelCase，与前端 union 一字不差
@@ -1501,6 +1505,30 @@ pub(crate) mod tests {
         assert_eq!(back, WallpaperSource::Off, "读回后退化成 {:?}", back);
         // TryFrom 的直路也要验：反序列化走的是它
         assert_eq!(WallpaperSource::try_from("off".to_string()).unwrap(), WallpaperSource::Off);
+    }
+
+    /// 全部五档都必须能由字符串反序列化回自身。
+    ///
+    /// 回归锁：默认档从 BuiltinImage 改为 Off 时，TryFrom 里缺 "builtinImage"
+    /// 显式分支会让它落到 `_ =>` 被静默收敛成 Off —— 表现为「选了内置图片、
+    /// 重启后壁纸没了」，且不报任何错。这条按「所有档位逐一往返」把这类
+    /// 依赖默认值的漏洞整体锁死。
+    #[test]
+    fn all_sources_round_trip_via_try_from() {
+        for (s, expects) in [
+            (WallpaperSource::Off, "off"),
+            (WallpaperSource::BuiltinImage, "builtinImage"),
+            (WallpaperSource::BuiltinHtml, "builtinHtml"),
+            (WallpaperSource::Directory, "directory"),
+            (WallpaperSource::Combo, "combo"),
+        ] {
+            assert_eq!(s.to_string(), expects);
+            assert_eq!(
+                WallpaperSource::try_from(expects.to_string()).unwrap(),
+                s,
+                "字符串 {expects} 反序列化后必须仍是 {s:?}"
+            );
+        }
     }
 
     /// 端到端迁移：真实旧 JSON → load → 落盘 → 再 load 幂等 → 用户清空不被覆写。
@@ -1606,16 +1634,18 @@ pub(crate) mod tests {
     }
 
     /// 分割线样式白名单：非法值必须收敛为默认，否则 CSS 拿到未知 data 值会静默无样式。
+    /// 默认档已改为「高透明」（用户裁定 2026-12-22）。
     #[test]
     fn divider_style_normalized() {
         assert_eq!(normalize_divider_style("default"), "default");
         assert_eq!(normalize_divider_style("faint"), "faint");
         assert_eq!(normalize_divider_style("transparent"), "transparent");
-        assert_eq!(normalize_divider_style("bogus"), "default");
-        assert_eq!(normalize_divider_style(""), "default");
-        // 旧配置无此字段 → serde default 补默认，不得反序列化失败
+        assert_eq!(normalize_divider_style("bogus"), "faint");
+        assert_eq!(normalize_divider_style(""), "faint");
+        // 旧配置无此字段 → serde default 补默认（高透明），不得反序列化失败
         let s: Settings = serde_json::from_str(r#"{"opacity":0.8}"#).unwrap();
-        assert_eq!(s.divider_style, "default");
+        assert_eq!(s.divider_style, "faint");
+        assert_eq!(Settings::default().divider_style, "faint");
     }
 
     /// 快速定位修饰键：三个合法值原样往返；非法值降级 Ctrl；
@@ -2012,19 +2042,19 @@ pub(crate) mod tests {
         assert_eq!(clamp_overlay_alpha(f64::NEG_INFINITY), default_overlay_alpha());
     }
 
-    /// 默认值：新装用户拿到液态玻璃 + 24px
+    /// 默认值：新装用户拿到液态玻璃 + 9px + 面板不透明度 25%
     #[test]
     fn defaults_use_liquid_material() {
         let d = Settings::default();
         assert_eq!(d.overlay_material, OverlayMaterial::Liquid);
-        assert_eq!(d.overlay_blur, 24.0);
-        // 面板不透明度默认 35%（用户裁定 2026-12-06）：面板要明显透出背后的模糊，
+        assert_eq!(d.overlay_blur, 9.0);
+        // 面板不透明度默认 25%（用户裁定 2026-12-22）：面板要明显透出背后的模糊，
         // 而不是一块实板。与 opacity（终端底色）彻底解耦。
-        assert_eq!(d.overlay_alpha, 0.35);
+        assert_eq!(d.overlay_alpha, 0.25);
         // 顶栏默认 1.0（2026-12-22 用户裁定「顶栏默认改到 100% 不透明度」）
         assert_eq!(d.titlebar_alpha, 1.0);
-        // 终端侧只保留不透明度 + 磨砂
-        assert_eq!(d.opacity, 0.85);
+        // 终端侧只保留不透明度 + 磨砂（默认不透明，用户裁定 2026-12-22）
+        assert_eq!(d.opacity, 1.0);
         assert!(d.frosted);
     }
 
@@ -2041,10 +2071,10 @@ pub(crate) mod tests {
             "trackRemoteCwd":true,"restoreSession":true}"#;
         let s: Settings = serde_json::from_str(json).expect("应能反序列化缺失新字段的配置");
         assert_eq!(s.overlay_material, OverlayMaterial::Liquid);
-        assert_eq!(s.overlay_blur, 24.0);
-        // 面板不透明度：独立于 opacity（本例 opacity=0.8），缺字段时取 0.35，
+        assert_eq!(s.overlay_blur, 9.0);
+        // 面板不透明度：独立于 opacity（本例 opacity=0.8），缺字段时取 0.25，
         // 不能被 opacity 的推导值污染 —— 这正是把它独立出来的目的
-        assert_eq!(s.overlay_alpha, 0.35);
+        assert_eq!(s.overlay_alpha, 0.25);
         assert_ne!(s.overlay_alpha, s.opacity);
     }
 

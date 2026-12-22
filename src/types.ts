@@ -62,13 +62,13 @@ export interface Settings {
   overlayMaterial: "none" | "blur" | "liquid";
   /** 覆盖层模糊半径（px，0–60）。毛玻璃与液态玻璃共用；「无」材质不做模糊 */
   overlayBlur: number;
-  /** 面板不透明度 0–1（默认 0.35）。
+  /** 面板不透明度 0–1（默认 0.25）。
    *  独立于 opacity（那项只管终端底色）：此项决定面板/菜单/弹窗等覆盖层的底色 alpha，
    *  三档材质都跟随。0 = 底色全透明只剩模糊，1 = 接近实色。 */
   overlayAlpha: number;
   /** 圆角级别 */
   cornerRadius: "square" | "xs" | "sm" | "md" | "lg";
-  /** 分屏分割线样式：default = 淡灰细线；faint = 高透明（隐约可见）；transparent = 绝对透明（仍可拖拽） */
+  /** 分屏分割线样式：default = 淡灰细线；faint = 高透明（默认，隐约可见）；transparent = 绝对透明（仍可拖拽） */
   dividerStyle: "default" | "faint" | "transparent";
   /** 标签页平分横向宽度 */
   tabBarFill: boolean;
@@ -121,8 +121,8 @@ export interface Settings {
   /** 壁纸轮播目录列表（最多 5 个，空 = 关闭壁纸）。
    *  每个目录：本层有图只用本层，无图才扫一层子目录；汇总上限 300 张、按目录均分配额 */
   wallpaperDirs: string[];
-  /** 壁纸来源：内置图片 / 内置 HTML / 自选目录 / 组合（默认内置图片）。
-   *  内置 SVG 档已于 1.1.4 退役，旧配置里的 "builtinSvg" 由后端收敛为内置图片 */
+  /** 壁纸来源：关闭 / 内置图片 / 内置 HTML / 自选目录 / 组合（默认关闭）。
+   *  内置 SVG 档已于 1.1.4 退役，旧配置里的 "builtinSvg" 由后端收敛为默认档（关闭） */
   wallpaperSource: WallpaperSource;
   /** 内置 HTML 档选中的页面文件名（空 = 取首个）。本档不轮播，故需显式选择 */
   wallpaperHtml: string;

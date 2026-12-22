@@ -49,16 +49,16 @@ function applySettings() {
     s.opacity,
     s.overlayMaterial,
     s.overlayBlur,
-    s.overlayAlpha ?? 0.35,
+    s.overlayAlpha ?? 0.25,
     s.titlebarColor,
   );
   root.style.setProperty("--ui-font", fontStack());
   // 圆角级别（CSS 按 data-radius 提供各级 --radius 变量）
   root.dataset.radius = s.cornerRadius;
   // 分屏分割线样式（CSS 按 data-divider 切换；faint/transparent 档只改可见底色，
-  // 命中区与拖拽光标保持不变）
+  // 命中区与拖拽光标保持不变）。默认档为 faint（用户裁定 2026-12-22）。
   root.dataset.divider =
-    s.dividerStyle === "faint" || s.dividerStyle === "transparent" ? s.dividerStyle : "default";
+    s.dividerStyle === "default" || s.dividerStyle === "transparent" ? s.dividerStyle : "faint";
   // 标签栏平分宽度
   root.dataset.tabFill = s.tabBarFill ? "1" : "0";
   // 标签页字体/字号：字体空则同主字体；字号不填（0）固定默认 12，不跟随终端字号
@@ -91,7 +91,7 @@ function applySettings() {
   // 壁纸：目录/间隔变化才重载图片，压暗与顶栏透明度是纯 CSS 每次同步。
   // 放在 listeners 之后 —— 它内部是异步的（要等 IPC 列目录），不阻塞其它设置生效。
   void applyWallpaper({
-    source: s.wallpaperSource ?? "builtinImage",
+    source: s.wallpaperSource ?? "off",
     comboImage: s.wallpaperComboImage ?? true,
     dirs: s.wallpaperDirs ?? [],
     interval: s.wallpaperInterval ?? 10,

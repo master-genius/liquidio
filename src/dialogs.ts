@@ -765,9 +765,9 @@ export function showSettingsDialog() {
   q<HTMLElement>(".frost-val").textContent = `${s.frostStrength}%`;
   input("overlayBlur").value = String(s.overlayBlur);
   q<HTMLElement>(".blur-val").textContent = `${Math.round(s.overlayBlur)}px`;
-  input("overlayAlpha").value = String(s.overlayAlpha ?? 0.35);
+  input("overlayAlpha").value = String(s.overlayAlpha ?? 0.25);
   q<HTMLElement>(".overlay-alpha-val").textContent =
-    `${Math.round((s.overlayAlpha ?? 0.35) * 100)}%`;
+    `${Math.round((s.overlayAlpha ?? 0.25) * 100)}%`;
   input("restoreSize").value = String(s.restoreSize);
   q<HTMLElement>(".restore-size-val").textContent = `${s.restoreSize}%`;
   input("maxImageMb").value = String(s.maxImageMb ?? 128);
@@ -784,7 +784,7 @@ export function showSettingsDialog() {
     s.wallpaperSource === "off" ||
     s.wallpaperSource === "builtinHtml" ||
     s.wallpaperSource === "builtinImage" || s.wallpaperSource === "directory" ||
-    s.wallpaperSource === "combo" ? s.wallpaperSource : "builtinImage";
+    s.wallpaperSource === "combo" ? s.wallpaperSource : "off";
   let wpComboImage = s.wallpaperComboImage ?? true;
   const wpDirsBox = q<HTMLElement>(".wp-dirs");
   const wpAddBtn = q<HTMLButtonElement>(".wp-add");
@@ -1284,7 +1284,7 @@ export function showSettingsDialog() {
 
   // 分屏分割线样式（复用材质选择器的文字按钮组）
   let dividerStyle: Settings["dividerStyle"] =
-    s.dividerStyle === "faint" || s.dividerStyle === "transparent" ? s.dividerStyle : "default";
+    s.dividerStyle === "default" || s.dividerStyle === "transparent" ? s.dividerStyle : "faint";
   const dividerPicker = q<HTMLElement>(".divider-picker");
   const DIVIDERS: Array<{ v: Settings["dividerStyle"]; label: string; hint: string }> = [
     { v: "default", label: "默认", hint: "淡灰细线，悬停稍亮" },
