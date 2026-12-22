@@ -5224,9 +5224,18 @@ input[type="checkbox"] {
   gap: 6px;
   margin-bottom: 6px;
 }
-.mb-data-simple .mb-data-range { flex: 0 1 132px; }
-/* 「清除浏览数据」一节的动作按钮（清除缓存 / 清除所选数据 / 清除 Cookie / 清除全部）：
-   .btn.tiny 只有 2px 纵向内边距、11px 字号，文字贴边显得太小；按普通 .btn 给足上下留白。 */
+/* 时间范围下拉：占该行约一半宽度（.mb-data-simple 是 flex 行，与「清除缓存」按钮并排），
+   字号比通用 .mb-set-input 小一档（12.5→12px），与右侧按钮分量匹配；
+   选项文字（最长「最近 24 小时」≈76px）在 12px 下加 6px 左右内边距 + 下拉箭头仍完整可见（实测可用宽 277px）。 */
+.mb-data-simple .mb-data-range {
+  flex: 1 1 50%;
+  max-width: 50%;
+  min-width: 0;
+  font-size: 12px;
+  /* 高度与右侧按钮（.mb-data-quick 实测 33px）对齐，文字在 select 内居中显示 */
+  height: 33px;
+  padding: 0 6px;
+}
 .mb-data-sec .mb-data-quick,
 .mb-data-sec .mb-data-run,
 .mb-data-sec .mb-data-clear-cookies,
