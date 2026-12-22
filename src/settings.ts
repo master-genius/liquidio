@@ -49,7 +49,7 @@ function applySettings() {
     s.opacity,
     s.overlayMaterial,
     s.overlayBlur,
-    s.overlayAlpha ?? 0.25,
+    s.overlayAlpha ?? 0.28,
     s.titlebarColor,
   );
   root.style.setProperty("--ui-font", fontStack());

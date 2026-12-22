@@ -426,7 +426,7 @@ function applyOverlayMaterial(
   //
   // 历史：此处曾用 opacity ± 0.04 推导 panelAlpha，并给液态玻璃加 0.65 地板
   // （理由是「低于它压不住壁纸上的小字」）。2026-12-06 用户裁定改为独立项，
-  // 默认 0.25、下限 0，地板随之移除 —— 对比度改由用户按自己的壁纸权衡，
+  // 默认 0.28、下限 0，地板随之移除 —— 对比度改由用户按自己的壁纸权衡，
   // 不再由代码替用户设下限。`opacity` 从此只作用于终端底色。
   const panelAlpha = Math.min(1, Math.max(0, overlayAlpha));
 

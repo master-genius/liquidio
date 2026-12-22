@@ -62,7 +62,7 @@ export interface Settings {
   overlayMaterial: "none" | "blur" | "liquid";
   /** 覆盖层模糊半径（px，0–60）。毛玻璃与液态玻璃共用；「无」材质不做模糊 */
   overlayBlur: number;
-  /** 面板不透明度 0–1（默认 0.25）。
+  /** 面板不透明度 0–1（默认 0.28）。
    *  独立于 opacity（那项只管终端底色）：此项决定面板/菜单/弹窗等覆盖层的底色 alpha，
    *  三档材质都跟随。0 = 底色全透明只剩模糊，1 = 接近实色。 */
   overlayAlpha: number;

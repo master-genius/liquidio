@@ -765,9 +765,9 @@ export function showSettingsDialog() {
   q<HTMLElement>(".frost-val").textContent = `${s.frostStrength}%`;
   input("overlayBlur").value = String(s.overlayBlur);
   q<HTMLElement>(".blur-val").textContent = `${Math.round(s.overlayBlur)}px`;
-  input("overlayAlpha").value = String(s.overlayAlpha ?? 0.25);
+  input("overlayAlpha").value = String(s.overlayAlpha ?? 0.28);
   q<HTMLElement>(".overlay-alpha-val").textContent =
-    `${Math.round((s.overlayAlpha ?? 0.25) * 100)}%`;
+    `${Math.round((s.overlayAlpha ?? 0.28) * 100)}%`;
   input("restoreSize").value = String(s.restoreSize);
   q<HTMLElement>(".restore-size-val").textContent = `${s.restoreSize}%`;
   input("maxImageMb").value = String(s.maxImageMb ?? 128);

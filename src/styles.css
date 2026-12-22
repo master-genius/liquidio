@@ -628,9 +628,9 @@ body {
   /* 顶栏专用 backdrop：只模糊、不带 saturate（saturate 会让深色主题的顶栏偏蓝，
      见 themes.ts::applyOverlayMaterial）。兜底与 --mat-backdrop 同档。 */
   --titlebar-backdrop: none;
-  /* 兜底 alpha 0.25 = 面板不透明度默认值（settings.rs 的 default_overlay_alpha）。
+  /* 兜底 alpha 0.28 = 面板不透明度默认值（settings.rs 的 default_overlay_alpha）。
      两处必须一致，否则文件加载到 settings 就绪之间会闪一帧不同厚度。 */
-  --mat-tint: rgba(16, 21, 28, 0.25);
+  --mat-tint: rgba(16, 21, 28, 0.28);
   /* 边缘光路强度基准：**当前已无消费者**（面板与终端玻璃都改为平玻璃板，
      不画 inset 光路）。令牌保留以免牵动 themes.ts 的下发结构，恒为 0。 */
   --mat-hi: 0;

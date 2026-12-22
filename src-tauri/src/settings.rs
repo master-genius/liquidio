@@ -101,7 +101,7 @@ pub struct Settings {
     /// 「无」材质不做模糊，该档下滑杆隐藏。
     #[serde(default = "default_overlay_blur")]
     pub overlay_blur: f64,
-    /// 面板不透明度 0.0–1.0（默认 0.25）。
+    /// 面板不透明度 0.0–1.0（默认 0.28）。
     ///
     /// 独立于 `opacity`（背景不透明度，只作用于终端底色）：此项只决定覆盖层
     /// （面板/菜单/弹窗/弹出层）底色的 alpha，三档材质（无/毛玻璃/液态玻璃）都跟随。
@@ -409,9 +409,9 @@ fn default_overlay_blur() -> f64 {
 }
 
 fn default_overlay_alpha() -> f64 {
-    // 0.25（用户裁定 2026-12-22）：面板要明显透出背后的模糊，而不是一块实板。
+    // 0.28（用户裁定 2026-12-22）：面板要明显透出背后的模糊，而不是一块实板。
     // 该值只决定覆盖层底色 alpha，终端底色由 `opacity` 独立控制。
-    0.25
+    0.28
 }
 
 /// 分割线默认样式：高透明（用户裁定 2026-12-22）。非法值在读取路径收敛到此。
@@ -1345,7 +1345,7 @@ pub(crate) fn clamp_overlay_blur(v: f64) -> f64 {
     v.clamp(0.0, 60.0)
 }
 
-/// 面板不透明度合法范围 [0, 1]，非法（NaN/±Inf）回退默认 0.25。
+/// 面板不透明度合法范围 [0, 1]，非法（NaN/±Inf）回退默认 0.28。
 ///
 /// 与 `clamp_overlay_blur` 同一套语义：区间钳制 + 非有限值回默认。
 /// 负数必须收敛到 0 而不是透传 —— 否则 rgba(...,-0.3) 是非法颜色，
@@ -2042,15 +2042,15 @@ pub(crate) mod tests {
         assert_eq!(clamp_overlay_alpha(f64::NEG_INFINITY), default_overlay_alpha());
     }
 
-    /// 默认值：新装用户拿到液态玻璃 + 9px + 面板不透明度 25%
+    /// 默认值：新装用户拿到液态玻璃 + 9px + 面板不透明度 28%
     #[test]
     fn defaults_use_liquid_material() {
         let d = Settings::default();
         assert_eq!(d.overlay_material, OverlayMaterial::Liquid);
         assert_eq!(d.overlay_blur, 9.0);
-        // 面板不透明度默认 25%（用户裁定 2026-12-22）：面板要明显透出背后的模糊，
+        // 面板不透明度默认 28%（用户裁定 2026-12-22）：面板要明显透出背后的模糊，
         // 而不是一块实板。与 opacity（终端底色）彻底解耦。
-        assert_eq!(d.overlay_alpha, 0.25);
+        assert_eq!(d.overlay_alpha, 0.28);
         // 顶栏默认 1.0（2026-12-22 用户裁定「顶栏默认改到 100% 不透明度」）
         assert_eq!(d.titlebar_alpha, 1.0);
         // 终端侧只保留不透明度 + 磨砂（默认不透明，用户裁定 2026-12-22）
@@ -2072,9 +2072,9 @@ pub(crate) mod tests {
         let s: Settings = serde_json::from_str(json).expect("应能反序列化缺失新字段的配置");
         assert_eq!(s.overlay_material, OverlayMaterial::Liquid);
         assert_eq!(s.overlay_blur, 9.0);
-        // 面板不透明度：独立于 opacity（本例 opacity=0.8），缺字段时取 0.25，
+        // 面板不透明度：独立于 opacity（本例 opacity=0.8），缺字段时取 0.28，
         // 不能被 opacity 的推导值污染 —— 这正是把它独立出来的目的
-        assert_eq!(s.overlay_alpha, 0.25);
+        assert_eq!(s.overlay_alpha, 0.28);
         assert_ne!(s.overlay_alpha, s.opacity);
     }
 
