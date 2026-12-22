@@ -132,7 +132,7 @@ export interface Settings {
   wallpaperInterval: number;
   /** 壁纸压暗 0.0–1.0（叠在图片上的暗层强度，保证终端文字可读） */
   wallpaperDim: number;
-  /** 顶栏不透明度 0.0–1.0（默认 0.05）。顶栏是导航层，需比内容层更透 */
+  /** 顶栏不透明度 0.0–1.0（默认 1.0 = 实色）。0 = 全透、1 = 实色 */
   titlebarAlpha: number;
   /** 终端玻璃底色不透明度 0.0–1.0（默认 0.5）。0 = 彻底透明 */
   glassAlpha: number;

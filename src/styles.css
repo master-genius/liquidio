@@ -398,7 +398,7 @@ body {
      让「颜色」与「不透明度」各管一事，互不覆写。 */
   background: color-mix(
     in srgb,
-    var(--titlebar-base, var(--term-bg)) calc(var(--titlebar-alpha, 0.95) * 100%),
+    var(--titlebar-base, var(--term-bg)) calc(var(--titlebar-alpha, 1) * 100%),
     transparent
   );
   /* ⚠ 顶栏用自己的 --titlebar-backdrop（blur 不带 saturate），不用 --mat-backdrop：
@@ -544,7 +544,7 @@ body {
   gap: 6px;
   padding: 6px 10px;
   /* 标签栏也是导航层：与顶栏同材质的玻璃，但略实一点以便承托卡片 */
-  background: color-mix(in srgb, var(--titlebar-base) calc(var(--titlebar-alpha, 0.95) * 100% + 6%), transparent);
+  background: color-mix(in srgb, var(--titlebar-base) calc(var(--titlebar-alpha, 1) * 100% + 6%), transparent);
   backdrop-filter: blur(24px) saturate(1.7);
   -webkit-backdrop-filter: blur(24px) saturate(1.7);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);

@@ -209,7 +209,7 @@ pub struct Settings {
     /// 壁纸压暗 0.0–1.0：叠在图片上的暗层强度，保证终端文字可读
     #[serde(default = "default_wallpaper_dim")]
     pub wallpaper_dim: f64,
-    /// 顶栏不透明度 0.0–1.0（默认 0.95）。语义是「不透明度」：0=全透、1=实色。
+    /// 顶栏不透明度 0.0–1.0（默认 1.0=实色）。语义是「不透明度」：0=全透、1=实色。
     #[serde(default = "default_titlebar_alpha")]
     pub titlebar_alpha: f64,
     /// 终端玻璃的底色不透明度 0.0–1.0（默认 0.5）。
@@ -614,9 +614,9 @@ fn default_wallpaper_dim() -> f64 {
 }
 
 fn default_titlebar_alpha() -> f64 {
-    // 0.95（用户裁定）：对应「5% 透明度」的原意。顶栏默认接近实色，
-    // 与内容区拉开层次；想要透玻璃顶栏的用户自行拖低。
-    0.95
+    // 1.0（2026-12-22 用户裁定「顶栏默认改到 100% 不透明度」）：顶栏默认实色，
+    // 不被下层的终端底色冲淡（此前 0.95 会把 #0a0b0c 混向终端底色，观感变浅）。
+    1.0
 }
 
 fn default_glass_alpha() -> f64 {
@@ -2021,8 +2021,8 @@ pub(crate) mod tests {
         // 面板不透明度默认 35%（用户裁定 2026-12-06）：面板要明显透出背后的模糊，
         // 而不是一块实板。与 opacity（终端底色）彻底解耦。
         assert_eq!(d.overlay_alpha, 0.35);
-        // 顶栏默认 0.95（用户裁定：对应「5% 透明度」原意，接近实色拉开层次）
-        assert_eq!(d.titlebar_alpha, 0.95);
+        // 顶栏默认 1.0（2026-12-22 用户裁定「顶栏默认改到 100% 不透明度」）
+        assert_eq!(d.titlebar_alpha, 1.0);
         // 终端侧只保留不透明度 + 磨砂
         assert_eq!(d.opacity, 0.85);
         assert!(d.frosted);

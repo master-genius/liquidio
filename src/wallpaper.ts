@@ -1053,7 +1053,7 @@ export function applyDim(dim: number): void {
   document.documentElement.style.setProperty("--wallpaper-dim-amount", String(v));
 }
 
-/** 顶栏不透明度（0=全透、1=实色；默认 0.95，接近实色以与内容区拉开层次）
+/** 顶栏不透明度（0=全透、1=实色；默认 1.0=实色）
  *
  *  ⚠ 本函数同时负责「顶栏模糊的开关」，因为它已经是 --titlebar-alpha 的
  *  唯一写入点，把阈值判断放在这里，状态与值永远同步，不需要第二个调用点。
@@ -1070,7 +1070,7 @@ export function applyDim(dim: number): void {
 const TITLEBAR_BLUR_OFF_BELOW = 0.2;
 
 export function applyTitlebarAlpha(alpha: number): void {
-  const v = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 0.95;
+  const v = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1.0;
   const root = document.documentElement;
   root.style.setProperty("--titlebar-alpha", String(v));
   root.dataset.titlebarBlur = v < TITLEBAR_BLUR_OFF_BELOW ? "0" : "1";

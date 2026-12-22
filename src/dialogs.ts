@@ -1018,17 +1018,19 @@ export function showSettingsDialog() {
    * 「当前不生效」，又保留了上下文。
    *
    * ⚠ 置灰范围严格限定在「壁纸专属」：
-   *   · 轮播间隔 / 壁纸压暗 / 顶栏不透明度 / 终端玻璃不透明度 / 终端玻璃模糊
+   *   · 轮播间隔 / 壁纸压暗 / 终端玻璃不透明度 / 终端玻璃模糊
    * **不**包括背景不透明度与磨砂质感 —— 那两项正是关闭壁纸后**重新生效**的
    * 主角（壁纸模式下它们被 #app[data-wallpaper] 的 transparent 覆盖），
    * 灰掉它们等于把用户要调的对象锁住，逻辑正好相反。
+   * 顶栏不透明度也不置灰（2026-12-22 用户裁定）：它作用于 `#titlebar` 的底色
+   * alpha，无壁纸时顶栏仍叠在终端底色之上，关掉壁纸后照样要能调 —— 只是此时
+   * 透出来的是终端底色而非壁纸。
    */
   const syncWpDisabledImpl = () => {
     const off = wpSource === "off";
     const targets: Array<HTMLInputElement | null> = [
       input("wallpaperInterval"),
       input("wallpaperDim"),
-      input("titlebarAlpha"),
       input("glassAlpha"),
       input("glassBlur"),
     ];
@@ -1084,9 +1086,9 @@ export function showSettingsDialog() {
   input("wallpaperDim").value = String(s.wallpaperDim ?? 0.35);
   q<HTMLElement>(".wp-dim-val").textContent =
     `${Math.round((s.wallpaperDim ?? 0.35) * 100)}%`;
-  input("titlebarAlpha").value = String(s.titlebarAlpha ?? 0.95);
+  input("titlebarAlpha").value = String(s.titlebarAlpha ?? 1.0);
   q<HTMLElement>(".wp-titlebar-val").textContent =
-    `${Math.round((s.titlebarAlpha ?? 0.95) * 100)}%`;
+    `${Math.round((s.titlebarAlpha ?? 1.0) * 100)}%`;
   input("glassAlpha").value = String(s.glassAlpha ?? 0.5);
   q<HTMLElement>(".wp-glass-alpha-val").textContent =
     `${Math.round((s.glassAlpha ?? 0.5) * 100)}%`;

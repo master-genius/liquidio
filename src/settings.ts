@@ -96,7 +96,7 @@ function applySettings() {
     dirs: s.wallpaperDirs ?? [],
     interval: s.wallpaperInterval ?? 10,
     dim: s.wallpaperDim ?? 0.35,
-    titlebarAlpha: s.titlebarAlpha ?? 0.95,
+    titlebarAlpha: s.titlebarAlpha ?? 1.0,
     glassAlpha: s.glassAlpha ?? 0.5,
     glassBlur: s.glassBlur ?? 25,
     html: s.wallpaperHtml ?? "",

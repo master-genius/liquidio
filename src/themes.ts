@@ -3,6 +3,10 @@
 
 import type { ThemeDef } from "./types";
 
+/** 内置默认暗色主题（id="dark"）顶栏底色：固定值，不走 darken 派生
+ *  （2026-12-22 用户裁定「顶栏底默认改为 #0a0b0c」）。 */
+const DEFAULT_DARK_TITLEBAR = "#0a0b0c";
+
 /** 紧凑构造：ansi 依次为 black red green yellow blue magenta cyan white × 普通/明亮 */
 function t(
   id: string,
@@ -32,7 +36,7 @@ function t(
 // ---------- 暗色（16） ----------
 
 const DARK: ThemeDef[] = [
-  t("dark", "LiquidIO 暗色（默认）", "dark", "#d8dee9", "#0b1017", "#88c0d0", "#3b4a5a80", [
+  t("dark", "LiquidIO 暗色（默认）", "dark", "#d8dee9", "#111213", "#88c0d0", "#3b4a5a80", [
     "#7a7f86", "#eb616b", "#96d26a", "#eec372", "#61afef", "#cd6bea", "#45c3d3", "#c8ccd4",
     "#8c949c", "#f3a0a8", "#bee3a3", "#f6dfb2", "#9bcff9", "#e3a8f3", "#83d7e2", "#eceff4",
   ]),
@@ -378,9 +382,14 @@ export function applyThemeToUI(
   // （2026-12-20 用户裁定「顶栏更深一点」）。用户自定义取色（titlebarColor
   // 非空）按原色下发，不替用户改写所选颜色。亮色主题压暗幅度小得多 ——
   // 白底大幅压暗会发灰。
+  // 例外：内置默认暗色主题的顶栏底用固定值 #0a0b0c（2026-12-22 用户裁定
+  // 「顶栏底默认改为 #0a0b0c」）—— 由新底色 #111213 按 0.3 压暗得到的是
+  // #0c0d0d，不是这个色，故单独定值；其余主题仍沿用 darken 派生。
   const tbBase = titlebarColor
     ? titlebarColor
-    : darken(bg, theme.base === "light" ? 0.06 : 0.3);
+    : theme.id === "dark"
+      ? DEFAULT_DARK_TITLEBAR
+      : darken(bg, theme.base === "light" ? 0.06 : 0.3);
   root.style.setProperty("--titlebar-base", tbBase);
   // 磨砂质感由 settings.ts 独立下发（frosted / frostStrength），此处不参与。
   //
@@ -469,7 +478,7 @@ function applyOverlayMaterial(
     //
     // 0.06 → 0.02（2026-12-20 用户裁定）：深底色下 6% 的线性抬升经 gamma 放大
     // 后是 1.4~1.5× 的合成亮度，面板比终端明显浅；0.02 只保留极轻的亮度差
-    // （#0b1017 → #0e141c），材料感主要交给切边与投影。
+    // （现默认 #111213 → #161718；旧默认 #0b1017 → #0e141c），材料感主要交给切边与投影。
     const LIQUID_LIFT = 0.02;
     // ⚠ liftToward 返回的是 `rgb(r, g, b)`（无 alpha），不能塞进 hexToRgba ——
     // 后者按 #rrggbb 解析，收到 rgb(...) 会算出 rgba(NaN, ...) 这种非法颜色，
@@ -482,7 +491,7 @@ function applyOverlayMaterial(
     );
     // 模糊半径取「模糊程度」滑杆（与毛玻璃共用）。
     // ⚠ 不带 saturate（2026-12-20 用户裁定「文件/设置等面板偏蓝，去掉」）：
-    // saturate 会把纯色底也「加饱和」出蓝偏 —— 主题底 #0b1017 的 B/R 是 2.09，
+    // saturate 会把纯色底也「加饱和」出蓝偏 —— 旧默认主题底 #0b1017 的 B/R 是 2.09，
     // saturate(1.9) 把面板合成色的 B/R 推到 2.93（设置弹窗 2.86），蓝得明显。
     // 之前 saturate 用于让背后 ANSI 彩色文字更鲜，代价是中性底色被染蓝，不值。
     root.style.setProperty("--mat-backdrop", `blur(${px}px)`);
