@@ -922,6 +922,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
     overlay.innerHTML = `
       <div class="modal mb-settings">
         <h3>迷你浏览器设置</h3>
+        <div class="mb-set-body">
         <section class="mb-set-sec">
           <h4>默认主页</h4>
           <div class="mb-set-row">
@@ -1011,6 +1012,7 @@ export function mountMbrowser(host: HTMLElement, ctx: SideWidgetCtx): SideWidget
           </div>
           <div class="mb-hint">更新与重编译均为手动：点「立即更新」拉取列表、点「重新编译」重建规则集（后台执行，完成后自动生效）。启动只从编译缓存加载，不自动联网更新</div>
         </section>
+        </div>
         <div class="modal-actions">
           <button class="btn primary" data-act="close">关闭</button>
         </div>

@@ -5141,7 +5141,28 @@ input[type="checkbox"] {
   outline: none;
 }
 .mb-field input:focus { border-color: var(--accent); }
-.modal.mb-settings { width: min(520px, 92vw); }
+.modal.mb-settings {
+  /* 适当加宽（520→660）：内容以「单选行 + 输入框 + 说明」为主，宽一点说明不容易折成多行。
+     下限仍保 92vw 防窄窗口溢出（窗口最小宽度 640，见 tauri.conf.json minWidth）。 */
+  width: min(660px, 92vw);
+  /* 顶部标题与底部关闭固定，仅中间设置区滚动（同 .modal.settings 的做法） */
+  display: flex;
+  flex-direction: column;
+  max-height: 86vh;
+  overflow: hidden;
+}
+.mb-settings > h3 { flex: 0 0 auto; }
+.mb-settings .mb-set-body {
+  flex: 1 1 auto;
+  min-height: 0;   /* flex 子项要能收缩，否则内部 overflow 不生效 */
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 滚动条仍贴面板内缘：负 margin 把滚动盒拉到卡片边，再用 padding 把内容推回原留白，
+     与整弹窗滚动时（.modal{overflow:auto}）滚动条的位置一致，内容宽度不变 */
+  margin-right: -20px;
+  padding-right: 20px;
+}
+.mb-settings > .modal-actions { flex: 0 0 auto; }
 .mb-settings h1, .mb-settings h2, .mb-settings h3, .mb-settings h4 { color: var(--term-fg); }
 .mb-settings h3 { font-size: 15px; margin-bottom: 6px; }
 .mb-set-sec {
@@ -5204,6 +5225,16 @@ input[type="checkbox"] {
   margin-bottom: 6px;
 }
 .mb-data-simple .mb-data-range { flex: 0 1 132px; }
+/* 「清除浏览数据」一节的动作按钮（清除缓存 / 清除所选数据 / 清除 Cookie / 清除全部）：
+   .btn.tiny 只有 2px 纵向内边距、11px 字号，文字贴边显得太小；按普通 .btn 给足上下留白。 */
+.mb-data-sec .mb-data-quick,
+.mb-data-sec .mb-data-run,
+.mb-data-sec .mb-data-clear-cookies,
+.mb-data-sec .mb-data-clear-all {
+  padding: 6px 14px;
+  font-size: 12.5px;
+}
+.mb-data-simple .mb-data-quick { flex: 0 0 auto; }
 .mb-data-more {
   margin-top: 4px;
   border-top: 1px dashed color-mix(in srgb, var(--term-fg) 14%, transparent);
