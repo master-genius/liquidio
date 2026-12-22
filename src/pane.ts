@@ -205,9 +205,14 @@ export class Pane {
   private wheelPending = 0;
   /** 像素余数累积：缓慢双指滚的亚行级 deltaY 累到下一帧，避免「吞距离」 */
   private wheelPixelCarry = 0;
-  /** 远程应用是否启用了鼠标模式（DECSET 1000/1002/1003）。
+  /** 远程应用是否启用了鼠标模式（DECSET 1000/1002/1003；不含 X10 的 ?9）。
+   *  直接读 xterm 的真实协议状态（modes.mouseTrackingMode），不再自建镜像：
+   *  镜像不会随 term.reset()/RIS 复位，且只认 params[0] 会漏掉 `?1006;1000h` 这类组合。
    *  鼠标模式开时让 xterm core 编码并发送鼠标转义序列；关时由我们转 <C-E>/<C-Y>。 */
-  mouseMode = false;
+  get mouseMode(): boolean {
+    const m = this.term.modes.mouseTrackingMode;
+    return m === "vt200" || m === "drag" || m === "any";
+  }
   /** 最近一次非空选中文本。TUI 应用（claude code 等）启用鼠标模式后，
    *  右键 mousedown 可能清除 xterm 选区，此时 getSelection() 返回空。
    *  缓存上次选中文本作为兜底，使右键"复制"和 Ctrl+Shift+C 仍可用。 */
@@ -270,6 +275,34 @@ export class Pane {
   readyPromise: Promise<void> = Promise.resolve();
   private firstOutput = false;
 
+  /** 按当前设置/主题构建 xterm ITheme（构造与 reset 后恢复共用同一份，避免两处漂移）。
+   *  背景恒透明（终端玻璃由 CSS 承担）、选区固定灰、光标色用户自定义优先。 */
+  private termTheme(): Record<string, string> {
+    const s = getSettings();
+    const theme = activeTheme();
+    const c: Record<string, string> = { ...theme.colors, background: "#00000000" };
+    c.selectionBackground = "#8080806B";
+    const cc = s.cursorColor?.trim();
+    if (cc && /^#[0-9a-fA-F]{6}$/.test(cc)) c.cursor = cc;
+    return c;
+  }
+
+  /** xterm 的 reset()/RIS 不彻底：OSC 10/11/12 改过的特殊色（ThemeService.modifyColors）、
+   *  options.convertEol（CSI 20 h）、options.cursorBlink（CSI ?12 l）都不会被复位。
+   *  这里在 xterm 复位之后补刀，把这三项恢复到设置值（theme 设新对象即触发 _setTheme）。 */
+  private restoreAfterReset(): void {
+    this.term.options.convertEol = false;
+    this.term.options.cursorBlink = true;
+    this.term.options.theme = this.termTheme() as never;
+  }
+
+  /** 彻底复位终端：xterm reset() + 集成层补刀。切换连接 / park / unpark 走这里，
+   *  保证新连接不会被上一条连接遗留的特殊色、convertEol、鼠标模式污染。 */
+  private resetTerminal(): void {
+    this.term.reset();
+    this.restoreAfterReset();
+  }
+
   constructor(id: string, connId: string, initialCwd?: string | null) {
     this.id = id;
     this.connId = connId;
@@ -292,14 +325,9 @@ export class Pane {
       // 回滚行数用户可配（5000–100000）；数值异常回退默认 12345
       scrollback: sanitizeScrollback(getSettings().scrollback),
       overviewRuler: { width: 10 },
-      theme: (() => {
-        const c: Record<string, string> = { ...theme.colors, background: "#00000000" };
-        c.selectionBackground = "#8080806B";
-        // 光标颜色：用户自定义优先（校验合法 hex），否则跟随主题（主题已含 cursor）
-        const cc = s.cursorColor?.trim();
-        if (cc && /^#[0-9a-fA-F]{6}$/.test(cc)) c.cursor = cc;
-        return c as never;
-      })(),
+      // 只读尺寸查询（CSI 14/16/18 t）需显式开启才会应答；窗口操纵类（setWinSizePixels 等）保持关闭
+      windowOptions: { getWinSizePixels: true, getCellSizePixels: true, getWinSizeChars: true },
+      theme: this.termTheme() as never,
       allowTransparency: true,
       minimumContrastRatio: computeMcr(s, theme.base),
     });
@@ -457,6 +485,14 @@ export class Pane {
     this.term.onData((data) => {
       void api.paneInput(this.backendId, b64encode(data)).catch((err) => this.markInputDead(err));
     });
+    // DEFAULT 编码的鼠标报告（只 DECSET ?1000/?1002/?1003、未开 ?1006）走 onBinary 而非 onData
+    // （xterm CoreMouseService：activeEncoding === 'DEFAULT' 时 triggerBinaryEvent）。
+    // 必须按原始字节（latin1 逐字节）base64，不能用 TextEncoder —— 否则 0x80+ 字节会被编成 2 字节。
+    this.term.onBinary((data) => {
+      let bin = "";
+      for (let i = 0; i < data.length; i++) bin += String.fromCharCode(data.charCodeAt(i) & 0xff);
+      void api.paneInput(this.backendId, btoa(bin)).catch((err) => this.markInputDead(err));
+    });
 
     // OSC 7：shell 上报 cwd（file://host/path）
     this.term.parser.registerOscHandler(7, (data) => {
@@ -476,19 +512,13 @@ export class Pane {
       return true;
     });
 
-    // 跟踪鼠标模式（DECSET ?1000/1002/1003 = 启用，DECRST = 禁用）：
-    // 鼠标模式开时让 xterm core 编码鼠标转义序列（capture 阶段只 preventDefault 不
-    // stopPropagation），关时由我们转 <C-E>/<C-Y>。返回 false 不阻止 xterm 默认处理。
-    this.term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
-      if (params[0] === 1000 || params[0] === 1002 || params[0] === 1003) {
-        this.mouseMode = true;
-      }
-      return false;
-    });
-    this.term.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
-      if (params[0] === 1000 || params[0] === 1002 || params[0] === 1003) {
-        this.mouseMode = false;
-      }
+    // RIS（ESC c，即 `reset`）在 xterm 里只复位它自己那部分状态，不恢复 OSC 10/11/12
+    // 改过的特殊色 / convertEol / cursorBlink。这里在 xterm 的 fullReset 之后补刀
+    // （queueMicrotask 排在其同步复位之后；返回 false 不阻止 xterm 默认处理）。
+    this.term.parser.registerEscHandler({ final: "c" }, () => {
+      queueMicrotask(() => {
+        if (!this.disposed) this.restoreAfterReset();
+      });
       return false;
     });
 
@@ -905,7 +935,7 @@ export class Pane {
     this.shellPid = null; // 旧主机的 shell PID 不能用于新连接的 /proc 读取
     this.statCache.clear();
     // preserve=true（SSH 退出回退本地）：不清屏，保留远程输出供用户查看
-    if (!preserve) this.term.reset();
+    if (!preserve) this.resetTerminal();
     await this.open();
     this.focus();
   }
@@ -930,7 +960,7 @@ export class Pane {
     this.resetInputDead(); // 新 SSH 子 channel = 输入通路已重建
     const ch = new Channel<PaneEvent>();
     ch.onmessage = (e) => this.handlePaneEvent(e);
-    this.term.reset();
+    this.resetTerminal();
     try {
       await api.paneOpen(connId, sshPaneId, this.term.cols, this.term.rows, ch);
     } catch (err) {
@@ -966,7 +996,7 @@ export class Pane {
     this.cwd = null;
     this.shellPid = null;
     this.statCache.clear();
-    this.term.reset();
+    this.resetTerminal();
     this.resetInputDead(); // 回本地终端：闩锁必须清掉，否则下次 park 后真实的失效不再触发收尾
     // 解锁 liossh 脚本的 read，bash 回到 prompt
     void api.paneInput(this.id, b64encode("\n")).catch(() => {});
