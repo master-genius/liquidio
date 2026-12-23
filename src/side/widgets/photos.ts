@@ -10,14 +10,15 @@
  *
  * 关键设计：
  *   · 配置全局一份（后端 photos.json，不进侧栏分片）：目录列表、停留时长、切换方式、
- *     动态特效（缓慢放大后缩回，任意停留时长可用，固定 5 秒一轮）、是否扫描一层
+ *     动态特效（缓慢放大后缩回，放大 5 秒 + 缩回 5 秒共 10 秒一轮）、是否扫描一层
  *     子目录、占据高度（5–50%）。
  *   · 图片经 read_file_base64（api.imagePreview）读成 data URL；只驻留少量 LRU（4 张），
  *     避免 500 张原图解压驻留吃内存。
  *   · 双层缓冲：新图先放进离屏层（.prep 作为过渡起点）→ load 完成后切 .active，
  *     旧层降为 .leaving（滑入）或去掉 .active（淡出）；过渡由 CSS 完成。
- *   · 动态特效是 .active 层 img 上的 CSS 动画（scale 1 → 1.08 → 1，固定 5 秒一轮：
- *     前 2.5 秒放大、后 2.5 秒缓慢缩回默认比例，播完即停）。
+ *   · 动态特效是 .active 层 img 上的 CSS 动画（scale 1 → 1.08 → 1，线性，共 10 秒：
+ *     前 5 秒放大、后 5 秒缩回默认比例，播完即停）；启用时实际轮播间隔会在配置
+ *     停留时长上额外加上这 10 秒（数字设置仍最小 1 秒，实际最少 11 秒）。
  *   · 列表只有一张图片时不轮播、不排下一次切换，并禁用切换过渡（data-single="1"）。
  *   · 不可见（侧栏隐藏 / 抽屉折叠）时用 IntersectionObserver 停表，重新可见恢复。
  *   · 配置变更经模块级 listeners 广播给所有已挂载实例（多个侧栏块各自同步）。
@@ -43,11 +44,12 @@ const FADE_MS = 900;
 const SLIDE_MS = 700;
 
 /**
- * 动态特效一轮的总时长：固定 5 秒（前一半放大到 1.08、后一半缩回 1），播完停在默认比例。
- * 刻意沿用原 5 秒而不是拉长：默认停留 5 秒，一轮超过停留就会在放大态被切走、
- * 缩回那段永远看不到；5 秒内完成「放大 → 缩回」则默认档也能完整看完一轮。
+ * 动态特效一轮的总时长：放大 5 秒 + 缩回 5 秒 = 10 秒（styles.css 的 keyframes 在 50% 处折返，
+ * linear 匀速，放大段速度与 1.6.4 的 5 秒线性放大完全一致）。
+ * 启用动态特效时，调度器（dwellMs）会在配置的停留时长上额外加上这 10 秒，
+ * 因此实际停留最少 11 秒（设置值最低 1 秒 + 10 秒动画）。
  */
-const KB_MS = 5000;
+const KB_MS = 10000;
 
 /** data URL 缓存容量：当前 + 下一张 + 上两张，500 张也只需少量常驻 */
 const CACHE_MAX = 4;
@@ -191,15 +193,24 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
   }
 
   /**
+   * 有效停留时长（ms）：配置的停留时长 + 动态特效一轮的时长。
+   * 数字设置仍可从 1 秒起，但启用动态特效后内部强制加上 KB_MS（10 秒），
+   * 实际停留最少 1 + 10 = 11 秒，保证「放大 5 秒 → 缩回 5 秒」整轮播完才切换。
+   */
+  function dwellMs(): number {
+    return Math.max(1, cfg?.intervalSec ?? 1) * 1000 + (cfg?.kenBurns ? KB_MS : 0);
+  }
+
+  /**
    * 安排下一次切换。
-   * waitMs 缺省 = 停留时长（从当前时刻起算）；advance 成功后会传入
-   * 「停留时长 + 过渡时长」——过渡结束时才开始计停留，保证每张图有完整的静止展示时间。
+   * waitMs 缺省 = 有效停留时长（从当前时刻起算）；advance 成功后会传入
+   * 「有效停留时长 + 过渡时长」——过渡结束时才开始计停留，保证每张图有完整的展示时间。
    */
   function scheduleNext(waitMs?: number): void {
     clearTimer();
     // 只有一张图片不轮播（没有「下一张」可切）：不排计时器
     if (disposed || !visible || !cfg || files.length <= 1) return;
-    const ms = waitMs ?? Math.max(1, cfg.intervalSec) * 1000;
+    const ms = waitMs ?? dwellMs();
     timer = window.setTimeout(() => {
       timer = null;
       void advance();
@@ -286,8 +297,9 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
       } else {
         placeholder("图片加载失败");
       }
-      // 停留时长从过渡结束起算：间隔 = 过渡时长 + 停留时长，避免 1 秒档几乎一直在滑
-      scheduleNext(Math.max(1, cfg.intervalSec) * 1000 + transMs());
+      // 停留时长从过渡结束起算：间隔 = 过渡时长 + 有效停留时长（含动态特效的 10 秒），
+      // 避免 1 秒档几乎一直在滑，也保证动态特效整轮播完才切换
+      scheduleNext(dwellMs() + transMs());
     } finally {
       if (myGen === gen) switching = false;
     }
@@ -315,8 +327,8 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
     cfg = c;
     files = f;
     root.dataset.transition = c.transition === "slide" ? "slide" : "fade";
-    // 动态特效：任意停留时长都允许；固定 5 秒完成一轮（放大 → 缩回原比例即停）。
-    // 停留更短的图片会在动画中途切走，属正常。
+    // 动态特效：固定 10 秒完成一轮（放大 5 秒 → 缩回 5 秒，播完停在原比例）。
+    // 启用后调度时长另加 KB_MS（见 dwellMs），因此设置停留时长再短也能完整播完一轮。
     root.dataset.kb = c.kenBurns ? "1" : "0";
     root.style.setProperty("--ph-kb-dur", `${KB_MS / 1000}s`);
     // 只有一张图片：不轮播、不体现切换过渡（CSS 按 data-single 关掉 transition）
@@ -507,8 +519,9 @@ export function mountPhotos(host: HTMLElement, _ctx: SideWidgetCtx): SideWidgetH
     kbChk.checked = startCfg.kenBurns;
     heightInput.value = String(startCfg.heightPct);
 
-    // 动态特效不再受停留时长限制：任意时长可用，固定 5 秒完成「放大 → 缩回」即停
-    kbHint.textContent = "任意停留时长可用；动画固定 5 秒一轮：先缓慢放大，再缓慢缩回原比例后停止";
+    // 动态特效不受停留时长限制：放大 5 秒 + 缩回 5 秒共 10 秒一轮；
+    // 启用后调度会在停留时长外额外加上这 10 秒（实际最少 11 秒）
+    kbHint.textContent = "放大 5 秒 → 缩回 5 秒共 10 秒一轮；启用后实际停留 = 设定时长 + 10 秒（设 1 秒也至少 11 秒）";
     kbChk.disabled = false;
     scanChk.addEventListener("change", () => void refreshCount());
     void refreshCount();

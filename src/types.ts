@@ -211,7 +211,7 @@ export interface PhotoConfig {
   intervalSec: number;
   /** 切换方式：fade = 淡入淡出 | slide = 滑入 */
   transition: "fade" | "slide";
-  /** 放大后缩回特效（任意停留时长有效；动画固定 5 秒一轮，播完即停） */
+  /** 放大后缩回特效（放大 5 秒 + 缩回 5 秒共 10 秒一轮；启用时实际停留额外加 10 秒，最少 11 秒） */
   kenBurns: boolean;
   /** 是否扫描目录的一层子目录（默认 true） */
   scanSubdirs: boolean;

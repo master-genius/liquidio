@@ -5669,11 +5669,13 @@ input[type="checkbox"] {
   z-index: 1;
 }
 
-/* 动态特效：缓慢放大后缓慢缩回原比例（任意停留时长可用；--ph-kb-dur 固定 5s，
-   由 photos.ts 写入：前 50% 放大到 1.08、后 50% 缩回 1，播完即停）。
-   ease-in-out 按 keyframe 区间生效：起步、顶点折返、收尾都平滑，不在 1.08 处速度突变。 */
+/* 动态特效：缓慢放大后缓慢缩回原比例（--ph-kb-dur 固定 10s，由 photos.ts 写入：
+   前 5 秒放大到 1.08、后 5 秒缩回 1，播完即停）。
+   linear 是刻意的：每段匀速，放大段速度与旧版 5 秒线性放大完全一致（不允许用
+   ease-in-out —— 它按 keyframe 区间生效，会把中段峰值速度乘 1.72，观感变快）。
+   启用动态特效时，photos.ts 的调度另加这 10 秒，实际停留最少 11 秒。 */
 .sp-photos[data-kb="1"] .sp-photo-layer.active .sp-photo-img {
-  animation: sp-photo-zoom var(--ph-kb-dur, 5s) ease-in-out forwards;
+  animation: sp-photo-zoom var(--ph-kb-dur, 10s) linear forwards;
 }
 @keyframes sp-photo-zoom {
   0% { transform: scale(1); }
